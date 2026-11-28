@@ -1774,6 +1774,9 @@ export function registerIpc(): void {
     ) => saveGateWeights(id, gross, tare, awaitingGrossOut, dispatchQty, invoiceGroup, outDate, outTime).then((r) => mncSync(id, r))
   )
   handle('gate:skipWeighment', async (_e, { id }: { id: number }) => mncSync(id, await skipGateWeighment(id)))
+  handle('gate:mncOut', async (_e, a: { id: number; gross: number; supplierId: number; productId: number; outDate?: string | null; outTime?: string | null }) =>
+    mncSync(Number(a.id), await (await import('./gate')).completeMncGateOut(Number(a.id), Number(a.gross), Number(a.supplierId), Number(a.productId), a.outDate, a.outTime))
+  )
   handle('gate:delete', async (_e, { id }: { id: number }) => {
     const r = await deleteGateEntry(id)
     return mncSync(id, r)

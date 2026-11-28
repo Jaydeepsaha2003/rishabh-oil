@@ -680,6 +680,9 @@ export function GateEntry(): React.JSX.Element {
   // entered, which is often not the day the vehicle drove out.
   const [grossPickOutDate, setGrossPickOutDate] = useState(todayISO())
   const [grossPickSaving, setGrossPickSaving] = useState(false)
+  // Leaving with the MNC party's own stock instead of a sale invoice.
+  const [grossPickMnc, setGrossPickMnc] = useState(false)
+  const [grossPickMncKey, setGrossPickMncKey] = useState('')
   // Custom prompt (replaces the browser's plain confirm()) asked when a Gate
   // In vehicle is saved Tare-only for the first time — a gate operator reads
   // this, not a developer, so it needs to be plain and unmissable.
@@ -787,12 +790,30 @@ export function GateEntry(): React.JSX.Element {
     if (!row) return
     const gross = Number(grossPickValue)
     if (!grossPickValue || !Number.isFinite(gross) || gross <= 0) return void toast.error('Enter the gross weight')
-    if (!grossPickInvoices.length) return void toast.error('Link the sale invoice this vehicle is carrying')
+    const mncPick = grossPickMnc ? mncHold.find((h) => `${String(h.supplier_id)}:${String(h.product_id)}` === grossPickMncKey) : null
+    if (grossPickMnc && !mncPick) return void toast.error('Pick whose stock is going out (party · product)')
+    if (!grossPickMnc && !grossPickInvoices.length) return void toast.error('Link the sale invoice this vehicle is carrying')
     if (!grossPickOutDate) return void toast.error('Enter the date the vehicle left')
     if (grossPickOutDate < String(row.entry_date || '').slice(0, 10)) {
       return void toast.error('The vehicle cannot leave before the day it came in')
     }
     setGrossPickSaving(true)
+    if (mncPick) {
+      try {
+        const r = await window.api.gate.mncOut(row.id, gross, Number(mncPick.supplier_id), Number(mncPick.product_id), grossPickOutDate)
+        toast.success(`${String(row.tanker_no || 'Vehicle')} out — ${formatNum(r.net)} MT of ${String(mncPick.supplier_name || '')}'s ${String(mncPick.product_code || mncPick.product_name || '')} taken out`)
+        setGrossPickId('')
+        setGrossPickValue('')
+        setGrossPickMnc(false)
+        setGrossPickMncKey('')
+        await load()
+      } catch (e) {
+        toast.error((e as Error).message)
+      } finally {
+        setGrossPickSaving(false)
+      }
+      return
+    }
     try {
       const r = await window.api.gate.weights(row.id, gross, null, null, null, grossPickInvoices, grossPickOutDate)
       const names = grossPickInvoices
@@ -3183,6 +3204,22 @@ export function GateEntry(): React.JSX.Element {
                 </Select>
               </div>
               <div className="flex min-w-0 flex-col gap-1">
+                <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-extrabold normal-case tracking-normal text-[#3D3179]">
+                  <Switch checked={grossPickMnc} onCheckedChange={(v) => { setGrossPickMnc(v); if (!v) setGrossPickMncKey('') }} />
+                  MNC stock out instead
+                </label>
+                {grossPickMnc ? (
+                  <Select searchable value={grossPickMncKey} onValueChange={setGrossPickMncKey}>
+                    <SelectTrigger className="h-8 bg-white text-[13px]"><SelectValue placeholder={mncHold.length ? 'Whose stock — party · product' : 'No party has stock with us'} /></SelectTrigger>
+                    <SelectContent className="max-h-72">
+                      {mncHold.map((h) => (
+                        <SelectItem key={`${String(h.supplier_id)}:${String(h.product_id)}`} value={`${String(h.supplier_id)}:${String(h.product_id)}`}>
+                          {String(h.supplier_name || '')} · {String(h.product_code || h.product_name || '')} · {formatNum(h.left)} MT still theirs
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                ) : (<>
                 <Label className="flex items-center gap-1 text-[10px] uppercase tracking-wide text-muted-foreground">
                   Sale invoice{grossPickInvoices.length > 1 ? 's' : ''} *
                   <InfoTip text="One vehicle can carry several bills out on the same trip. Pick each invoice on board — the picker stays open so you can add more, and picking one again takes it off. Every invoice linked here is marked as gone out." />
@@ -3249,6 +3286,7 @@ export function GateEntry(): React.JSX.Element {
                     </span>
                   </div>
                 )}
+                </>)}
               </div>
               <div className="flex min-w-0 flex-col gap-1">
                 <Label className="text-[10px] uppercase tracking-wide text-muted-foreground">Vehicle out date *</Label>
@@ -3280,7 +3318,7 @@ export function GateEntry(): React.JSX.Element {
                   {!__WEB__ && (
                     <Button
                       className="h-8 shrink-0 bg-amber-600 px-3 text-[12px] hover:bg-amber-700"
-                      disabled={!grossPickId || !grossPickInvoices.length || !grossPickOutDate || grossPickSaving}
+                      disabled={!grossPickId || (grossPickMnc ? !grossPickMncKey : !grossPickInvoices.length) || !grossPickOutDate || grossPickSaving}
                       onClick={() => void saveAwaitingGross()}
                     >
                       {grossPickSaving ? 'Saving…' : 'Complete'}
@@ -3295,7 +3333,7 @@ export function GateEntry(): React.JSX.Element {
                   </Label>
                   <Button
                     className="!h-[42px] !w-full !gap-2 !rounded-[4px] !bg-[#C2700A] !px-5 !text-[12.5px] !font-extrabold !uppercase !tracking-[.04em] !text-white hover:!bg-[#A85F08] disabled:!bg-[#E4C79A] disabled:!text-white"
-                    disabled={!grossPickId || !grossPickInvoices.length || !grossPickOutDate || grossPickSaving}
+                    disabled={!grossPickId || (grossPickMnc ? !grossPickMncKey : !grossPickInvoices.length) || !grossPickOutDate || grossPickSaving}
                     onClick={() => void saveAwaitingGross()}
                   >
                     <Scale className="h-[18px] w-[18px]" />

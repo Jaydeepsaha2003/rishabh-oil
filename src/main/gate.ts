@@ -611,6 +611,31 @@ export async function saveGateWeights(
   }
 }
 
+// A VEHICLE TAKEN IN EMPTY (tare at Gate In) THAT LEAVES WITH THE MNC PARTY'S
+// OWN STOCK: it becomes an outbound MNC stock out, its gross completes it, and
+// the net is booked as that party's stock out (consignment.syncMncGateOut, run
+// by the IPC handler).
+export async function completeMncGateOut(
+  id: number,
+  gross: number,
+  supplierId: number,
+  productId: number,
+  outDate?: string | null,
+  outTime?: string | null
+): Promise<{ id: number; status: string; net: number | null; missing: string | null }> {
+  if (!n(supplierId) || !n(productId)) throw new Error('Pick whose stock is going out (party · product)')
+  const c = getClient()
+  const row = (await c.execute({ sql: 'SELECT note FROM gate_entries WHERE id = ?', args: [id] })).rows[0]
+  if (!row) throw new Error('Gate entry not found')
+  const p = (await c.execute({ sql: "SELECT s.name AS sn, COALESCE(pr.code, pr.name) AS pn FROM suppliers s, products pr WHERE s.id = ? AND pr.id = ?", args: [n(supplierId), n(productId)] })).rows[0]
+  await c.execute({
+    sql: `UPDATE gate_entries SET direction = 'out', is_direct_mnc = 1, supplier_id = ?, oil_type_id = ?, customer_id = NULL,
+            awaiting_gross_out = 0, note = COALESCE(NULLIF(TRIM(note), ''), ?) WHERE id = ?`,
+    args: [n(supplierId), n(productId), `MNC stock out — ${String(p?.sn || '')} · ${String(p?.pn || '')}`, id]
+  })
+  return saveGateWeights(id, gross, null, false, null, null, outDate, outTime)
+}
+
 // Replace the invoices linked to one gate entry. The FIRST is the primary and
 // is also written onto the entry itself, so every existing register keeps
 // working unchanged; all of them, primary included, land in the link table.

@@ -866,6 +866,9 @@ const api = {
     partyCategories: (): Promise<Row[]> => ipcRenderer.invoke('gate:partyCategories'),
     // The party's (MNC) stock still with us, for a Gate Out "MNC stock out".
     mncHoldings: (): Promise<Row[]> => ipcRenderer.invoke('gate:mncHoldings'),
+    // A vehicle taken in empty leaving with the MNC party's own stock.
+    mncOut: (id: number, gross: number, supplierId: number, productId: number, outDate?: string | null): Promise<Row> =>
+      ipcRenderer.invoke('gate:mncOut', { id, gross, supplierId, productId, outDate }),
     // Every gate entry behind one purchase or one sales invoice.
     forRecord: (q: { orderId?: number; saleIds?: number[]; invoiceGroup?: string }): Promise<{ rows: Row[]; hidden: number; window_from: string }> =>
       ipcRenderer.invoke('gate:forRecord', q),

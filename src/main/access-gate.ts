@@ -167,7 +167,7 @@ function actionFor(op: string): Action {
 // weighbridge recording today's weights, which is the whole job.
 //
 // Once the entry is 'completed' a re-weigh IS an amendment, and needs edit.
-const GATE_FINISH_OPS = new Set(['complete', 'weights', 'skipWeighment'])
+const GATE_FINISH_OPS = new Set(['complete', 'weights', 'skipWeighment', 'mncOut'])
 
 async function gateEntryUnfinished(id: number): Promise<boolean> {
   if (!id) return false
