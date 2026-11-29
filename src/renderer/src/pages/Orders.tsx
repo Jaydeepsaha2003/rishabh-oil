@@ -7938,29 +7938,25 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
                       value={form.tds_manual ?? ''}
                       onChange={(e) => setForm((p) => ({ ...p, tds_manual: e.target.value }))}
                     />
-                    {/* ROUND THE TDS — two plain arrows: ↑ to the next whole rupee, ↓ to the
-                        last one (4,205.02 → 4,206 / 4,205); on a whole figure each steps ₹1.
-                        Sets it as Edited, like typing it. */}
+                    {/* ROUND THE TDS — one button, the plain rule: paise under 50 down to
+                        the rupee, 50 and over up (31,622.40 → 31,622; 31,622.50 → 31,623). */}
                     {(() => {
                       const cur = form.tds_manual !== '' && form.tds_manual != null ? Number(form.tds_manual) || 0 : calc.tdsCalc
-                      const whole = Math.abs(cur - Math.round(cur)) < 0.005
-                      const upTo = whole ? Math.round(cur) + 1 : Math.ceil(cur)
-                      const downTo = Math.max(0, whole ? Math.round(cur) - 1 : Math.floor(cur))
+                      const exact = calc.tdsCalc
+                      const to = Math.round(exact)
+                      if (Math.abs(to - cur) < 0.005) return null
+                      const up = to > exact
                       return (
-                        <span className="flex items-center gap-1">
-                          {([['up', upTo, ArrowUp], ['down', downTo, ArrowDown]] as const).map(([dir, to, Icon]) => (
-                            <button
-                              key={dir}
-                              type="button"
-                              title={`Round ${dir} to ${formatINR(to)}`}
-                              aria-label={dir === 'up' ? 'Round TDS up' : 'Round TDS down'}
-                              className="flex h-7 w-7 items-center justify-center rounded-[5px] border border-[#C3D2C6] bg-white text-[#33473E] hover:border-[#0B6B45] hover:bg-[#E9F5EE] hover:text-[#0B6B45]"
-                              onClick={() => setForm((p) => ({ ...p, tds_manual: String(to) }))}
-                            >
-                              <Icon className="h-4 w-4" />
-                            </button>
-                          ))}
-                        </span>
+                        <button
+                          type="button"
+                          title={`Round ${formatINR(exact)} to ${formatINR(to)} — under 50 paise down, 50 and over up`}
+                          aria-label="Round the TDS to the rupee"
+                          className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-[5px] border border-[#C3D2C6] bg-white px-2 text-[11.5px] font-bold text-[#33473E] hover:border-[#0B6B45] hover:bg-[#E9F5EE] hover:text-[#0B6B45]"
+                          onClick={() => setForm((p) => ({ ...p, tds_manual: String(to) }))}
+                        >
+                          {up ? <ArrowUp className="h-3.5 w-3.5" /> : <ArrowDown className="h-3.5 w-3.5" />}
+                          {formatINR(to)}
+                        </button>
                       )
                     })()}
                   </span>

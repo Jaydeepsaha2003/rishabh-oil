@@ -3991,6 +3991,38 @@ export function Bargains({
                                                 <td className={cn('py-1.5 pr-3 font-medium', __WEB__ && '!text-[12.5px] !font-bold')}>
                                                   {t.tanker_no}
                                                   {split && <span className="ml-1 text-[10px] font-normal text-muted-foreground">(split)</span>}
+                                                  {/* One lorry carrying several bargains, and / or one lorry on several invoices. */}
+                                                  {(() => {
+                                                    const g = Number(t.split_group) || 0
+                                                    const mates = g ? tankers.filter((x) => Number(x.split_group) === g) : []
+                                                    let invs: Row[] = []
+                                                    try {
+                                                      invs = JSON.parse(String(t.invoices_json || '[]')) as Row[]
+                                                    } catch {
+                                                      invs = []
+                                                    }
+                                                    if (mates.length < 2 && invs.length < 2) return null
+                                                    return (
+                                                      <span className="ml-1.5 inline-flex flex-wrap gap-1 align-middle">
+                                                        {mates.length > 1 && (
+                                                          <span
+                                                            className="rounded-[3px] border border-[#C6DAF0] bg-[#EAF0FA] px-1 text-[9.5px] font-extrabold uppercase text-[#1B4E82]"
+                                                            title={`One lorry, ${mates.length} bargains: ${mates.map((x) => `${String(x.bargain_no || '')} · ${String(x.supplier_name || '')} · ${formatNum(x.loaded_qty)}`).join(' | ')}`}
+                                                          >
+                                                            Shared lorry · {mates.length} bg
+                                                          </span>
+                                                        )}
+                                                        {invs.length > 1 && (
+                                                          <span
+                                                            className="rounded-[3px] border border-[#F1D9A6] bg-[#FFF4DD] px-1 text-[9.5px] font-extrabold uppercase text-[#8A5300]"
+                                                            title={invs.map((x) => `${String(x.invoice_no || '—')} · ${formatNum(x.qty)}`).join(' | ')}
+                                                          >
+                                                            {invs.length} invoices
+                                                          </span>
+                                                        )}
+                                                      </span>
+                                                    )
+                                                  })()}
                                                 </td>
                                                 <td className={cn('py-1.5 pr-3', __WEB__ && '!text-[12px] !font-semibold !tabular-nums !text-[#5A6B62]')}>{loaded > 0 ? formatDate(t.loaded_date) : '—'}</td>
                                                 <td className={cn('py-1.5 pr-3', __WEB__ && '!text-[12px] !font-semibold !tabular-nums !text-[#5A6B62]')}>{t.empty_date ? formatDate(t.empty_date) : '—'}</td>
