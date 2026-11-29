@@ -1127,6 +1127,9 @@ export function BillDiscounting({
   // Type-to-find over the register. Website only — the desktop has its own
   // filtering habits and no room on that row for a field.
   const [bdQuery, setBdQuery] = useState('')
+  // The party's invoice no.: all bills, only those outside the party's usual
+  // series (the red party names), or only those with no invoice no. yet.
+  const [invFilter, setInvFilter] = useState<'all' | 'odd' | 'none'>('all')
   const [repayRow, setRepayRow] = useState<Row | null>(null)
   // "Disbursement paid to" on its own — the one thing a repaid bill may still
   // change (setBdDisbursementRoute).
@@ -1348,13 +1351,15 @@ export function BillDiscounting({
     const q = bdQuery.trim().toLowerCase()
     if (q) {
       list = list.filter((r) =>
-        [r.bd_no, r.nbfc_name, r.party_name, r.party_names, r.finance_type]
+        [r.bd_no, r.nbfc_name, r.party_name, r.party_names, r.finance_type, r.party_invoice_no]
           .map((v) => String(v ?? '').toLowerCase())
           .some((v) => v.includes(q))
       )
     }
+    if (invFilter === 'odd') list = list.filter((r) => r.party_invoice_ok === false)
+    if (invFilter === 'none') list = list.filter((r) => !String(r.party_invoice_no ?? '').trim())
     return list
-  }, [rows, nbfcFilter, typeFilter, duePeriod, bdQuery])
+  }, [rows, nbfcFilter, typeFilter, duePeriod, bdQuery, invFilter])
 
   // The two column funnels, each as a row-predicate that reads as "no filter"
   // when nothing is ticked. A bill can name several parties, so it passes the
@@ -3433,13 +3438,38 @@ Its bank voucher is removed too.`)) return
             put together, which read as the point of the row. Now the filters
             are sized first and this fills what is left — which is also why it
             needs no breakpoints: at any width it is exactly the gap. */}
+        {/* INVOICE NO. FILTER — bills whose party invoice no. is outside the
+            party's usual series, or has none yet. */}
+        <span className="flex h-[42px] flex-none items-center overflow-hidden rounded-[4px] border border-[#C3D2C6] bg-white" title="Filter by the party's invoice no.">
+          {([
+            ['all', 'All inv.'],
+            ['odd', 'Inv. not in series'],
+            ['none', 'No inv. no.']
+          ] as const).map(([k, label]) => {
+            const count = k === 'odd' ? rows.filter((r) => r.party_invoice_ok === false).length : k === 'none' ? rows.filter((r) => !String(r.party_invoice_no ?? '').trim()).length : 0
+            return (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setInvFilter(k)}
+                className={cn(
+                  'flex h-full items-center gap-1.5 px-3 text-[11.5px] font-extrabold uppercase tracking-[.04em]',
+                  invFilter === k ? (k === 'odd' ? 'bg-[#B3261E] text-white' : 'bg-[#0B3D2E] text-[#C7F03F]') : 'text-[#33473E] hover:bg-[#F0F8F3]'
+                )}
+              >
+                {label}
+                {k !== 'all' && <span className={cn('rounded-[3px] px-1 text-[10px]', invFilter === k ? 'bg-white/20' : 'bg-[#EEF3EE]')}>{count}</span>}
+              </button>
+            )
+          })}
+        </span>
         {__WEB__ && (
           <span className="flex h-[42px] min-w-[170px] flex-1 items-center gap-2.5 rounded-[4px] border border-[#C3D2C6] bg-white px-3">
             <Search className="h-[18px] w-[18px] shrink-0 text-[#5A6B62]" />
             <input
               value={bdQuery}
               onChange={(e) => setBdQuery(e.target.value)}
-              placeholder="Search bill no, NBFC, party…"
+              placeholder="Search bill no, NBFC, party, invoice no…"
               className="min-w-0 flex-1 border-0 bg-transparent text-[13px] font-medium text-[#0A1F17] outline-none placeholder:text-[#8FA79B]"
             />
             {!!bdQuery && (
