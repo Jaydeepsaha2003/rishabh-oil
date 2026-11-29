@@ -21153,7 +21153,7 @@ var init_access_gate = __esm({
       // A production run's short formulation, shown on hover.
       "mix"
     ]);
-    GATE_FINISH_OPS = /* @__PURE__ */ new Set(["complete", "weights", "skipWeighment"]);
+    GATE_FINISH_OPS = /* @__PURE__ */ new Set(["complete", "weights", "skipWeighment", "mncOut"]);
     cache = null;
     INTERCO_SALE_OPS = /* @__PURE__ */ new Set([
       "create",
@@ -21171,6 +21171,30 @@ var init_access_gate = __esm({
 });
 
 // src/main/gate.ts
+var gate_exports = {};
+__export(gate_exports, {
+  completeGateEntry: () => completeGateEntry,
+  completeMncGateOut: () => completeMncGateOut,
+  createGateEntry: () => createGateEntry,
+  deleteGateEntry: () => deleteGateEntry,
+  gateEntriesFor: () => gateEntriesFor,
+  gateEntrySales: () => gateEntrySales,
+  listDispatchableSales: () => listDispatchableSales,
+  listGateEntries: () => listGateEntries,
+  listWaivedGateOuts: () => listWaivedGateOuts,
+  nextGateEntryNo: () => nextGateEntryNo,
+  parseDispatch: () => parseDispatch,
+  partyCategories: () => partyCategories,
+  rejectGateEntry: () => rejectGateEntry,
+  saveGateWeights: () => saveGateWeights,
+  skipGateWeighment: () => skipGateWeighment,
+  tankerGateReceived: () => tankerGateReceived,
+  unrejectGateEntry: () => unrejectGateEntry,
+  unwaiveGateOut: () => unwaiveGateOut,
+  updateGateEntry: () => updateGateEntry,
+  waiveGateOut: () => waiveGateOut,
+  waiveGateOuts: () => waiveGateOuts
+});
 function toPlain16(res) {
   return res.rows.map((r) => {
     const o = {};
@@ -21584,6 +21608,19 @@ async function saveGateWeights(id, gross, tare, awaitingGrossOut, dispatchQty, i
     missing: both ? null : g == null ? "gross" : "tare"
   };
 }
+async function completeMncGateOut(id, gross, supplierId, productId, outDate, outTime) {
+  if (!n22(supplierId) || !n22(productId)) throw new Error("Pick whose stock is going out (party \xB7 product)");
+  const c = getClient();
+  const row = (await c.execute({ sql: "SELECT note FROM gate_entries WHERE id = ?", args: [id] })).rows[0];
+  if (!row) throw new Error("Gate entry not found");
+  const p = (await c.execute({ sql: "SELECT s.name AS sn, COALESCE(pr.code, pr.name) AS pn FROM suppliers s, products pr WHERE s.id = ? AND pr.id = ?", args: [n22(supplierId), n22(productId)] })).rows[0];
+  await c.execute({
+    sql: `UPDATE gate_entries SET direction = 'out', is_direct_mnc = 1, supplier_id = ?, oil_type_id = ?, customer_id = NULL,
+            awaiting_gross_out = 0, note = COALESCE(NULLIF(TRIM(note), ''), ?) WHERE id = ?`,
+    args: [n22(supplierId), n22(productId), `MNC stock out \u2014 ${String(p?.sn || "")} \xB7 ${String(p?.pn || "")}`, id]
+  });
+  return saveGateWeights(id, gross, null, false, null, null, outDate, outTime);
+}
 async function setGateEntrySales(entryId, groups) {
   const c = getClient();
   const clean7 = Array.from(new Set(groups.map((g) => String(g || "").trim()).filter(Boolean)));
@@ -21604,6 +21641,19 @@ async function setGateEntrySales(entryId, groups) {
     if (!first) first = { group: g, saleId, customerId };
   }
   return first ? { group: first.group, saleId: first.saleId, customerId: first.customerId } : { group: null, saleId: null, customerId: null };
+}
+async function gateEntrySales(entryId) {
+  const res = await getClient().execute({
+    sql: `SELECT gs.invoice_group, gs.sale_id, s.invoice_no, s.customer,
+                 (SELECT ROUND(SUM(x.qty), 3) FROM sales x WHERE x.invoice_group = gs.invoice_group) AS qty,
+                 (SELECT x.uom FROM sales x WHERE x.invoice_group = gs.invoice_group LIMIT 1) AS uom
+          FROM gate_entry_sales gs
+          LEFT JOIN sales s ON s.id = gs.sale_id
+          WHERE gs.gate_entry_id = ?
+          ORDER BY gs.id`,
+    args: [entryId]
+  });
+  return toPlain16(res);
 }
 async function skipGateWeighment(id) {
   const c = getClient();
@@ -48328,6 +48378,10 @@ function registerIpc() {
     }) => saveGateWeights(id, gross, tare, awaitingGrossOut, dispatchQty, invoiceGroup, outDate, outTime).then((r) => mncSync(id, r))
   );
   handle("gate:skipWeighment", async (_e, { id }) => mncSync(id, await skipGateWeighment(id)));
+  handle(
+    "gate:mncOut",
+    async (_e, a) => mncSync(Number(a.id), await (await Promise.resolve().then(() => (init_gate(), gate_exports))).completeMncGateOut(Number(a.id), Number(a.gross), Number(a.supplierId), Number(a.productId), a.outDate, a.outTime))
+  );
   handle("gate:delete", async (_e, { id }) => {
     const r = await deleteGateEntry(id);
     return mncSync(id, r);
