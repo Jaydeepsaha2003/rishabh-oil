@@ -1051,11 +1051,14 @@ const api = {
         tds_ledger?: string | null
         tds_amount?: number | string | null
       }
-    ): Promise<{ id: number; amount: number; outstanding: number; closed: boolean }> =>
+    ): Promise<{ id: number; amount: number; outstanding: number; closed: boolean; rep_id?: number }> =>
       ipcRenderer.invoke('bd:repay', { id, values }),
     repayments: (id: number): Promise<Row[]> => ipcRenderer.invoke('bd:repayments', { id }),
     interestSchedule: (id: number): Promise<Row[]> => ipcRenderer.invoke('bd:interestSchedule', { id }),
     excessInterest: (id: number): Promise<Row[]> => ipcRenderer.invoke('bd:excessInterest', { id }),
+    repayInterestPreview: (id: number): Promise<Row> => ipcRenderer.invoke('bd:repayInterestPreview', { id }),
+    repayInterestApply: (id: number, alloc: { bd_id: number; gross: number }[]): Promise<{ moved: number }> =>
+      ipcRenderer.invoke('bd:repayInterestApply', { id, alloc }),
     adjustExcessInterest: (id: number): Promise<{ adjusted: number; gross: number }> => ipcRenderer.invoke('bd:adjustExcessInterest', { id }),
     removeInterestAdjustment: (id: number): Promise<void> => ipcRenderer.invoke('bd:removeInterestAdjustment', { id }),
     // The stretch of days that is payable right now, and what it comes to.

@@ -56,6 +56,7 @@ import { RowActions } from '@/components/ui/row-actions'
 import { LedgerPostings, type PostingTarget } from '@/components/LedgerPostings'
 import { canAccess } from '@/lib/modules'
 import { BdDetail, chargesOf, askAdjustExcess } from '@/components/BdDetail'
+import { BdRepayInterest } from '@/components/BdRepayInterest'
 import { BdRepaymentEdit } from '@/components/BdRepaymentEdit'
 import { BdRefundDot } from '@/components/BdRefundDot'
 import { BdRefunds } from '@/components/BdRefunds'
@@ -1180,6 +1181,9 @@ export function BillDiscounting({
     setTdsFav(next)
   }
   const [repaySaving, setRepaySaving] = useState(false)
+  // A repayment whose interest is being settled across the NBFC's bills.
+  const [settleRep, setSettleRep] = useState<number | null>(null)
+  const closeSettle = useCallback(() => setSettleRep(null), [])
   // The parts already paid on the bill in the dialog, so it opens showing what
   // has gone back rather than only what is left.
   const [repayParts, setRepayParts] = useState<Row[]>([])
@@ -2477,8 +2481,13 @@ Its bank voucher is removed too.`)) return
       // instalment can go straight in; a full repayment closes it.
       const fresh = await load()
       setBdRev((v) => v + 1)
-      // Interest with this repayment on days already paid: ask how to treat it.
-      if (n(repayForm.interest) > 0) await askAdjustExcess(Number(repayRow.id), () => setBdRev((v) => v + 1))
+      // Interest with this repayment: the bill's own days first, then ask where the rest goes
+      // (the NBFC's bills — same debit and open ones). Older servers without the
+      // repayment id fall back to the paid-twice question.
+      if (n(repayForm.interest) > 0) {
+        if (res.rep_id) setSettleRep(res.rep_id)
+        else await askAdjustExcess(Number(repayRow.id), () => setBdRev((v) => v + 1))
+      }
       if (res.closed) {
         setRepayRow(null)
       } else {
@@ -6817,6 +6826,7 @@ Its bank voucher is removed too.`)) return
       <BdReceiptParts row={legsRow} banks={formBanks} onClose={() => setLegsRow(null)} onChanged={async () => { await load() }} />
 
       {/* Repay dialog */}
+      <BdRepayInterest repId={settleRep} onClose={closeSettle} onDone={() => { setBdRev((v) => v + 1); void load() }} />
       <Dialog open={!!repayRow} onOpenChange={(o) => !o && setRepayRow(null)}>
         <DialogContent className={cn('border-[#d9d2b8] bg-[#fffdf4]', bdDrawer('!w-[920px]'))}>
           <DialogHeader

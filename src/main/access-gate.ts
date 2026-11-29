@@ -115,7 +115,7 @@ const READ_OPS = new Set([
   'fyTaxable', 'needs', 'breakdown', 'nextNo', 'liveUsers', 'ips', 'logs', 'dispatchableSales',
   'mine', 'pendingCount', 'pending', 'lots', 'unmapped', 'unmappedCount', 'bargainLines',
   'consignmentDraws', 'accounts', 'statement', 'suppliers', 'transporters', 'customers',
-  'returns', 'unattributedReturns', 'mncHoldings',
+  'returns', 'unattributedReturns', 'mncHoldings', 'repayInterestPreview',
   // The rate card's own reads: which packs a customer is priced for, and how
   // many customers a pack is priced for. Both are lookups — without them here
   // every unknown op reads as an edit, and merely OPENING the card would need
@@ -677,7 +677,7 @@ export async function assertAllowed(channel: string, args: unknown): Promise<voi
   const a0 = (args || {}) as Row
   const newBdEntry =
     ns === 'bd' &&
-    (['receivePart', 'payParty', 'paymentIn', 'payInterest', 'payInterestUpto', 'payCumulativeInterest', 'createRefundReceipt'].includes(op) ||
+    (['receivePart', 'payParty', 'paymentIn', 'payInterest', 'payInterestUpto', 'payCumulativeInterest', 'createRefundReceipt', 'repayInterestApply'].includes(op) ||
       (op === 'markReceived' && !(await bdReceivedAlready(Number(a0.id) || 0))))
   if (newRepay || newBdEntry) action = 'create'
   // The row's own date decides the read-only window; without one, only the

@@ -1990,6 +1990,11 @@ export function registerIpc(): void {
   // Interest paid twice with a repayment, set against the NBFC's short bills.
   handle('bd:excessInterest', async (_e, { id }: { id: number }) => (await import('./billDiscounting')).bdExcessInterest(id))
   handle('bd:adjustExcessInterest', async (_e, { id }: { id: number }) => (await import('./billDiscounting')).adjustBdExcessInterest(id))
+  // After a repayment with interest: what is left after the bill's own days, and where it goes.
+  handle('bd:repayInterestPreview', async (_e, { id }: { id: number }) => (await import('./billDiscounting')).previewRepayInterest(id))
+  handle('bd:repayInterestApply', async (_e, { id, alloc }: { id: number; alloc: { bd_id: number; gross: number }[] }) =>
+    (await import('./billDiscounting')).applyRepayInterest(id, alloc)
+  )
   handle('bd:removeInterestAdjustment', async (_e, { id }: { id: number }) => (await import('./billDiscounting')).removeBdInterestAdjustment(id))
   handle('bd:interestPayments', (_e, { id }: { id: number }) => listBdInterestPayments(id))
   // Pay cumulative interest: one NBFC's bills, one voucher.

@@ -737,10 +737,12 @@ export interface Api {
         tds_ledger?: string | null
         tds_amount?: number | string | null
       }
-    ) => Promise<{ id: number; amount: number; outstanding: number; closed: boolean }>
+    ) => Promise<{ id: number; amount: number; outstanding: number; closed: boolean; rep_id?: number }>
     repayments: (id: number) => Promise<Row[]>
     interestSchedule: (id: number) => Promise<Row[]>
     excessInterest: (id: number) => Promise<Row[]>
+    repayInterestPreview: (id: number) => Promise<Row>
+    repayInterestApply: (id: number, alloc: { bd_id: number; gross: number }[]) => Promise<{ moved: number }>
     adjustExcessInterest: (id: number) => Promise<{ adjusted: number; gross: number }>
     removeInterestAdjustment: (id: number) => Promise<void>
     interestWindow: (id: number, toDate?: string) => Promise<Row>

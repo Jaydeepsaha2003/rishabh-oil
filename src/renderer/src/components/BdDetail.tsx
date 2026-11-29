@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { SearchSelect } from '@/components/SearchSelect'
 import { toast } from 'sonner'
 import { useDrawerEscape } from '@/lib/escape'
@@ -46,6 +46,7 @@ import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { adjKindsLabel, adjPostsTo } from '@/components/AdjChargePicker'
 import { BdRepaymentEdit } from '@/components/BdRepaymentEdit'
+import { BdRepayInterest } from '@/components/BdRepayInterest'
 import { isRefundDue } from '@/lib/refundDue'
 import { RefundReceived } from '@/components/RefundReceived'
 
@@ -1151,6 +1152,9 @@ export function BdDetail({
   const drawerRef = useRef<HTMLDivElement>(null)
   // A repayment being edited (BdRepaymentEdit).
   const [editRep, setEditRep] = useState<Row | null>(null)
+  // A repayment whose interest is being settled across the NBFC's bills.
+  const [settleRep, setSettleRep] = useState<number | null>(null)
+  const closeSettle = useCallback(() => setSettleRep(null), [])
   const [fixingTds, setFixingTds] = useState(false)
   // DELETE ONE REPAYMENT. Its voucher goes with it; one bank debit that also
   // cleared other bills goes as a whole (the bank was debited once), so the
@@ -1852,6 +1856,16 @@ This was one bank debit that also cleared ${others.map((g) => `${s(g.bd_no)} ${f
                             </div>
                             {onChanged && (
                               <div className="mt-1.5 flex justify-end gap-1">
+                                {n(p.interest) > 0.004 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setSettleRep(n(p.id))}
+                                    title="The interest paid with this repayment: this bill's own days, and where the rest is set (the NBFC's other bills)"
+                                    className="inline-flex items-center gap-1 rounded-[3px] border border-[#C6DAF0] bg-white px-1.5 py-0.5 text-[10.5px] font-extrabold uppercase tracking-[.05em] text-[#1B4E82] hover:bg-[#EAF0FA]"
+                                  >
+                                    Settle interest
+                                  </button>
+                                )}
                                 {!viaParty && (
                                   <button
                                     type="button"
@@ -1884,6 +1898,7 @@ This was one bank debit that also cleared ${others.map((g) => `${s(g.bd_no)} ${f
         </div>
 
         <BdRepaymentEdit repayment={editRep} onClose={() => setEditRep(null)} onSaved={() => onChanged?.()} />
+        <BdRepayInterest repId={settleRep} onClose={closeSettle} onDone={() => onChanged?.()} />
 
         {/* -------------------------------------------------------- footer */}
         <div className="flex flex-none flex-wrap items-center gap-2.5 border-t border-t-[#D6E2D6] bg-white px-5 py-3.5">

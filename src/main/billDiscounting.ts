@@ -1785,7 +1785,7 @@ export async function repayBd(
     tds_ledger?: string | null
     tds_amount?: number | string | null
   }
-): Promise<{ id: number; amount: number; outstanding: number; closed: boolean }> {
+): Promise<{ id: number; amount: number; outstanding: number; closed: boolean; rep_id?: number }> {
   return withDbTransaction(async () => {
   const c = getClient()
   const bd = await loadBd(id)
@@ -2112,7 +2112,7 @@ export async function repayBd(
   // booked on this bill; what is over this bill's own days is set over to the
   // other bills of the same debit, each taking its own days' interest.
   if (splitInterestRep) await splitDebitInterest(splitInterestRep)
-  return { id, amount: asked, outstanding: left, closed }
+  return { id, amount: asked, outstanding: left, closed, rep_id: Number(insRep.lastInsertRowid || 0) }
   })
 }
 
@@ -2769,6 +2769,116 @@ export async function adjustBdExcessInterest(bdId: number): Promise<{ adjusted: 
  * to them (bd_interest_adjustments); anything set over from this repayment
  * before is replaced. Record only — no voucher changes.
  */
+// A bill's own interest up to (and including) a repayment day, from its first
+// day not already paid — the NBFC's sum on a repayment (V5 43 days to 27-11).
+async function ownDaysInterest(bdId: number, on: string, excludeRepId: number): Promise<{ from: string; gross: number }> {
+  const c = getClient()
+  const bd = await loadBd(bdId)
+  const rec = String(bd.payment_received_date || '').slice(0, 10)
+  if (!rec || rec > on) return { from: on, gross: 0 }
+  const A = accrualStart(bd, rec)
+  // Days already paid: interest payments, and interest with an earlier repayment.
+  const spans = [
+    ...toPlain(await c.execute({ sql: 'SELECT from_date, to_date FROM bd_interest_payments WHERE bd_id = ?', args: [bdId] })),
+    ...toPlain(
+      await c.execute({
+        sql: `SELECT ? AS from_date, repay_date AS to_date FROM bd_repayments
+               WHERE bd_id = ? AND id <> ? AND COALESCE(interest, 0) > 0.004 AND substr(repay_date, 1, 10) < ?`,
+        args: [A, bdId, n(excludeRepId), on]
+      })
+    )
+  ]
+  const from = firstUnpaid(spans, A).from
+  if (from > on) return { from, gross: 0 }
+  const steps = (await principalRepaidByDate(bdId)).filter((x) => x.date < on)
+  return { from, gross: bdInterestParts(bdCalc(bd).interestBase, steps, from, on, n(bd.interest_pct), n(bd.days_year) || 360).gross }
+}
+
+/**
+ * SETTLE A REPAYMENT'S INTEREST (asked after the repayment, the user's rule):
+ * what the bill's own days took, what is left of the interest paid, and the
+ * NBFC's bills it can go to — those repaid in the same debit (their own days to
+ * that day) and every open bill (its interest still unpaid to that day) — with
+ * what each takes now.
+ */
+export async function previewRepayInterest(repId: number): Promise<Row> {
+  await ensureBdAdjust()
+  const c = getClient()
+  const rep = toPlain(await c.execute({ sql: 'SELECT * FROM bd_repayments WHERE id = ?', args: [n(repId)] }))[0]
+  if (!rep || n(rep.interest) <= 0.004) return { rep_id: n(repId), remaining: 0, candidates: [] }
+  const bd = await loadBd(n(rep.bd_id))
+  const on = String(rep.repay_date).slice(0, 10)
+  const gross = round2(n(rep.interest) + n(rep.tds_amount))
+  const own = await ownDaysInterest(n(rep.bd_id), on, n(repId))
+  const current = toPlain(await c.execute({ sql: 'SELECT to_bd_id, gross FROM bd_interest_adjustments WHERE repayment_id = ?', args: [n(repId)] }))
+  const curOf = (id: number): number => round2(current.filter((x) => n(x.to_bd_id) === id).reduce((t, x) => t + n(x.gross), 0))
+  const inDebit = rep.journal_entry_id
+    ? toPlain(await c.execute({ sql: 'SELECT DISTINCT bd_id FROM bd_repayments WHERE journal_entry_id = ? AND bd_id <> ?', args: [n(rep.journal_entry_id), n(rep.bd_id)] })).map((x) => n(x.bd_id))
+    : []
+  const others = toPlain(
+    await c.execute({
+      sql: `SELECT id, bd_no, status, payment_received_date FROM bill_discountings
+             WHERE company_id = ? AND nbfc_id = ? AND id <> ? AND payment_received_date IS NOT NULL AND substr(payment_received_date, 1, 10) <= ?
+               AND (status <> 'repaid' OR id IN (${[0, ...inDebit].join(',')}) OR id IN (${[0, ...current.map((x) => n(x.to_bd_id))].join(',')}))
+             ORDER BY payment_received_date, id`,
+      args: [n(bd.company_id), n(bd.nbfc_id), n(rep.bd_id), on]
+    })
+  )
+  const candidates: Row[] = []
+  for (const o of others) {
+    const id = n(o.id)
+    const debit = inDebit.includes(id)
+    let due = 0
+    if (debit) due = (await ownDaysInterest(id, on, n(repId))).gross
+    else {
+      const r = await bdInterestRange(id, '0000-01-01', on).catch(() => null)
+      due = r && !r.blocked ? n(r.gross) : 0
+      due = round2(due + curOf(id))
+    }
+    if (due <= 0.5 && !curOf(id)) continue
+    const ob = await loadBd(id)
+    candidates.push({ bd_id: id, bd_no: o.bd_no, party: partyName(ob), in_debit: debit, status: o.status, due: round2(due), current: curOf(id) })
+  }
+  return {
+    rep_id: n(repId),
+    bd_id: n(rep.bd_id),
+    bd_no: bd.bd_no,
+    nbfc: bd.nbfc_name,
+    on,
+    gross,
+    tds: round2(n(rep.tds_amount)),
+    own: round2(Math.min(own.gross, gross)),
+    own_from: own.from,
+    remaining: round2(Math.max(0, gross - own.gross)),
+    candidates
+  }
+}
+
+/** Set a repayment's left-over interest against the bills the user picked (replaces what it was set against before). */
+export async function applyRepayInterest(repId: number, alloc: { bd_id: number; gross: number }[]): Promise<{ moved: number }> {
+  return withDbTransaction(async () => {
+    const p = await previewRepayInterest(repId)
+    const lines = (alloc || []).map((a) => ({ bd_id: n(a.bd_id), gross: round2(n(a.gross)) })).filter((a) => a.bd_id && a.gross > 0.004)
+    const total = round2(lines.reduce((t, a) => t + a.gross, 0))
+    if (total - n(p.remaining) > 0.5) throw new Error(`Only ${inr(n(p.remaining))} of the interest is left after ${String(p.bd_no)}'s own days`)
+    const c = getClient()
+    const ratio = n(p.gross) > 0 ? n(p.tds) / n(p.gross) : 0
+    await c.execute({ sql: 'DELETE FROM bd_interest_adjustments WHERE repayment_id = ?', args: [n(repId)] })
+    for (const a of lines) {
+      const cand = ((p.candidates as Row[]) || []).find((x) => n(x.bd_id) === a.bd_id)
+      if (!cand) throw new Error('A bill picked is not one of this NBFC’s')
+      // The stretch it pays: the bill's first unpaid day up to the repayment day.
+      const fromDay = (await ownDaysInterest(a.bd_id, String(p.on), n(repId))).from
+      const tds = round2(a.gross * ratio)
+      await c.execute({
+        sql: 'INSERT INTO bd_interest_adjustments (repayment_id, from_bd_id, to_bd_id, on_date, gross, tds, net, rest_from, rest_to) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        args: [n(repId), n(p.bd_id), a.bd_id, String(p.on), a.gross, tds, round2(a.gross - tds), fromDay, String(p.on)]
+      })
+    }
+    return { moved: total }
+  })
+}
+
 export async function splitDebitInterest(repId: number): Promise<{ moved: number; shares: Row[] }> {
   await ensureBdAdjust()
   const c = getClient()
@@ -2782,26 +2892,7 @@ export async function splitDebitInterest(repId: number): Promise<{ moved: number
   ).map((x) => n(x.bd_id))
   if (!sis.length) return { moved: 0, shares: [] }
   const on = String(rep.repay_date).slice(0, 10)
-  const own = async (bdId: number): Promise<{ from: string; gross: number }> => {
-    const bd = await loadBd(bdId)
-    const rec = String(bd.payment_received_date || '').slice(0, 10)
-    if (!rec) return { from: on, gross: 0 }
-    const A = accrualStart(bd, rec)
-    // Days already paid: interest payments, and interest with an earlier repayment.
-    const spans = [
-      ...toPlain(await c.execute({ sql: 'SELECT from_date, to_date FROM bd_interest_payments WHERE bd_id = ?', args: [bdId] })),
-      ...toPlain(
-        await c.execute({
-          sql: `SELECT ? AS from_date, repay_date AS to_date FROM bd_repayments
-                 WHERE bd_id = ? AND id <> ? AND COALESCE(interest, 0) > 0.004 AND substr(repay_date, 1, 10) < ?`,
-          args: [A, bdId, n(repId), on]
-        })
-      )
-    ]
-    const from = firstUnpaid(spans, A).from
-    const steps = (await principalRepaidByDate(bdId)).filter((x) => x.date < on)
-    return { from, gross: bdInterestParts(bdCalc(bd).interestBase, steps, from, on, n(bd.interest_pct), n(bd.days_year) || 360).gross }
-  }
+  const own = (bdId: number): Promise<{ from: string; gross: number }> => ownDaysInterest(bdId, on, n(repId))
   const bills = [n(rep.bd_id), ...sis]
   const w = await Promise.all(bills.map(own))
   const W = w.reduce((t, x) => t + x.gross, 0)
