@@ -15006,6 +15006,7 @@ __export(billDiscounting_exports, {
   adjustAllBdExcessInterest: () => adjustAllBdExcessInterest,
   adjustBdExcessInterest: () => adjustBdExcessInterest,
   adminUpdateRepaidBd: () => adminUpdateRepaidBd,
+  applyRepayInterest: () => applyRepayInterest,
   bdAdjParts: () => bdAdjParts,
   bdCalc: () => bdCalc,
   bdCumulativeInterest: () => bdCumulativeInterest,
@@ -15058,6 +15059,7 @@ __export(billDiscounting_exports, {
   postBdInterestPayment: () => postBdInterestPayment,
   postBdOpening: () => postBdOpening,
   postBdUpfrontInterest: () => postBdUpfrontInterest,
+  previewRepayInterest: () => previewRepayInterest,
   receiveBdPart: () => receiveBdPart,
   removeBdInterestAdjustment: () => removeBdInterestAdjustment,
   reopenBd: () => reopenBd,
@@ -16437,7 +16439,7 @@ async function repayBd(id, v) {
       await postBdMarginRelease(fresh, repayBank);
     }
     if (splitInterestRep) await splitDebitInterest(splitInterestRep);
-    return { id, amount: asked, outstanding: left, closed };
+    return { id, amount: asked, outstanding: left, closed, rep_id: Number(insRep.lastInsertRowid || 0) };
   });
 }
 function addDays2(iso2, d) {
@@ -16727,7 +16729,8 @@ async function bdPaidStretches(bdId, bd) {
   for (const a of await bdAdjustmentsInto(n17(bdId))) {
     const on = String(a.on_date).slice(0, 10);
     const host = out.find((p) => !p.via_adjust && String(p.from_date).slice(0, 10) <= on && on <= String(p.to_date).slice(0, 10));
-    const from = host ? host.from_date : a.rest_from;
+    const firstFree = firstUnpaid(out.filter((p) => !p.via_adjust), A).from;
+    const from = host ? host.from_date : a.rest_from && firstFree > String(a.rest_from).slice(0, 10) && firstFree <= String(a.rest_to || "").slice(0, 10) ? firstFree : a.rest_from;
     const to = host ? host.to_date : a.rest_to;
     if (!from || !to) continue;
     out.push({ from_date: from, to_date: to, gross: n17(a.gross), tds: n17(a.tds), net: n17(a.net), paid_date: on, via_adjust: 1, adjust_id: n17(a.id), adjusted_from: a.from_bd_no });
@@ -16846,6 +16849,99 @@ async function adjustBdExcessInterest(bdId) {
   }
   return { adjusted, gross: total };
 }
+async function ownDaysInterest(bdId, on, excludeRepId) {
+  const c = getClient();
+  const bd = await loadBd(bdId);
+  const rec = String(bd.payment_received_date || "").slice(0, 10);
+  if (!rec || rec > on) return { from: on, gross: 0 };
+  const A = accrualStart(bd, rec);
+  const spans = [
+    ...toPlain14(await c.execute({ sql: "SELECT from_date, to_date FROM bd_interest_payments WHERE bd_id = ?", args: [bdId] })),
+    ...toPlain14(
+      await c.execute({
+        sql: `SELECT ? AS from_date, repay_date AS to_date FROM bd_repayments
+               WHERE bd_id = ? AND id <> ? AND COALESCE(interest, 0) > 0.004 AND substr(repay_date, 1, 10) < ?`,
+        args: [A, bdId, n17(excludeRepId), on]
+      })
+    )
+  ];
+  const from = firstUnpaid(spans, A).from;
+  if (from > on) return { from, gross: 0 };
+  const steps = (await principalRepaidByDate(bdId)).filter((x) => x.date < on);
+  return { from, gross: bdInterestParts(bdCalc(bd).interestBase, steps, from, on, n17(bd.interest_pct), n17(bd.days_year) || 360).gross };
+}
+async function previewRepayInterest(repId) {
+  await ensureBdAdjust();
+  const c = getClient();
+  const rep = toPlain14(await c.execute({ sql: "SELECT * FROM bd_repayments WHERE id = ?", args: [n17(repId)] }))[0];
+  if (!rep || n17(rep.interest) <= 4e-3) return { rep_id: n17(repId), remaining: 0, candidates: [] };
+  const bd = await loadBd(n17(rep.bd_id));
+  const on = String(rep.repay_date).slice(0, 10);
+  const gross = round210(n17(rep.interest) + n17(rep.tds_amount));
+  const own = await ownDaysInterest(n17(rep.bd_id), on, n17(repId));
+  const current2 = toPlain14(await c.execute({ sql: "SELECT to_bd_id, gross FROM bd_interest_adjustments WHERE repayment_id = ?", args: [n17(repId)] }));
+  const curOf = (id) => round210(current2.filter((x) => n17(x.to_bd_id) === id).reduce((t, x) => t + n17(x.gross), 0));
+  const inDebit = rep.journal_entry_id ? toPlain14(await c.execute({ sql: "SELECT DISTINCT bd_id FROM bd_repayments WHERE journal_entry_id = ? AND bd_id <> ?", args: [n17(rep.journal_entry_id), n17(rep.bd_id)] })).map((x) => n17(x.bd_id)) : [];
+  const others = toPlain14(
+    await c.execute({
+      sql: `SELECT id, bd_no, status, payment_received_date FROM bill_discountings
+             WHERE company_id = ? AND nbfc_id = ? AND id <> ? AND payment_received_date IS NOT NULL AND substr(payment_received_date, 1, 10) <= ?
+               AND (status <> 'repaid' OR id IN (${[0, ...inDebit].join(",")}) OR id IN (${[0, ...current2.map((x) => n17(x.to_bd_id))].join(",")}))
+             ORDER BY payment_received_date, id`,
+      args: [n17(bd.company_id), n17(bd.nbfc_id), n17(rep.bd_id), on]
+    })
+  );
+  const candidates = [];
+  for (const o of others) {
+    const id = n17(o.id);
+    const debit = inDebit.includes(id);
+    let due = 0;
+    if (debit) due = (await ownDaysInterest(id, on, n17(repId))).gross;
+    else {
+      const r = await bdInterestRange(id, "0000-01-01", on).catch(() => null);
+      due = r && !r.blocked ? n17(r.gross) : 0;
+      due = round210(due + curOf(id));
+    }
+    if (due <= 0.5 && !curOf(id)) continue;
+    const ob = await loadBd(id);
+    candidates.push({ bd_id: id, bd_no: o.bd_no, party: partyName(ob), in_debit: debit, status: o.status, due: round210(due), current: curOf(id) });
+  }
+  return {
+    rep_id: n17(repId),
+    bd_id: n17(rep.bd_id),
+    bd_no: bd.bd_no,
+    nbfc: bd.nbfc_name,
+    on,
+    gross,
+    tds: round210(n17(rep.tds_amount)),
+    own: round210(Math.min(own.gross, gross)),
+    own_from: own.from,
+    remaining: round210(Math.max(0, gross - own.gross)),
+    candidates
+  };
+}
+async function applyRepayInterest(repId, alloc) {
+  return withDbTransaction(async () => {
+    const p = await previewRepayInterest(repId);
+    const lines = (alloc || []).map((a) => ({ bd_id: n17(a.bd_id), gross: round210(n17(a.gross)) })).filter((a) => a.bd_id && a.gross > 4e-3);
+    const total = round210(lines.reduce((t, a) => t + a.gross, 0));
+    if (total - n17(p.remaining) > 0.5) throw new Error(`Only ${inr(n17(p.remaining))} of the interest is left after ${String(p.bd_no)}'s own days`);
+    const c = getClient();
+    const ratio = n17(p.gross) > 0 ? n17(p.tds) / n17(p.gross) : 0;
+    await c.execute({ sql: "DELETE FROM bd_interest_adjustments WHERE repayment_id = ?", args: [n17(repId)] });
+    for (const a of lines) {
+      const cand = (p.candidates || []).find((x) => n17(x.bd_id) === a.bd_id);
+      if (!cand) throw new Error("A bill picked is not one of this NBFC\u2019s");
+      const fromDay = (await ownDaysInterest(a.bd_id, String(p.on), n17(repId))).from;
+      const tds = round210(a.gross * ratio);
+      await c.execute({
+        sql: "INSERT INTO bd_interest_adjustments (repayment_id, from_bd_id, to_bd_id, on_date, gross, tds, net, rest_from, rest_to) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        args: [n17(repId), n17(p.bd_id), a.bd_id, String(p.on), a.gross, tds, round210(a.gross - tds), fromDay, String(p.on)]
+      });
+    }
+    return { moved: total };
+  });
+}
 async function splitDebitInterest(repId) {
   await ensureBdAdjust();
   const c = getClient();
@@ -16859,25 +16955,7 @@ async function splitDebitInterest(repId) {
   ).map((x) => n17(x.bd_id));
   if (!sis.length) return { moved: 0, shares: [] };
   const on = String(rep.repay_date).slice(0, 10);
-  const own = async (bdId) => {
-    const bd = await loadBd(bdId);
-    const rec = String(bd.payment_received_date || "").slice(0, 10);
-    if (!rec) return { from: on, gross: 0 };
-    const A = accrualStart(bd, rec);
-    const spans = [
-      ...toPlain14(await c.execute({ sql: "SELECT from_date, to_date FROM bd_interest_payments WHERE bd_id = ?", args: [bdId] })),
-      ...toPlain14(
-        await c.execute({
-          sql: `SELECT ? AS from_date, repay_date AS to_date FROM bd_repayments
-                 WHERE bd_id = ? AND id <> ? AND COALESCE(interest, 0) > 0.004 AND substr(repay_date, 1, 10) < ?`,
-          args: [A, bdId, n17(repId), on]
-        })
-      )
-    ];
-    const from = firstUnpaid(spans, A).from;
-    const steps = (await principalRepaidByDate(bdId)).filter((x) => x.date < on);
-    return { from, gross: bdInterestParts(bdCalc(bd).interestBase, steps, from, on, n17(bd.interest_pct), n17(bd.days_year) || 360).gross };
-  };
+  const own = (bdId) => ownDaysInterest(bdId, on, n17(repId));
   const bills = [n17(rep.bd_id), ...sis];
   const w = await Promise.all(bills.map(own));
   const W = w.reduce((t, x) => t + x.gross, 0);
@@ -20972,7 +21050,7 @@ async function assertAllowed(channel, args) {
   const newRepay = ns === "bd" && op === "repay" || ns === "lc" && (op === "repayParts" || op === "saveRepayment" && !Number(va.id));
   const repayRow = ns === "bd" && (op === "editRepayment" || op === "deleteRepayment") ? { table: "bd_repayments", id: Number(args?.id) || 0 } : ns === "lc" && op === "saveRepayment" && Number(va.id) ? { table: "lc_repayments", id: Number(va.id) } : ns === "lc" && op === "deleteRepayment" ? { table: "lc_repayments", id: Number(args?.id) || 0 } : null;
   const a0 = args || {};
-  const newBdEntry = ns === "bd" && (["receivePart", "payParty", "paymentIn", "payInterest", "payInterestUpto", "payCumulativeInterest", "createRefundReceipt"].includes(op) || op === "markReceived" && !await bdReceivedAlready(Number(a0.id) || 0));
+  const newBdEntry = ns === "bd" && (["receivePart", "payParty", "paymentIn", "payInterest", "payInterestUpto", "payCumulativeInterest", "createRefundReceipt", "repayInterestApply"].includes(op) || op === "markReceived" && !await bdReceivedAlready(Number(a0.id) || 0));
   if (newRepay || newBdEntry) action = "create";
   let entryDate;
   if (newRepay) entryDate = va.repay_date || va.date || todayISO();
@@ -21135,6 +21213,7 @@ var init_access_gate = __esm({
       "returns",
       "unattributedReturns",
       "mncHoldings",
+      "repayInterestPreview",
       // The rate card's own reads: which packs a customer is priced for, and how
       // many customers a pack is priced for. Both are lookups — without them here
       // every unknown op reads as an edit, and merely OPENING the card would need
@@ -48547,6 +48626,11 @@ function registerIpc() {
   handle("bd:interestSchedule", (_e, { id }) => bdInterestSchedule(id));
   handle("bd:excessInterest", async (_e, { id }) => (await Promise.resolve().then(() => (init_billDiscounting(), billDiscounting_exports))).bdExcessInterest(id));
   handle("bd:adjustExcessInterest", async (_e, { id }) => (await Promise.resolve().then(() => (init_billDiscounting(), billDiscounting_exports))).adjustBdExcessInterest(id));
+  handle("bd:repayInterestPreview", async (_e, { id }) => (await Promise.resolve().then(() => (init_billDiscounting(), billDiscounting_exports))).previewRepayInterest(id));
+  handle(
+    "bd:repayInterestApply",
+    async (_e, { id, alloc }) => (await Promise.resolve().then(() => (init_billDiscounting(), billDiscounting_exports))).applyRepayInterest(id, alloc)
+  );
   handle("bd:removeInterestAdjustment", async (_e, { id }) => (await Promise.resolve().then(() => (init_billDiscounting(), billDiscounting_exports))).removeBdInterestAdjustment(id));
   handle("bd:interestPayments", (_e, { id }) => listBdInterestPayments(id));
   handle(
