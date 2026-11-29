@@ -20668,15 +20668,20 @@ Delete ${doc}?`)) return
                 </button>
                 {/* COMBINE — read another ledger together with this one, for now only. */}
                 <div className="w-[300px] flex-none" title="Combine another ledger into this view — its lines and balance join this one's. View only; nothing is changed.">
+                  {/* MANY IN ONE GO: the list stays open and each pick ticks (or unticks) a ledger. */}
                   <Select
                     searchable
                     value=""
+                    selected={lgWith.map(String)}
                     onValueChange={(v) => {
                       const id = Number(v)
-                      if (id && id !== ledgerId && !lgWith.includes(id)) setLgWith((p) => [...p, id])
+                      if (!id || id === ledgerId) return
+                      setLgWith((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]))
                     }}
                   >
-                    <SelectTrigger className="h-8 bg-white text-[12px] font-extrabold"><SelectValue placeholder="+ Combine ledger" /></SelectTrigger>
+                    <SelectTrigger className="h-8 bg-white text-[12px] font-extrabold">
+                      <span className="truncate">{lgWith.length ? `+ Combine ledgers · ${lgWith.length} ticked` : '+ Combine ledgers'}</span>
+                    </SelectTrigger>
                     <SelectContent>
                       {(() => {
                         // The same party's other ledgers first (ASHOK SOAP & OIL (DEBTORS)
@@ -20684,7 +20689,8 @@ Delete ${doc}?`)) return
                         const cur = String(accounts.find((a2) => Number(a2.id) === ledgerId)?.name || '').toUpperCase()
                         const key = cur.replace(/[^A-Z0-9 ]/g, ' ').split(/\s+/).filter((w) => w.length >= 3).slice(0, 2).join(' ')
                         const same = (nm: string): boolean => !!key && nm.toUpperCase().replace(/[^A-Z0-9 ]/g, ' ').replace(/\s+/g, ' ').includes(key)
-                        const list = (accounts as Row[]).filter((a2) => Number(a2.id) !== ledgerId && !lgWith.includes(Number(a2.id)))
+                        // Ticked ones stay in the list (shown ticked) so they can be unticked here too.
+                        const list = (accounts as Row[]).filter((a2) => Number(a2.id) !== ledgerId)
                         const ordered = [...list.filter((a2) => same(String(a2.name))), ...list.filter((a2) => !same(String(a2.name)))]
                         return ordered.map((a2) => (
                           <SelectItem key={String(a2.id)} value={String(a2.id)}>
