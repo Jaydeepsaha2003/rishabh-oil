@@ -2607,8 +2607,12 @@ async function bdPaidStretches(bdId: number, bd: Row): Promise<Row[]> {
   for (const a of await bdAdjustmentsInto(n(bdId))) {
     const on = String(a.on_date).slice(0, 10)
     const host = out.find((p) => !p.via_adjust && String(p.from_date).slice(0, 10) <= on && on <= String(p.to_date).slice(0, 10))
-    // No payment of its own on those days: it pays the period it was set against.
-    const from = host ? host.from_date : a.rest_from
+    // No payment of its own on those days: it pays the period it was set against
+    // — from the first day not already paid (B7: its repayment paid 01-11 → 24-11,
+    // so B10's ₹3,986.70 covers 25-11 → 27-11, not the whole month again, which
+    // read as a ₹54,884.50 balance due on a bill paid in full).
+    const firstFree = firstUnpaid(out.filter((p) => !p.via_adjust), A).from
+    const from = host ? host.from_date : a.rest_from && firstFree > String(a.rest_from).slice(0, 10) && firstFree <= String(a.rest_to || '').slice(0, 10) ? firstFree : a.rest_from
     const to = host ? host.to_date : a.rest_to
     if (!from || !to) continue
     out.push({ from_date: from, to_date: to, gross: n(a.gross), tds: n(a.tds), net: n(a.net), paid_date: on, via_adjust: 1, adjust_id: n(a.id), adjusted_from: a.from_bd_no })
