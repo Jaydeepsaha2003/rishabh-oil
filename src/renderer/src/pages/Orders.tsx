@@ -1669,7 +1669,22 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
                   <div className={cn('truncate text-[12px] font-bold text-[#0B3D2E]', __WEB__ && '!text-[12.5px] !font-extrabold')}>{String(p.supplier_name || '')}</div>
                   <div className="text-[11px] font-semibold text-[#33473E]">{String(p.bargain_no || '')}</div>
                 </div>
-                {Number(p.loaded_qty) > 0 && <span className="flex-none text-[11.5px] font-bold tabular-nums text-[#33473E]">{formatNum(p.loaded_qty)}</span>}
+                <span className="flex flex-none items-center gap-2">
+                  {Number(p.loaded_qty) > 0 && <span className="text-[11.5px] font-bold tabular-nums text-[#33473E]">{formatNum(p.loaded_qty)}</span>}
+                  <span className={cn('rounded-[2px] px-1.5 py-0.5 text-[10px] font-extrabold', p.payment_mode === 'supplier_finance' ? 'bg-[#FFEDD0] text-[#8A5300]' : p.payment_mode === 'pending' ? 'text-[#A8B8AE]' : 'bg-[#EAF0E9] text-[#33473E]')}>
+                    {p.payment_mode === 'supplier_finance' ? 'Supplier financed' : p.payment_mode === 'pending' ? 'Not decided' : 'Paid by us'}
+                  </span>
+                  {/* Each part is its own line: its payment, bargain, qty and freight are changed here. */}
+                  <button
+                    type="button"
+                    aria-label="Edit this part"
+                    title="Edit this part — payment, bargain, quantity, freight"
+                    onClick={() => openEditTanker(p)}
+                    className="rounded-[3px] p-1 text-[#1B4E82] hover:bg-[#EAF0FA]"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
+                </span>
               </div>
             ))}
           </div>
@@ -1728,7 +1743,9 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
           ? `${formatNum((row.group_parts as Row[]).reduce((t, p) => t + (Number(p.loaded_qty) || 0), 0))} ${row.uom}`
           : Number(row.loaded_qty) > 0 ? `${formatNum(row.loaded_qty)} ${row.uom}` : 'Not loaded'}
       </TableCell>
-      <TableCell>{row.payment_mode === 'pending' ? <span className={cn('text-muted-foreground', __WEB__ && '!text-[11px] !font-extrabold !text-[#A8B8AE]')}>Not decided</span> : row.payment_mode === 'supplier_finance' ? <Badge variant="warning" className={cn(__WEB__ && '!whitespace-nowrap !rounded-[2px] !border-0 !bg-[#FFEDD0] !px-2 !py-1 !text-[11px] !font-extrabold !tracking-[.03em] !text-[#8A5300]')}>Supplier financed</Badge> : <Badge variant="muted" className={cn(__WEB__ && '!whitespace-nowrap !rounded-[2px] !border-0 !bg-[#EAF0E9] !px-2 !py-1 !text-[11px] !font-extrabold !tracking-[.03em] !text-[#33473E]')}>Paid by us</Badge>}</TableCell>
+      <TableCell>{Array.isArray(row.group_parts) && new Set((row.group_parts as Row[]).map((p) => String(p.payment_mode))).size > 1 ? (
+        <span className="whitespace-nowrap text-[11px] font-extrabold text-[#8A5300]" title="The parts are paid differently — open the details to see each">Mixed · see details</span>
+      ) : row.payment_mode === 'pending' ? <span className={cn('text-muted-foreground', __WEB__ && '!text-[11px] !font-extrabold !text-[#A8B8AE]')}>Not decided</span> : row.payment_mode === 'supplier_finance' ? <Badge variant="warning" className={cn(__WEB__ && '!whitespace-nowrap !rounded-[2px] !border-0 !bg-[#FFEDD0] !px-2 !py-1 !text-[11px] !font-extrabold !tracking-[.03em] !text-[#8A5300]')}>Supplier financed</Badge> : <Badge variant="muted" className={cn(__WEB__ && '!whitespace-nowrap !rounded-[2px] !border-0 !bg-[#EAF0E9] !px-2 !py-1 !text-[11px] !font-extrabold !tracking-[.03em] !text-[#33473E]')}>Paid by us</Badge>}</TableCell>
       <TableCell className={cn(__WEB__ && (row.invoice_no ? '!whitespace-nowrap !text-[12.5px] !font-bold' : ''))}>
         {Array.isArray(row.group_parts) && !openLorries.has(Number(row.id)) ? (
           (() => {
