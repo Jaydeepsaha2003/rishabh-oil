@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { CheckCircle2, Circle, ExternalLink, Loader2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, CheckCircle2, ChevronsUpDown, Circle, ExternalLink, Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
+import { DatePicker } from '@/components/ui/date-picker'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { formatDate, formatINR } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 type Row = Record<string, unknown>
 const n = (v: unknown): number => Number(v) || 0
+type SortKey = 'date' | 'voucher' | 'bank' | 'party' | 'amount'
 
 /**
  * BANK BOOK VERIFICATION — admin only. Every payment / receipt through a bank:
@@ -22,17 +25,29 @@ export function BankVerify({
   onOpen: (entryId: number) => void
 }): React.JSX.Element {
   const [state, setState] = useState<'pending' | 'done' | 'all'>('pending')
+  // Its own date range, starting from the books' period.
+  const [from, setFrom] = useState(period?.from || '')
+  const [to, setTo] = useState(period?.to || '')
+  useEffect(() => {
+    setFrom(period?.from || '')
+    setTo(period?.to || '')
+  }, [period?.from, period?.to])
   const [rows, setRows] = useState<Row[] | null>(null)
   const [q, setQ] = useState('')
+  const [kind, setKind] = useState<'all' | 'PAYMENT' | 'RECEIPT'>('all')
+  const [bank, setBank] = useState('')
+  // Agst Ref: every voucher, those whose party line is still On Account, or those set against a bill.
+  const [refs, setRefs] = useState<'all' | 'open' | 'set'>('all')
+  const [sort, setSort] = useState<{ key: SortKey; dir: 'asc' | 'desc' }>({ key: 'date', dir: 'asc' })
   const [busy, setBusy] = useState<number | null>(null)
   const load = useCallback(async () => {
     try {
-      setRows(await window.api.bankVerify.list({ companyId, from: period?.from, to: period?.to, state }))
+      setRows(await window.api.bankVerify.list({ companyId, from: from || undefined, to: to || undefined, state }))
     } catch (e) {
       toast.error((e as Error).message)
       setRows([])
     }
-  }, [companyId, period?.from, period?.to, state])
+  }, [companyId, from, to, state])
   useEffect(() => {
     setRows(null)
     void load()
@@ -43,13 +58,41 @@ export function BankVerify({
     window.addEventListener('focus', f)
     return () => window.removeEventListener('focus', f)
   }, [load])
+  const banks = useMemo(() => Array.from(new Set((rows || []).map((r) => String(r.bank || '')).filter(Boolean))).sort(), [rows])
+  const openOnAccount = (r: Row): boolean => ((r.parties as Row[]) || []).some((p) => p.billwise && !((p.refs as Row[]) || []).length)
+  const hasRef = (r: Row): boolean => ((r.parties as Row[]) || []).some((p) => ((p.refs as Row[]) || []).length > 0)
   const shown = useMemo(() => {
     const t = q.trim().toLowerCase()
-    if (!t) return rows || []
-    return (rows || []).filter((r) =>
-      [r.code, r.vch_no, r.bank, r.narration, ...((r.parties as Row[]) || []).map((p) => p.name)].map((x) => String(x || '')).join(' ').toLowerCase().includes(t)
-    )
-  }, [rows, q])
+    const list = (rows || []).filter((r) => {
+      if (kind !== 'all' && String(r.vch_type) !== kind) return false
+      if (bank && String(r.bank || '') !== bank) return false
+      if (refs === 'open' && !openOnAccount(r)) return false
+      if (refs === 'set' && !hasRef(r)) return false
+      if (!t) return true
+      return [r.code, r.vch_no, r.bank, r.narration, ...((r.parties as Row[]) || []).map((p) => p.name)]
+        .map((x) => String(x || ''))
+        .join(' ')
+        .toLowerCase()
+        .includes(t)
+    })
+    const val = (r: Row): string | number =>
+      sort.key === 'date'
+        ? `${String(r.entry_date)}|${String(n(r.id)).padStart(9, '0')}`
+        : sort.key === 'voucher'
+          ? String(r.code || r.vch_no || '')
+          : sort.key === 'bank'
+            ? String(r.bank || '')
+            : sort.key === 'party'
+              ? String(((r.parties as Row[]) || [])[0]?.name || '')
+              : n(r.amount)
+    return [...list].sort((a, b) => {
+      const x = val(a)
+      const y = val(b)
+      const c = typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true })
+      return sort.dir === 'asc' ? c : -c
+    })
+  }, [rows, q, kind, bank, refs, sort])
+  const total = useMemo(() => shown.reduce((t, r) => t + n(r.amount), 0), [shown])
   async function mark(r: Row, done: boolean): Promise<void> {
     setBusy(n(r.id))
     try {
@@ -61,47 +104,116 @@ export function BankVerify({
       setBusy(null)
     }
   }
+  const th = (key: SortKey, label: string, right = false): React.JSX.Element => (
+    <th className={cn('px-3 py-2.5', right ? 'text-right' : 'text-left')}>
+      <button
+        type="button"
+        onClick={() => setSort((s) => (s.key === key ? { key, dir: s.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: key === 'amount' ? 'desc' : 'asc' }))}
+        className={cn('inline-flex items-center gap-1 uppercase', sort.key === key && 'text-[#C7F03F]')}
+        title={`Sort by ${label.toLowerCase()}`}
+      >
+        {label}
+        {sort.key === key ? sort.dir === 'asc' ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" /> : <ChevronsUpDown className="h-3 w-3 opacity-50" />}
+      </button>
+    </th>
+  )
+  const seg = <T extends string>(val: T, set: (v: T) => void, opts: [T, string][]): React.JSX.Element => (
+    <div className="flex flex-none overflow-hidden rounded-[7px] border border-[#C3D2C6]">
+      {opts.map(([k, label]) => (
+        <button
+          key={k}
+          type="button"
+          onClick={() => set(k)}
+          className={cn('px-3 py-1.5 text-[11.5px] font-extrabold', val === k ? 'bg-[#0B3D2E] text-[#C7F03F]' : 'bg-white text-[#33473E] hover:bg-[#F0F8F3]')}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  )
   return (
-    <div className="space-y-3 p-4">
+    // Scrolls on its own: the screen it sits in does not.
+    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
       <div className="flex flex-wrap items-center gap-3 rounded-[10px] border border-[#DCE7DB] bg-white px-4 py-3">
         <div className="mr-2">
           <div className="text-[15px] font-extrabold text-[#0A1F17]">Bank book verification</div>
           <div className="text-[11.5px] font-semibold text-[#5A6B62]">Admin only · open each bank payment / receipt, set its Agst Ref, then mark it done.</div>
         </div>
-        <div className="flex overflow-hidden rounded-[7px] border border-[#C3D2C6]">
-          {(['pending', 'done', 'all'] as const).map((k) => (
-            <button
-              key={k}
-              type="button"
-              onClick={() => setState(k)}
-              className={cn('px-3 py-1.5 text-[11.5px] font-extrabold', state === k ? 'bg-[#0B3D2E] text-[#C7F03F]' : 'bg-white text-[#33473E]')}
-            >
-              {k === 'pending' ? 'To verify' : k === 'done' ? 'Done' : 'All'}
-            </button>
-          ))}
+        {seg(state, setState, [
+          ['pending', 'To verify'],
+          ['done', 'Done'],
+          ['all', 'All']
+        ])}
+        <div className="flex flex-none items-center gap-1.5">
+          <div className="w-[150px]">
+            <DatePicker value={from} max={to || undefined} onChange={(v) => setFrom(v || '')} />
+          </div>
+          <span className="text-[11px] font-bold text-[#5A6B62]">to</span>
+          <div className="w-[150px]">
+            <DatePicker value={to} min={from || undefined} onChange={(v) => setTo(v || '')} />
+          </div>
+        </div>
+        <span className="ml-auto text-[11.5px] font-semibold text-[#5A6B62]">
+          {rows ? `${shown.length} voucher${shown.length === 1 ? '' : 's'} · ${formatINR(total)}` : ''}
+        </span>
+      </div>
+      <div className="flex flex-wrap items-center gap-3 rounded-[10px] border border-[#DCE7DB] bg-white px-4 py-2.5">
+        {seg(kind, setKind, [
+          ['all', 'All'],
+          ['PAYMENT', 'Payments'],
+          ['RECEIPT', 'Receipts']
+        ])}
+        {seg(refs, setRefs, [
+          ['all', 'Any Agst Ref'],
+          ['open', 'On Account — no Agst Ref'],
+          ['set', 'Agst Ref set']
+        ])}
+        <div className="w-[260px] flex-none">
+          <Select searchable value={bank || '__all'} onValueChange={(v) => setBank(v === '__all' ? '' : v)}>
+            <SelectTrigger className="h-8 bg-white text-[12px] font-bold"><SelectValue placeholder="All banks" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="__all">All banks</SelectItem>
+              {banks.map((b) => (
+                <SelectItem key={b} value={b}>{b}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
         <input
           value={q}
           onChange={(e) => setQ(e.target.value)}
           placeholder="Voucher, bank, party, narration"
-          className="h-8 min-w-[240px] flex-1 rounded-[7px] border border-[#C3D2C6] px-3 text-[12.5px] font-semibold"
+          className="h-8 min-w-[220px] flex-1 rounded-[7px] border border-[#C3D2C6] px-3 text-[12.5px] font-semibold"
         />
-        <span className="text-[11.5px] font-semibold text-[#5A6B62]">{rows ? `${shown.length} voucher${shown.length === 1 ? '' : 's'}` : ''}</span>
+        {(kind !== 'all' || refs !== 'all' || bank || q) && (
+          <button
+            type="button"
+            onClick={() => {
+              setKind('all')
+              setRefs('all')
+              setBank('')
+              setQ('')
+            }}
+            className="text-[11.5px] font-extrabold uppercase text-[#1B4E82] hover:underline"
+          >
+            Clear
+          </button>
+        )}
       </div>
       {rows == null ? (
         <div className="flex justify-center py-12">
           <Loader2 className="h-5 w-5 animate-spin text-[#8CA396]" />
         </div>
       ) : (
-        <div className="overflow-x-auto rounded-[10px] border border-[#DCE7DB] bg-white">
+        <div className="rounded-[10px] border border-[#DCE7DB] bg-white">
           <table className="w-full min-w-[1000px] text-[12.5px]">
-            <thead className="bg-[#0B3D2E] text-[10px] font-extrabold uppercase tracking-[.1em] text-[#DCEFE4]">
+            <thead className="sticky top-0 z-10 bg-[#0B3D2E] text-[10px] font-extrabold uppercase tracking-[.1em] text-[#DCEFE4]">
               <tr>
-                <th className="px-3 py-2.5 text-left">Date</th>
-                <th className="px-3 py-2.5 text-left">Voucher</th>
-                <th className="px-3 py-2.5 text-left">Bank</th>
-                <th className="px-3 py-2.5 text-left">Party · Agst Ref</th>
-                <th className="px-3 py-2.5 text-right">Amount</th>
+                {th('date', 'Date')}
+                {th('voucher', 'Voucher')}
+                {th('bank', 'Bank')}
+                {th('party', 'Party · Agst Ref')}
+                {th('amount', 'Amount', true)}
                 <th className="px-3 py-2.5 text-right">Status</th>
               </tr>
             </thead>
@@ -118,14 +230,14 @@ export function BankVerify({
                   <td className="max-w-[220px] px-3 py-2 text-[11.5px] font-semibold text-[#33473E]">{String(r.bank || '')}</td>
                   <td className="px-3 py-2">
                     {((r.parties as Row[]) || []).map((p, i) => {
-                      const refs = (p.refs as Row[]) || []
+                      const prefs = (p.refs as Row[]) || []
                       return (
                         <div key={i} className="mb-1 last:mb-0">
                           <span className="font-bold text-[#0A1F17]">{String(p.name)}</span>{' '}
                           <span className="text-[11px] font-semibold text-[#5A6B62]">{formatINR(n(p.amount))} {String(p.side)}</span>
                           <div className="mt-0.5 flex flex-wrap gap-1">
-                            {!p.billwise ? null : refs.length ? (
-                              refs.map((x, j) => (
+                            {!p.billwise ? null : prefs.length ? (
+                              prefs.map((x, j) => (
                                 <span key={j} className="rounded-[3px] border border-[#BFE3CB] bg-[#E9F5EE] px-1.5 text-[10.5px] font-bold text-[#0B6B45]">
                                   Agst {String(x.ref)} · {formatINR(n(x.amount))}
                                 </span>
@@ -167,7 +279,7 @@ export function BankVerify({
               {shown.length === 0 && (
                 <tr>
                   <td colSpan={6} className="px-3 py-10 text-center font-semibold text-[#5A6B62]">
-                    {state === 'pending' ? 'Nothing left to verify in this period.' : 'No bank voucher here.'}
+                    {state === 'pending' ? 'Nothing left to verify here.' : 'No bank voucher here.'}
                   </td>
                 </tr>
               )}
