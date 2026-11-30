@@ -11038,15 +11038,33 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
 
       {/* Edit all stage entries of a tanker */}
       <Dialog open={!!editTanker} onOpenChange={(open) => !open && setEditTanker(null)}>
-        <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>Edit tanker {editTanker?.tanker_no} — {TANKER_LABEL[String(editTanker?.status)] ?? editTanker?.status}</DialogTitle>
+        <DialogContent
+          className={cn('max-h-[90vh] max-w-2xl overflow-y-auto', TK_DRAWER, TK_WIDE)}
+          // Ctrl+A saves, like every other form here (Tally's accept).
+          onKeyDown={(e) => {
+            if (e.ctrlKey && (e.key === 'a' || e.key === 'A')) {
+              e.preventDefault()
+              void saveEditTanker()
+            }
+          }}
+        >
+          <DialogHeader className={TK_HEAD}>
+            {__WEB__ && <div className={TK_KICKER}>Edit tanker · {TANKER_LABEL[String(editTanker?.status)] ?? String(editTanker?.status || '')}</div>}
+            <DialogTitle className={TK_TITLE}>
+              {__WEB__ ? String(editTanker?.tanker_no || 'No number yet') : `Edit tanker ${String(editTanker?.tanker_no || '')} — ${TANKER_LABEL[String(editTanker?.status)] ?? editTanker?.status}`}
+            </DialogTitle>
+            {__WEB__ && editTanker && (
+              <div className={TK_SUB}>
+                {String(editTanker.supplier_name || '')} · {String(editTanker.bargain_no || '')}
+                {Number(editTanker.loaded_qty) > 0 ? ` · ${formatNum(editTanker.loaded_qty)} ${String(editTanker.uom || 'MT')}` : ''}
+              </div>
+            )}
           </DialogHeader>
           {editTanker && (() => {
             const eIdx = TANKER_STAGES.indexOf(String(editTanker.status))
             const eGate = gateQtyFor(editTanker.id)
             return (
-              <div className="grid gap-4">
+              <div className={cn('grid gap-4', TK_BODY, __WEB__ && '[&>div]:!rounded-[4px] [&>div.grid]:!border [&>div.grid]:!border-[#D6E2D6] [&>div.grid]:!bg-white [&>div.grid]:!p-4')}>
                 <div className="grid grid-cols-2 gap-3">
                   <div className="flex flex-col gap-1.5">
                     <Label>Tanker number</Label>
@@ -11284,7 +11302,8 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
               </div>
             )
           })()}
-          <DialogFooter>
+          <DialogFooter className={cn(TK_FOOT)}>
+            {__WEB__ && <span className="mr-auto self-center text-[11px] font-semibold text-[#5A6B62]">Ctrl+A saves</span>}
             <Button variant="outline" onClick={() => setEditTanker(null)}>Cancel</Button>
             <Button onClick={saveEditTanker}>Save changes</Button>
           </DialogFooter>
