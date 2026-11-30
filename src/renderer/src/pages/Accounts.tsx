@@ -10119,6 +10119,18 @@ Delete ${doc}?`)) return
                 Pay bill
               </button>
             )}
+            {!!Number(r.bill_entry_id) && (
+              <button
+                type="button"
+                onClick={() => void openForAlter({ id: Number(r.bill_entry_id) })}
+                title={`Open the voucher bill ${String(r.bill_no || '')} posted`}
+                className="flex h-8 items-center gap-1.5 whitespace-nowrap rounded-[7px] px-[11px]"
+                style={{ border: '1px solid #C6DAF0', background: '#fff', color: '#1B4E82', fontSize: 11.5, fontWeight: 800 }}
+              >
+                <FileText className="h-4 w-4" />
+                Open voucher
+              </button>
+            )}
             <button
               type="button"
               onClick={() =>
