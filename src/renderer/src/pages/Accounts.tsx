@@ -3647,7 +3647,7 @@ export function Accounts({
       setTfKpi(kpi)
       setTfOrphans(orphans)
       if (__WEB__) {
-        const toBill = (list: Row[]): number => list.filter((r) => r.bill_id == null && r.note_id == null && r.waived_at == null).length
+        const toBill = (list: Row[]): number => list.filter((r) => String(r.entry_type) !== 'shortage_penalty' && r.bill_id == null && r.note_id == null && r.waived_at == null).length
         setTfSideCounts({ [side]: toBill(rows), [other]: toBill(otherRows) })
       }
     } catch {
@@ -9962,10 +9962,13 @@ Delete ${doc}?`)) return
     ])
     const shown = tfCf.rows
     const sum = (arr: Row[]): number => arr.reduce((t, r) => t + n(r.amount), 0)
+    // A tanker's shortage sits on its own line under the freight, but it is the
+    // same tanker: the counts are of freight lines (5 lines, 4 tankers → 4).
+    const frOnly = (r: Row): boolean => String(r.entry_type) !== 'shortage_penalty'
     const counts = {
-      unbilled: tfRows.filter((r) => stateOk(r, 'unbilled')).length,
-      billed: tfRows.filter((r) => stateOk(r, 'billed')).length,
-      all: tfRows.length
+      unbilled: tfRows.filter((r) => frOnly(r) && stateOk(r, 'unbilled')).length,
+      billed: tfRows.filter((r) => frOnly(r) && stateOk(r, 'billed')).length,
+      all: tfRows.filter(frOnly).length
     }
     // The four figures, off the same rows as the register. A shortage settled
     // on a note or written off is neither provisional nor booked.
@@ -10074,7 +10077,7 @@ Delete ${doc}?`)) return
 
     // ── THE PAGE ───────────────────────────────────────────────────────────
     const tiles = [
-      { k: 'Freight earned', v: money(earned), sub: `${tfRows.length} line${tfRows.length === 1 ? '' : 's'} this period`, Icon: Truck, accent: A.frame, dark: true, go: () => setTfState('all'), on: false },
+      { k: 'Freight earned', v: money(earned), sub: `${counts.all} line${counts.all === 1 ? '' : 's'} this period`, Icon: Truck, accent: A.frame, dark: true, go: () => setTfState('all'), on: false },
       { k: 'Booked to ledger · final', v: money(finalAmt), sub: 'on a transporter bill', Icon: CheckCircle2, accent: '#1B4E82', dark: false, go: () => setTfState('billed'), on: tfState === 'billed' },
       { k: 'Provisional · qty weighed', v: money(firm), sub: 'quantity settled, bill not booked', Icon: Scale, accent: '#8A5300', dark: false, go: () => setTfState('unbilled'), on: tfState === 'unbilled' },
       { k: 'Provisional · qty estimated', v: money(est), sub: 'quantity still an estimate', Icon: Hourglass, accent: '#B3261E', dark: false, go: () => setTfState('unbilled'), on: false }
@@ -10392,7 +10395,7 @@ Delete ${doc}?`)) return
                 </button>
               )}
               <span className={cn('whitespace-nowrap', !(tfCf.active > 0 || !!tfQuery.trim() || tfTr !== 'all') && 'ml-auto')} style={{ fontSize: 11.5, fontWeight: 600, color: A.muted }}>
-                {shown.length} line{shown.length === 1 ? '' : 's'} shown
+                {shown.filter((r) => String(r.entry_type) !== 'shortage_penalty').length} line{shown.filter((r) => String(r.entry_type) !== 'shortage_penalty').length === 1 ? '' : 's'} shown
               </span>
             </div>
 
@@ -10747,7 +10750,7 @@ Delete ${doc}?`)) return
                       lines · (date) · against | Qty | Rate | Freight | Oil shortage | Net payable | Basis | Bill. */}
                   <span />
                   <span style={{ gridColumn: 'span 5', padding: '0 10px', fontSize: 10, fontWeight: 800, letterSpacing: '.1em', textTransform: 'uppercase', color: '#A9CDBB' }}>
-                    {shown.length} line{shown.length === 1 ? '' : 's'} shown
+                    {shown.filter((r) => String(r.entry_type) !== 'shortage_penalty').length} line{shown.filter((r) => String(r.entry_type) !== 'shortage_penalty').length === 1 ? '' : 's'} shown
                   </span>
                   <span style={{ padding: '0 10px', textAlign: 'right', ...mono, fontSize: 12, fontWeight: 700, color: '#DCEFE4' }}>
                     {q3(shown.filter((r) => !isShort(r)).reduce((t, r) => t + qtyOf(r), 0))}
