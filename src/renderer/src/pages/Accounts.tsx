@@ -2313,11 +2313,20 @@ export function Accounts({
   // when their (usually monthly, multi-tanker) bill is entered here.
   const [tfRows, setTfRows] = useState<Row[]>([])
   const [tfKpi, setTfKpi] = useState<Row | null>(null)
-  const [tfState, setTfState] = useState<'all' | 'unbilled' | 'billed'>('unbilled')
-  const [tfFrom, setTfFrom] = useState('')
-  const [tfTo, setTfTo] = useState('')
+  // The freight working's filters outlive a trip to an invoice and back (the
+  // page unmounts on the way out): kept for this browser tab.
+  const tfKept = useMemo((): Row => {
+    try {
+      return JSON.parse(sessionStorage.getItem('acc.tf.filters') || '{}') as Row
+    } catch {
+      return {}
+    }
+  }, [])
+  const [tfState, setTfState] = useState<'all' | 'unbilled' | 'billed'>((tfKept.state as 'all' | 'unbilled' | 'billed') || 'unbilled')
+  const [tfFrom, setTfFrom] = useState(String(tfKept.from || ''))
+  const [tfTo, setTfTo] = useState(String(tfKept.to || ''))
   const [tfPicked, setTfPicked] = useState<number[]>([])
-  const [tfPickBy, setTfPickBy] = useState<'tanker' | 'invoice'>('tanker')
+  const [tfPickBy, setTfPickBy] = useState<'tanker' | 'invoice'>(tfKept.pickBy === 'invoice' ? 'invoice' : 'tanker')
   // ONE ROW PER TANKER: its shortage line folds under its freight line; these are the opened ones.
   const [tfOpenGroups, setTfOpenGroups] = useState<Set<string>>(new Set())
   const [tfBillOpen, setTfBillOpen] = useState(false)
@@ -3623,8 +3632,15 @@ export function Accounts({
   const [tfOrphans, setTfOrphans] = useState<Row[]>([])
   // The website's register filters on the page: a search, one transporter,
   // and how much is still to bill on the OTHER side for its tab.
-  const [tfQuery, setTfQuery] = useState('')
-  const [tfTr, setTfTr] = useState('all')
+  const [tfQuery, setTfQuery] = useState(String(tfKept.q || ''))
+  const [tfTr, setTfTr] = useState(String(tfKept.tr || 'all'))
+  useEffect(() => {
+    try {
+      sessionStorage.setItem('acc.tf.filters', JSON.stringify({ state: tfState, from: tfFrom, to: tfTo, pickBy: tfPickBy, q: tfQuery, tr: tfTr }))
+    } catch {
+      /* storage blocked: the filters just don't carry over */
+    }
+  }, [tfState, tfFrom, tfTo, tfPickBy, tfQuery, tfTr])
   const [tfTrOpen, setTfTrOpen] = useState(false)
   const [tfSideCounts, setTfSideCounts] = useState<Record<string, number>>({})
 
@@ -3690,9 +3706,14 @@ export function Accounts({
   useEffect(() => {
     setTfPicked([])
   }, [screen, tfState, tfFrom, tfTo])
-  // A transporter picked on one side is very likely not on the other.
+  // A transporter picked on one side is very likely not on the other — reset
+  // only on a real switch inward ↔ outward, not on coming back to the page
+  // (a trip to an invoice and back kept losing it).
+  const tfSideSeen = useRef<string | null>(null)
   useEffect(() => {
-    setTfTr('all')
+    if (screen !== 'tfpur' && screen !== 'tfsal') return
+    if (tfSideSeen.current && tfSideSeen.current !== screen) setTfTr('all')
+    tfSideSeen.current = screen
   }, [screen])
 
   useEffect(() => {
