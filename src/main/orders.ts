@@ -2445,6 +2445,27 @@ export async function updateTankerDetails(id: number, v: Row): Promise<{ id: num
     ]
   })
 
+  // A SHARED LORRY'S OWN FACTS — its number, LRs, dates, source and weighment
+  // slips — are the lorry's, not one bargain's: an edit on any part carries to
+  // every part (they read differently once one was edited). Payment, bargain,
+  // qty and freight stay each part's own.
+  if (n(t.split_group)) {
+    const shared = ['tanker_no', 'lr_no', 'loaded_date', 'transit_date', 'source_id', 'outside_factory_date', 'inside_factory_date', 'krfl_weighment_doc_no', 'outside_weighment_doc_no']
+    const sent = shared.filter((k) => v[k] !== undefined)
+    if (sent.length) {
+      const fresh = toPlain(await c.execute({ sql: `SELECT ${shared.join(', ')}, expected_delivery_date FROM purchase_tankers WHERE id = ?`, args: [id] }))[0]
+      const cols = [...sent, 'expected_delivery_date']
+      const sibs = toPlain(await c.execute({ sql: 'SELECT id, order_id FROM purchase_tankers WHERE split_group = ? AND id <> ?', args: [n(t.split_group), id] }))
+      for (const sb of sibs) {
+        await c.execute({
+          sql: `UPDATE purchase_tankers SET ${cols.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`,
+          args: [...cols.map((k) => (fresh[k] ?? null) as string | number | null), n(sb.id)]
+        })
+        if (sb.order_id) await syncTankerOrders(n(sb.id), sb.order_id)
+      }
+    }
+  }
+
   if (t.order_id) await syncTankerOrders(n(t.id), t.order_id)
   return { id }
 }
