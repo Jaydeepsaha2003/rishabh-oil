@@ -378,6 +378,8 @@ export interface Api {
       userId?: number
     ) => Promise<{ id: number; cutoff: string; cutoff_day: string; own: boolean }>
     processes: () => Promise<Row[]>
+    activity: (args?: { from?: string; to?: string; userId?: number }) => Promise<Row[]>
+    activityOk: (ids: number[], ok: boolean) => Promise<{ count: number }>
     saveProcess: (values: Row, userId?: number) => Promise<{ id: number }>
     removeProcess: (id: number, userId?: number) => Promise<{ id: number; retired: boolean }>
     reorderProcesses: (ids: number[], userId?: number) => Promise<{ ok: true }>

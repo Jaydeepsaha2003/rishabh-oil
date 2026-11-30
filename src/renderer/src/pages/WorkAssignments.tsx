@@ -33,7 +33,9 @@
 // one `Ctx` object for the pieces that render a task or a thread, so this
 // isn't nine near-identical argument lists to keep in sync.
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import { WorkActivity } from '@/components/WorkActivity'
 import {
+  Activity,
   AlertTriangle,
   ArrowRight,
   BellRing,
@@ -146,7 +148,7 @@ const PRESETS = [
   'Incomplete — entries still missing'
 ]
 
-type Tab = 'mine' | 'review' | 'team' | 'list' | 'cutoffs'
+type Tab = 'mine' | 'review' | 'team' | 'activity' | 'list' | 'cutoffs'
 
 // Everything a task card or a thread needs, in one bundle — see the note at
 // the top of the file for why these had to stop being closures.
@@ -3190,6 +3192,8 @@ export function WorkAssignments(): React.JSX.Element {
     { key: 'mine', label: 'My work', short: 'Mine', count: mine.length, show: true },
     { key: 'review', label: 'Review board', short: 'Review', count: awaiting.length, show: isAdmin },
     { key: 'team', label: 'Team progress', short: 'Team', count: teamUsers.length, show: isAdmin },
+    // What each person actually did in the app, off its own log, marked OK one by one.
+    { key: 'activity', label: 'System activity', short: 'Activity', count: 0, show: isAdmin },
     // The list everything else on this page is built from. Last, because it is
     // the setting rather than the day: looked at when something needs changing,
     // not every morning.
@@ -3268,6 +3272,7 @@ export function WorkAssignments(): React.JSX.Element {
           onReorder={reorderProcs}
         />
       )}
+      {tab === 'activity' && isAdmin && <WorkActivity />}
       {tab === 'team' && isAdmin && (
         <TeamProgress
           compact={compact}
@@ -3509,6 +3514,8 @@ export function WorkAssignments(): React.JSX.Element {
                   ? ClipboardList
                   : x.key === 'team'
                     ? Users
+                    : x.key === 'activity'
+                    ? Activity
                     : x.key === 'list'
                       ? ListPlus
                       : Clock

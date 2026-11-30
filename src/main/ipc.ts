@@ -1398,6 +1398,9 @@ export function registerIpc(): void {
     setWorkCutoff(cutoff, userId, day)
   )
   handle('work:processes', () => listWorkProcesses())
+  // What each person did, off the user log, with the admin's OK marks.
+  handle('work:activity', async (_e, args?: { from?: string; to?: string; userId?: number }) => (await import('./workActivity')).listWorkActivity(args || {}))
+  handle('work:activityOk', async (_e, { ids, ok }: { ids: number[]; ok: boolean }) => (await import('./workActivity')).setWorkActivityOk(ids, ok))
   // The catalogue every board is built from. Admin only, asserted on the
   // server: this is the one list where a wrong hand costs the whole team a day.
   handle('work:saveProcess', (_e, { values, userId }: { values: Row; userId?: number }) =>

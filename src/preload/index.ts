@@ -541,6 +541,8 @@ const api = {
     ): Promise<{ id: number; cutoff: string; cutoff_day: string; own: boolean }> =>
       ipcRenderer.invoke('work:setUserCutoff', { targetId, cutoff, day, userId }),
     processes: (): Promise<Row[]> => ipcRenderer.invoke('work:processes'),
+    activity: (args?: { from?: string; to?: string; userId?: number }): Promise<Row[]> => ipcRenderer.invoke('work:activity', args || {}),
+    activityOk: (ids: number[], ok: boolean): Promise<{ count: number }> => ipcRenderer.invoke('work:activityOk', { ids, ok }),
     saveProcess: (values: Row, userId?: number): Promise<{ id: number }> =>
       ipcRenderer.invoke('work:saveProcess', { values, userId }),
     removeProcess: (id: number, userId?: number): Promise<{ id: number; retired: boolean }> =>
