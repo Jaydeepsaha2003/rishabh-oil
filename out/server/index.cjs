@@ -19465,6 +19465,22 @@ async function getVoucher(id) {
   }
   entry.manual = !(await ownedVoucherIds()).has(id);
   entry.owner = entry.manual ? null : await voucherOwner(id).catch(() => null);
+  const ow = entry.owner;
+  if (ow && ow.kind === "freight" && ow.id) {
+    entry.freight_links = await getClient().execute({
+      sql: `SELECT l.order_id, l.sale_id, SUM(l.amount) AS amount,
+                     COALESCE(o.invoice_no, s.invoice_no) AS invoice_no, COALESCE(o.order_date, s.sale_date) AS doc_date,
+                     COALESCE(sp.name, cu.name, s.customer) AS party
+                FROM transporter_ledger l
+                LEFT JOIN orders o ON o.id = l.order_id
+                LEFT JOIN sales s ON s.id = l.sale_id
+                LEFT JOIN suppliers sp ON sp.id = o.supplier_id
+                LEFT JOIN customers cu ON cu.id = s.customer_id
+               WHERE l.bill_id = ? AND (l.order_id IS NOT NULL OR l.sale_id IS NOT NULL)
+               GROUP BY l.order_id, l.sale_id ORDER BY doc_date, invoice_no`,
+      args: [Number(ow.id)]
+    }).then((r) => r.rows.map((x) => ({ ...x }))).catch(() => []);
+  }
   entry.code = await voucherCodeOf(id).catch(() => null);
   return entry;
 }
@@ -35100,7 +35116,7 @@ async function listTransporterFreight(side, opts = {}) {
                  l.accrued, l.bill_id, l.note_id, l.waived_at, l.waived_by, l.waived_reason,
                  nt.note_no, nt.note_date,
                  t.name AS transporter_name, COALESCE(t.gst_registration, 'registered') AS gst_registration,
-                 b.bill_no, b.bill_date, ${doc}
+                 b.bill_no, b.bill_date, b.journal_entry_id AS bill_entry_id, ${doc}
           FROM transporter_ledger l
           LEFT JOIN transporters t ON t.id = l.transporter_id
           LEFT JOIN transporter_bills b ON b.id = l.bill_id
