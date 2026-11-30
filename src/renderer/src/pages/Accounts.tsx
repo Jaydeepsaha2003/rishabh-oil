@@ -15523,6 +15523,30 @@ Delete ${doc}?`)) return
                       ? `Posted from ${owner ? String(owner.label) : 'its source document'}. Alter changes it through that document, so the dues and balances follow.`
                       : `Posted from ${owner ? String(owner.label) : 'its source document'}. It changes only from there, and this voucher follows.`}
                 </span>
+                {/* THE INVOICES A TRANSPORTER BILL WAS BOOKED AGAINST — each opens its invoice. */}
+                {Array.isArray(viewOnly.freight_links) && (viewOnly.freight_links as Row[]).length > 0 && (
+                  <span className="flex w-full flex-wrap items-center gap-1.5" style={{ order: 5 }}>
+                    <span style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: '.08em', textTransform: 'uppercase', color: '#8A5A00' }}>
+                      Linked invoices · {(viewOnly.freight_links as Row[]).length}
+                    </span>
+                    {(viewOnly.freight_links as Row[]).map((f, i) => (
+                      <button
+                        key={i}
+                        type="button"
+                        onClick={() => openRowSource({ order_id: f.order_id ?? null, sale_id: f.sale_id ?? null }, ledgerId)}
+                        title={`Open ${f.order_id ? 'purchase' : 'sale'} invoice ${String(f.invoice_no || '')}`}
+                        className="flex items-center gap-1.5 rounded-full px-2.5 py-1 hover:brightness-95"
+                        style={{ background: '#fff', border: '1px solid #E5C77F', fontSize: 11.5, fontWeight: 800, color: '#5C3D00' }}
+                      >
+                        <FileText className="h-3.5 w-3.5" />
+                        {String(f.invoice_no || '—')}
+                        <span style={{ fontWeight: 600, color: '#8A5A00' }}>
+                          {f.doc_date ? `· ${formatDate(String(f.doc_date))} ` : ''}· {String(f.party || '')} · {formatINR(Number(f.amount) || 0)}
+                        </span>
+                      </button>
+                    ))}
+                  </span>
+                )}
                 {(openOwner || canAlterOwned(viewOnly)) && (
                   <span className="ml-auto flex flex-none items-center gap-2">
                     {canAlterOwned(viewOnly) && (

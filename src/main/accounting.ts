@@ -652,6 +652,27 @@ export async function getVoucher(id: number): Promise<Row | null> {
   // Who wrote it, so a voucher that cannot be edited here can still be shown
   // in full and link straight back to the document that can change it.
   entry.owner = entry.manual ? null : await voucherOwner(id).catch(() => null)
+  // A TRANSPORTER BILL'S VOUCHER: the purchase / sale invoices its freight
+  // lines are for, so the voucher shows what it was billed against.
+  const ow = entry.owner as { kind?: string; id?: number } | null
+  if (ow && ow.kind === 'freight' && ow.id) {
+    entry.freight_links = await getClient()
+      .execute({
+        sql: `SELECT l.order_id, l.sale_id, SUM(l.amount) AS amount,
+                     COALESCE(o.invoice_no, s.invoice_no) AS invoice_no, COALESCE(o.order_date, s.sale_date) AS doc_date,
+                     COALESCE(sp.name, cu.name, s.customer) AS party
+                FROM transporter_ledger l
+                LEFT JOIN orders o ON o.id = l.order_id
+                LEFT JOIN sales s ON s.id = l.sale_id
+                LEFT JOIN suppliers sp ON sp.id = o.supplier_id
+                LEFT JOIN customers cu ON cu.id = s.customer_id
+               WHERE l.bill_id = ? AND (l.order_id IS NOT NULL OR l.sale_id IS NOT NULL)
+               GROUP BY l.order_id, l.sale_id ORDER BY doc_date, invoice_no`,
+        args: [Number(ow.id)]
+      })
+      .then((r) => r.rows.map((x) => ({ ...(x as unknown as Row) })))
+      .catch(() => [])
+  }
   // The number the ledgers print for it — PAY/12 — for the voucher's own header.
   entry.code = await voucherCodeOf(id).catch(() => null)
   return entry
