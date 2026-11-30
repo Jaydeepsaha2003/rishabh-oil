@@ -91,6 +91,9 @@ export function AccountingChecks(): React.JSX.Element {
   const [fixingFreight, setFixingFreight] = useState(false)
   // Purchase freight lines still charged on the loaded qty.
   const [loadedFr, setLoadedFr] = useState<Row | null>(null)
+  // Old "freight less shortage" lines, to split into freight + shortage.
+  const [nettedFr, setNettedFr] = useState<Row | null>(null)
+  const [fixingNetted, setFixingNetted] = useState(false)
   const [fixingLoaded, setFixingLoaded] = useState(false)
   // Open tanker shortage lines not at the invoice's adjusted rate.
   const [shRep, setShRep] = useState<Row | null>(null)
@@ -177,6 +180,7 @@ export function AccountingChecks(): React.JSX.Element {
       setLcCharges(await window.api.repairs.lcCharges().catch(() => null))
       setOutFreight(await window.api.repairs.outwardFreight().catch(() => null))
       setLoadedFr(await window.api.repairs.loadedFreight().catch(() => null))
+      setNettedFr(await window.api.repairs.nettedFreight().catch(() => null))
       setShRep(await window.api.repairs.shortageReprice().catch(() => null))
       setBdThru(await window.api.repairs.bdThrough().catch(() => null))
       setBdSplit(await window.api.repairs.bdSplit().catch(() => null))
@@ -384,6 +388,29 @@ export function AccountingChecks(): React.JSX.Element {
       toast.error((e as Error).message)
     } finally {
       setFixingLoaded(false)
+    }
+  }
+
+  const nfFindings: Row[] = useMemo(() => (nettedFr?.findings as Row[]) || [], [nettedFr])
+  async function fixNetted(): Promise<void> {
+    const ids = nfFindings.map((x) => Number(x.line_id))
+    if (!ids.length) return
+    const ok = window.confirm(
+      `Split ${ids.length} old "freight less shortage" line${ids.length === 1 ? '' : 's'} into freight on the received qty and a separate oil-shortage line?
+
+` +
+        'Each pair adds up to exactly the old figure — no money moves. Only lines not yet on a transporter bill are touched, so no voucher changes. Each line is logged first.'
+    )
+    if (!ok) return
+    setFixingNetted(true)
+    try {
+      const r = await window.api.repairs.fixNettedFreight(ids)
+      toast.success(`${r.fixed} freight line${r.fixed === 1 ? '' : 's'} split into freight + shortage`)
+      await load()
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setFixingNetted(false)
     }
   }
 
@@ -1211,6 +1238,55 @@ export function AccountingChecks(): React.JSX.Element {
           <Button className="ml-auto gap-1.5" disabled={!lfFindings.length || fixingLoaded} onClick={() => void fixLoaded()}>
             {fixingLoaded && <Loader2 className="h-4 w-4 animate-spin" />}
             Re-work {lfFindings.length} on received qty
+          </Button>
+        </div>
+      </Section>
+
+      <Section
+        title="Old 'freight less shortage' lines"
+        count={nfFindings.length}
+        tone={nfFindings.length ? 'warn' : 'ok'}
+        note={
+          nfFindings.length
+            ? 'An older build booked a tanker’s freight and its oil shortage as one netted line, so the freight working reads the wrong qty (GT/5691: ₹1,34,646.47 ÷ ₹3,500 = 38.470 MT, received 39.250). Split each into freight on the received qty and its own shortage line — the two add up to the same figure. None is on a bill yet.'
+            : 'No open freight line nets its shortage in.'
+        }
+      >
+        <table className="w-full border-collapse">
+          <thead className="bg-muted/40">
+            <tr>
+              <th className={th}>Invoice</th>
+              <th className={th}>Tanker</th>
+              <th className={th}>Transporter</th>
+              <th className={cn(th, 'text-right')}>Received</th>
+              <th className={cn(th, 'text-right')}>Rate</th>
+              <th className={cn(th, 'text-right')}>Netted now</th>
+              <th className={cn(th, 'text-right')}>Freight</th>
+              <th className={cn(th, 'text-right')}>Shortage</th>
+            </tr>
+          </thead>
+          <tbody>
+            {nfFindings.map((x) => (
+              <tr key={String(x.line_id)} className="border-t">
+                <td className={cn(td, 'font-semibold')}>{String(x.invoice_no)}</td>
+                <td className={td}>{String(x.tanker_no)}</td>
+                <td className={td}>{String(x.transporter)}</td>
+                <td className={cn(td, 'text-right tabular-nums')}>{Number(x.received).toFixed(3)}</td>
+                <td className={cn(td, 'text-right tabular-nums')}>{formatINR(Number(x.rate))}</td>
+                <td className={cn(td, 'text-right tabular-nums')}>{formatINR(Number(x.amount))}</td>
+                <td className={cn(td, 'text-right tabular-nums font-semibold')}>{formatINR(Number(x.freight))}</td>
+                <td className={cn(td, 'text-right tabular-nums text-red-700')}>
+                  {Number(x.shortage) < 0 ? `−${formatINR(-Number(x.shortage))} · ${Number(x.short_qty).toFixed(3)} MT` : '—'}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <div className="flex flex-wrap items-center gap-3 border-t bg-muted/30 px-4 py-3">
+          <span className="text-[12.5px] text-muted-foreground">{nfFindings.length} line{nfFindings.length === 1 ? '' : 's'}</span>
+          <Button className="ml-auto gap-1.5" disabled={!nfFindings.length || fixingNetted} onClick={() => void fixNetted()}>
+            {fixingNetted && <Loader2 className="h-4 w-4 animate-spin" />}
+            Split {nfFindings.length} line{nfFindings.length === 1 ? '' : 's'}
           </Button>
         </div>
       </Section>

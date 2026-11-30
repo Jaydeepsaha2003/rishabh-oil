@@ -1613,6 +1613,111 @@ export async function fixLoadedFreight(lineIds: number[]): Promise<{ fixed: numb
   })
 }
 
+// ── OLD "FREIGHT LESS SHORTAGE" LINES ───────────────────────────────────────
+// An older build booked a tanker's freight and its oil shortage as ONE netted
+// line ("Tanker X: freight less shortage") — so the working read its qty as
+// amount ÷ rate (GT/5691: ₹1,34,646.47 ÷ ₹3,500 = 38.470 MT, received 39.250).
+// Split, as the app books it now: freight on the received qty, and the shortage
+// on its own line. The two add up to exactly what was there — no money moves.
+// Only lines still open (no bill, note, waiver, accrual).
+type NettedFreightFinding = {
+  line_id: number
+  invoice_no: string
+  tanker_no: string
+  transporter: string
+  received: number
+  rate: number
+  amount: number
+  freight: number
+  shortage: number
+  short_qty: number
+  pct: number
+}
+async function scanNettedFreight(): Promise<NettedFreightFinding[]> {
+  const r = await getClient().execute(`
+    SELECT l.id AS line_id, l.amount, o.invoice_no, t.name AS transporter,
+           pt.tanker_no, pt.loaded_qty, pt.received_qty, pt.transport_rate_per_ton AS rate,
+           COALESCE(o.allowed_shortage_pct, b.allowed_shortage_pct, 0.2) AS pct
+      FROM transporter_ledger l
+      JOIN orders o ON o.id = l.order_id
+      LEFT JOIN transporters t ON t.id = l.transporter_id
+      JOIN purchase_tankers pt ON pt.status = 'empty'
+       AND UPPER(REPLACE(pt.tanker_no, ' ', '')) = UPPER(REPLACE(TRIM(SUBSTR(l.note, 8, INSTR(l.note, ':') - 8)), ' ', ''))
+       AND (pt.order_id = o.id OR pt.id IN (SELECT a.tanker_id FROM ${ALLOC} a WHERE a.order_id = o.id))
+      LEFT JOIN bargains b ON b.id = pt.bargain_id
+     WHERE l.entry_type = 'freight' AND LOWER(l.note) LIKE '%freight less shortage%'
+       AND l.bill_id IS NULL AND l.note_id IS NULL AND l.waived_at IS NULL AND COALESCE(l.accrued, 0) = 0
+       AND pt.transport_rate_per_ton > 0 AND pt.received_qty > 0
+     ORDER BY o.invoice_no, l.id`)
+  const out: NettedFreightFinding[] = []
+  for (const x of r.rows) {
+    const received = Number(x.received_qty)
+    const loaded = Number(x.loaded_qty)
+    const rate = Number(x.rate)
+    const amount = Number(x.amount)
+    const pct = Number(x.pct) || 0
+    const freight = Math.round(received * rate * 100) / 100
+    const shortage = Math.round((amount - freight) * 100) / 100
+    // A netted line worth MORE than its freight on the received qty is not a
+    // shortage at all — left for a person to look at.
+    if (shortage > 0.5) continue
+    out.push({
+      line_id: Number(x.line_id),
+      invoice_no: String(x.invoice_no || ''),
+      tanker_no: String(x.tanker_no || ''),
+      transporter: String(x.transporter || ''),
+      received,
+      rate,
+      amount,
+      freight,
+      shortage: shortage < -0.004 ? shortage : 0,
+      short_qty: Math.max(0, Math.round((loaded - received - (loaded * pct) / 100) * 1000) / 1000),
+      pct
+    })
+  }
+  return out
+}
+
+export async function previewNettedFreight(): Promise<{ findings: NettedFreightFinding[] }> {
+  return { findings: await scanNettedFreight() }
+}
+
+export async function fixNettedFreight(lineIds: number[]): Promise<{ fixed: number }> {
+  const wanted = new Set((lineIds || []).map(Number).filter(Boolean))
+  if (!wanted.size) throw new Error('Pick the freight lines to split')
+  return withDbTransaction(async () => {
+    const c = getClient()
+    await ensureLog()
+    const allowed = new Map((await scanNettedFreight()).map((f) => [f.line_id, f]))
+    const stale = [...wanted].filter((id) => !allowed.has(id))
+    if (stale.length) throw new Error(`${stale.length} line${stale.length === 1 ? ' has' : 's have'} changed since the list was shown — check again`)
+    for (const id of wanted) {
+      const f = allowed.get(id) as NettedFreightFinding
+      const row = (await c.execute({ sql: 'SELECT * FROM transporter_ledger WHERE id = ?', args: [id] })).rows[0] as unknown as Row
+      await c.execute({
+        sql: 'INSERT OR IGNORE INTO accounting_repair_log(repair_key, entry_id, before_json) VALUES (?, ?, ?)',
+        args: [`freight-netted-split-v1:${id}`, id, JSON.stringify({ ...f, row })]
+      })
+      await c.execute({ sql: 'UPDATE transporter_ledger SET amount = ?, note = ? WHERE id = ?', args: [f.freight, `Tanker ${f.tanker_no}: freight`, id] })
+      if (f.shortage < -0.004) {
+        await c.execute({
+          sql: `INSERT INTO transporter_ledger (transporter_id, order_id, entry_date, entry_type, amount, note, company_id)
+                VALUES (?, ?, ?, 'shortage_penalty', ?, ?, ?)`,
+          args: [
+            row.transporter_id ?? null,
+            row.order_id ?? null,
+            row.entry_date ?? null,
+            f.shortage,
+            `Tanker ${f.tanker_no}: oil shortage ${f.short_qty.toFixed(3)} MT beyond ${f.pct}% tolerance`,
+            row.company_id ?? null
+          ]
+        })
+      }
+    }
+    return { fixed: wanted.size }
+  })
+}
+
 // ── TANKER SHORTAGE AT THE INVOICE'S ADJUSTED RATE ──────────────────────────
 // Open shortage lines charged at the bare bargain rate (or noting the whole
 // shortage, not the part beyond tolerance) — re-priced only on review.

@@ -2194,6 +2194,15 @@ export function registerIpc(): void {
     await assertAdmin('Re-working purchase freight on the received qty')
     return fixLoadedFreight(a?.ids || [])
   })
+  // Old "freight less shortage" lines, split into freight + shortage.
+  handle('repairs:nettedFreight:list', async () => {
+    await assertAdmin('The accounting checks')
+    return (await import('./accountingRepairs')).previewNettedFreight()
+  })
+  handle('repairs:nettedFreightFix', async (_e, a: { ids: number[] }) => {
+    await assertAdmin('Splitting old freight-less-shortage lines')
+    return (await import('./accountingRepairs')).fixNettedFreight(a?.ids || [])
+  })
   // Open tanker shortage lines not at the invoice's adjusted rate.
   handle('repairs:shortageReprice:list', async () => {
     await assertAdmin('The accounting checks')

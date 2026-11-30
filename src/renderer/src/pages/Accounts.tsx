@@ -9890,6 +9890,9 @@ Delete ${doc}?`)) return
     // record, the tanker's (else the invoice's) received or dispatched qty.
     const qtyOf = (r: Row): number => {
       if (isShort(r)) return shortQty(r)
+      // An old netted "freight less shortage" line: amount ÷ rate is not a qty
+      // (GT/5691 read 38.470 for 39.250 received) — the tanker's received qty.
+      if (/freight less shortage/i.test(String(r.note || '')) && n(r.tanker_received) > 0) return n(r.tanker_received)
       if (n(r.freight_rate) > 0 && n(r.amount) > 0) return Math.round((n(r.amount) / n(r.freight_rate)) * 1000) / 1000
       const rec = n(r.tanker_received) || n(r.received_qty)
       const disp = n(r.tanker_loaded) || n(r.dispatch_qty)

@@ -838,6 +838,8 @@ export interface Api {
     fixOutwardFreight: (ids: number[]) => Promise<{ fixed: number; freight: number }>
     loadedFreight: () => Promise<Row>
     fixLoadedFreight: (ids: number[]) => Promise<{ fixed: number; cut: number }>
+    nettedFreight: () => Promise<Row>
+    fixNettedFreight: (ids: number[]) => Promise<{ fixed: number }>
     shortageReprice: () => Promise<Row>
     fixShortageReprice: (ids: number[]) => Promise<{ fixed: number }>
     bdThrough: () => Promise<Row>
