@@ -25837,6 +25837,22 @@ async function updateTankerDetails(id, v) {
       id
     ]
   });
+  if (n27(t.split_group)) {
+    const shared = ["tanker_no", "lr_no", "loaded_date", "transit_date", "source_id", "outside_factory_date", "inside_factory_date", "krfl_weighment_doc_no", "outside_weighment_doc_no"];
+    const sent = shared.filter((k) => v[k] !== void 0);
+    if (sent.length) {
+      const fresh = toPlain21(await c.execute({ sql: `SELECT ${shared.join(", ")}, expected_delivery_date FROM purchase_tankers WHERE id = ?`, args: [id] }))[0];
+      const cols = [...sent, "expected_delivery_date"];
+      const sibs = toPlain21(await c.execute({ sql: "SELECT id, order_id FROM purchase_tankers WHERE split_group = ? AND id <> ?", args: [n27(t.split_group), id] }));
+      for (const sb of sibs) {
+        await c.execute({
+          sql: `UPDATE purchase_tankers SET ${cols.map((k) => `${k} = ?`).join(", ")} WHERE id = ?`,
+          args: [...cols.map((k) => fresh[k] ?? null), n27(sb.id)]
+        });
+        if (sb.order_id) await syncTankerOrders(n27(sb.id), sb.order_id);
+      }
+    }
+  }
   if (t.order_id) await syncTankerOrders(n27(t.id), t.order_id);
   return { id };
 }
