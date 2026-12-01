@@ -18426,6 +18426,8 @@ Delete ${doc}?`)) return
       { key: 'origin', get: (r) => (r.provisional ? 'Provisional' : r.origin === 'auto' ? 'Auto' : r.origin === 'tally' ? 'Tally' : 'Manual') },
       { key: 'particulars', get: (r) => r.particulars },
       { key: 'ref', get: (r) => lineRef(r)?.full },
+      // The party's GST No. a line was billed under — or the only one it has.
+      { key: 'gst', get: (r) => String(r.party_gstin || '').trim() || (lgGsts.length === 1 ? lgGsts[0].gstin : '') },
       { key: 'dr', get: (r) => (Number(r.dr) > 0 ? formatINR(Number(r.dr)) : ''), sort: 'num' },
       { key: 'cr', get: (r) => (Number(r.cr) > 0 ? formatINR(Number(r.cr)) : ''), sort: 'num' },
       { key: 'balance', get: (r) => bal(Number(r.running)), sort: 'num' }
@@ -19062,7 +19064,11 @@ Delete ${doc}?`)) return
             <span style={{ opacity: 0.5 }}>·</span>
             {lgCf.head('origin', 'Src', { onDark: true })}
           </span>
-          <span style={{ padding: '0 8px' }}>{lgCf.head('ref', 'Ref', { onDark: true })}</span>
+          <span style={{ padding: '0 8px', display: 'flex', alignItems: 'center', gap: 10 }}>
+            {lgCf.head('ref', 'Ref', { onDark: true })}
+            {/* A party with several GST Nos.: filter its lines by the one they were billed under. */}
+            {(lgGsts.length > 1 || allRows.some((r) => String(r.party_gstin || '').trim())) && lgCf.head('gst', 'GST', { onDark: true })}
+          </span>
           <span style={{ padding: '0 12px', display: 'flex', justifyContent: 'flex-end' }}>{lgCf.head('dr', 'Debit', { onDark: true, align: 'end' })}</span>
           <span style={{ padding: '0 12px', display: 'flex', justifyContent: 'flex-end' }}>{lgCf.head('cr', 'Credit', { onDark: true, align: 'end' })}</span>
           {lgReco && <span style={{ padding: '0 10px', display: 'flex', alignItems: 'center', color: '#C7F03F' }}>Bank date</span>}
