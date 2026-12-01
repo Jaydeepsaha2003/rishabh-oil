@@ -425,7 +425,7 @@ export function AccountingChecks(): React.JSX.Element {
       `Put the oil-shortage line back on ${ids.length} FOR invoice${ids.length === 1 ? '' : 's'}?
 
 ` +
-        'Each goes on the transporter at the shortage beyond the allowed transit loss x the sale rate, as the unload books it today. Only invoices whose freight is not on a bill yet. No voucher changes. Each is logged first.'
+        'Each goes on the transporter at the shortage beyond the allowed transit loss x the sale rate, as the unload books it today. A registered transporter’s is claimed on a debit note; an unregistered one’s only while its freight is unbilled. No voucher changes. Each is logged first.'
     )
     if (!ok) return
     setFixingSaleShort(true)
@@ -1323,7 +1323,7 @@ export function AccountingChecks(): React.JSX.Element {
         tone={ssFindings.length ? 'warn' : 'ok'}
         note={
           ssFindings.length
-            ? 'Recording a FOR delivery’s received qty wrote its oil-shortage line, then re-posting the freight cleared it — so freight outward showed no shortage where freight inward does. Put each back as the unload books it now: the shortage beyond the allowed transit loss, at the sale rate. Only invoices whose freight is not on a bill yet.'
+            ? 'Recording a FOR delivery’s received qty wrote its oil-shortage line, then re-posting the freight cleared it — so freight outward showed no shortage where freight inward does. Put each back as the unload books it now: the shortage beyond the allowed transit loss, at the sale rate. Registered transporters claim it on a debit note; an unregistered one’s only while its freight is not on a bill.'
             : 'Every FOR delivery received short has its shortage line.'
         }
       >
