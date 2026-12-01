@@ -5356,7 +5356,7 @@ function SalesTab({
                 const tiles: { k: string; v: string; sub?: string; warn?: boolean }[] = [
                   { k: 'Qty', v: formatNum(drawer.qty) },
                   { k: 'Received', v: rec != null ? formatNum(rec) : '—', sub: rec == null ? 'not received yet' : short > 0.0005 ? `short ${formatNum(short)}` : short < -0.0005 ? `over ${formatNum(-short)}` : 'in full', warn: short > 0.0005 },
-                  { k: 'Freight', v: String(drawer.first.freight_term || 'FREIGHT_ON_GOODS') !== 'DLD' ? 'EX' : 'DLD' },
+                  { k: 'Freight', v: String(drawer.first.freight_term || 'FREIGHT_ON_GOODS') === 'DLD' ? 'FOR' : 'Ex' },
                   { k: 'Items', v: `${drawer.lines.length} item${drawer.lines.length > 1 ? 's' : ''}` }
                 ]
                 return (
