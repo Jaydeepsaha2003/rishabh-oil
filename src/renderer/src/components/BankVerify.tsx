@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, CheckCircle2, ChevronsUpDown, Circle, ExternalLink, Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { DatePicker } from '@/components/ui/date-picker'
@@ -24,21 +24,45 @@ export function BankVerify({
   period?: { from: string; to: string }
   onOpen: (entryId: number) => void
 }): React.JSX.Element {
-  const [state, setState] = useState<'pending' | 'done' | 'all'>('pending')
+  // EVERYTHING ON THIS SCREEN OUTLIVES A TRIP TO A VOUCHER AND BACK (Agst Ref
+  // set, saved, back here): kept for this browser tab, scroll position too.
+  const kept = useMemo((): Row => {
+    try {
+      return JSON.parse(sessionStorage.getItem('acc.bankverify') || '{}') as Row
+    } catch {
+      return {}
+    }
+  }, [])
+  const [state, setState] = useState<'pending' | 'done' | 'all'>((kept.state as 'pending' | 'done' | 'all') || 'pending')
   // Its own date range, starting from the books' period.
-  const [from, setFrom] = useState(period?.from || '')
-  const [to, setTo] = useState(period?.to || '')
+  const [from, setFrom] = useState(String(kept.from || period?.from || ''))
+  const [to, setTo] = useState(String(kept.to || period?.to || ''))
+  const firstPeriod = useRef(true)
   useEffect(() => {
+    // The period on arrival is the one kept; a change of period afterwards resets the dates.
+    if (firstPeriod.current) {
+      firstPeriod.current = false
+      return
+    }
     setFrom(period?.from || '')
     setTo(period?.to || '')
   }, [period?.from, period?.to])
   const [rows, setRows] = useState<Row[] | null>(null)
-  const [q, setQ] = useState('')
-  const [kind, setKind] = useState<'all' | 'PAYMENT' | 'RECEIPT'>('all')
-  const [bank, setBank] = useState('')
+  const [q, setQ] = useState(String(kept.q || ''))
+  const [kind, setKind] = useState<'all' | 'PAYMENT' | 'RECEIPT'>((kept.kind as 'all' | 'PAYMENT' | 'RECEIPT') || 'all')
+  const [bank, setBank] = useState(String(kept.bank || ''))
   // Agst Ref: every voucher, those whose party line is still On Account, or those set against a bill.
-  const [refs, setRefs] = useState<'all' | 'open' | 'set'>('all')
-  const [sort, setSort] = useState<{ key: SortKey; dir: 'asc' | 'desc' }>({ key: 'date', dir: 'asc' })
+  const [refs, setRefs] = useState<'all' | 'open' | 'set'>((kept.refs as 'all' | 'open' | 'set') || 'all')
+  const [sort, setSort] = useState<{ key: SortKey; dir: 'asc' | 'desc' }>((kept.sort as { key: SortKey; dir: 'asc' | 'desc' }) || { key: 'date', dir: 'asc' })
+  const scroller = useRef<HTMLDivElement | null>(null)
+  const scrollTop = useRef(Number(kept.scroll) || 0)
+  useEffect(() => {
+    try {
+      sessionStorage.setItem('acc.bankverify', JSON.stringify({ state, from, to, q, kind, bank, refs, sort, scroll: scrollTop.current }))
+    } catch {
+      /* storage blocked: the filters just don't carry over */
+    }
+  }, [state, from, to, q, kind, bank, refs, sort])
   const [busy, setBusy] = useState<number | null>(null)
   const load = useCallback(async () => {
     try {
@@ -93,6 +117,13 @@ export function BankVerify({
     })
   }, [rows, q, kind, bank, refs, sort])
   const total = useMemo(() => shown.reduce((t, r) => t + n(r.amount), 0), [shown])
+  // Back at the voucher you left from: the scroll is put back once the list is in.
+  const restored = useRef(false)
+  useEffect(() => {
+    if (restored.current || rows == null || !scroller.current) return
+    restored.current = true
+    if (scrollTop.current > 0) scroller.current.scrollTop = scrollTop.current
+  }, [rows])
   async function mark(r: Row, done: boolean): Promise<void> {
     setBusy(n(r.id))
     try {
@@ -133,7 +164,19 @@ export function BankVerify({
   )
   return (
     // Scrolls on its own: the screen it sits in does not.
-    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
+    <div
+      ref={scroller}
+      onScroll={(e) => {
+        scrollTop.current = (e.target as HTMLDivElement).scrollTop
+        try {
+          const k = JSON.parse(sessionStorage.getItem('acc.bankverify') || '{}') as Row
+          sessionStorage.setItem('acc.bankverify', JSON.stringify({ ...k, scroll: scrollTop.current }))
+        } catch {
+          /* ignore */
+        }
+      }}
+      className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4"
+    >
       <div className="flex flex-wrap items-center gap-3 rounded-[10px] border border-[#DCE7DB] bg-white px-4 py-3">
         <div className="mr-2">
           <div className="text-[15px] font-extrabold text-[#0A1F17]">Bank book verification</div>
