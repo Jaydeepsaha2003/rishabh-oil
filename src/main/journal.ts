@@ -476,6 +476,9 @@ export async function accountStatement(accountId: number, companyId?: number): P
                  -- the document itself rather than guessed at from the
                  -- narration, which is prose and can be edited.
                  (SELECT o.invoice_no FROM orders o WHERE o.id = je.order_id) AS order_invoice_no,
+                 -- The party's GST No. the bill was raised under (a party can have several).
+                 COALESCE((SELECT NULLIF(TRIM(o.party_gstin), '') FROM orders o WHERE o.id = je.order_id),
+                          (SELECT NULLIF(TRIM(sl.party_gstin), '') FROM sales sl WHERE sl.id = je.sale_id)) AS party_gstin,
                  (SELECT o.order_date FROM orders o WHERE o.id = je.order_id) AS order_date,
                  -- Linked on an LC as its commission or its interest refund (a link only).
                  (SELECT x.lc_no FROM letters_of_credit x WHERE x.commission_voucher_id = je.id LIMIT 1) AS lc_commission_of,

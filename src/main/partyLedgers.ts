@@ -137,3 +137,43 @@ export async function ensureAllPartyMasterLedgers(): Promise<number> {
   }
   return made
 }
+
+/**
+ * THE GST NOs. OF THE PARTY BEHIND A LEDGER — from the supplier / customer
+ * master (its GSTIN and every extra registration in gst_regs). A ledger is
+ * found by the party's own name (less a (DR)/(CR) side suffix) or by a rename
+ * redirect (ledger_map posts_as → use_name). Read only, for the ledger header.
+ */
+export async function partyGstsOfLedger(accountId: number): Promise<{ gstin: string; state: string; party: string }[]> {
+  const c = getClient()
+  const acc = (await c.execute({ sql: 'SELECT name FROM ledger_accounts WHERE id = ?', args: [Number(accountId) || 0] })).rows[0]
+  if (!acc) return []
+  const ledger = String(acc.name || '').trim().toUpperCase()
+  const base = ledger.replace(/\s*\((DR|CR)\)$/, '').trim()
+  const names = new Set<string>([ledger, base])
+  const redirects = await c.execute({ sql: 'SELECT posts_as FROM ledger_map WHERE UPPER(TRIM(use_name)) IN (?, ?)', args: [ledger, base] }).catch(() => ({ rows: [] }) as never)
+  for (const r of redirects.rows) names.add(String((r as unknown as Row).posts_as || '').trim().toUpperCase())
+  const list = [...names].filter(Boolean)
+  const out: { gstin: string; state: string; party: string }[] = []
+  const seen = new Set<string>()
+  for (const table of ['suppliers', 'customers']) {
+    const res = await c
+      .execute({ sql: `SELECT name, gstin, gst_regs FROM ${table} WHERE UPPER(TRIM(name)) IN (${list.map(() => '?').join(',')})`, args: list })
+      .catch(() => ({ rows: [] }) as never)
+    for (const r of res.rows as unknown as Row[]) {
+      const add = (g: unknown, st: unknown): void => {
+        const gstin = String(g || '').trim().toUpperCase()
+        if (!gstin || seen.has(gstin)) return
+        seen.add(gstin)
+        out.push({ gstin, state: String(st || '').trim(), party: String(r.name || '') })
+      }
+      add(r.gstin, '')
+      try {
+        for (const x of (JSON.parse(String(r.gst_regs || '[]')) as Row[]) || []) add(x.gstin, x.state)
+      } catch {
+        /* a malformed list adds nothing */
+      }
+    }
+  }
+  return out
+}

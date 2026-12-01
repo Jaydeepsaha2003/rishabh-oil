@@ -145,7 +145,7 @@ export function BdRefunds({ bills, onClose, onDone }: { bills: Row[]; onClose: (
   const tick = (b: Row, on: boolean): void =>
     setPicked((p) => {
       const next = { ...p }
-      if (on) next[n(b.id)] = String(n(b.early_refund.due))
+      if (on) next[n(b.id)] = n(b.early_refund.due) > 0.5 ? String(n(b.early_refund.due)) : ''
       else delete next[n(b.id)]
       return next
     })
@@ -472,6 +472,8 @@ export function BdRefunds({ bills, onClose, onDone }: { bills: Row[]; onClose: (
                             {g.bills.map((b) => {
                               const er = b.early_refund as Row
                               const done = !(n(er.due) > 0.5)
+                              // Paid back MORE than worked out (GB8: ₹33,111 for ₹31,111.11) — marked.
+                              const excess = Math.round((n(er.received) - n(er.gross)) * 100) / 100
                               const on = picked[n(b.id)] != null
                               const lines = er.lines as Row[]
                               const days = lines.map((l) => n(l.days))
@@ -480,13 +482,14 @@ export function BdRefunds({ bills, onClose, onDone }: { bills: Row[]; onClose: (
                                 <Fragment key={String(b.id)}>
                                 <tr
                                   onClick={(e) => {
-                                    if (done || (e.target as HTMLElement).closest('input')) return
+                                    if ((e.target as HTMLElement).closest('input')) return
                                     tick(b, !on)
                                   }}
-                                  className={cn('border-t border-[#F1F5F0]', done ? 'text-[#9AAAA0]' : 'cursor-pointer hover:bg-[#FAFCF9]', on && '!bg-[#EEF8E4]')}
+                                  title={done ? 'Fully received — tick it to map an EXCESS the NBFC paid back on it' : undefined}
+                                  className={cn('cursor-pointer border-t border-[#F1F5F0] hover:bg-[#FAFCF9]', done && !on && 'text-[#9AAAA0]', on && '!bg-[#EEF8E4]')}
                                 >
                                   <td className="px-4 py-2">
-                                    <input type="checkbox" disabled={done} checked={on} aria-label={`Map ${String(b.bd_no)}`} onChange={(e) => tick(b, e.target.checked)} />
+                                    <input type="checkbox" checked={on} aria-label={`Map ${String(b.bd_no)}`} onChange={(e) => tick(b, e.target.checked)} />
                                   </td>
                                   <td className="px-2 py-2">
                                     <span className={cn('rounded-[4px] px-1.5 py-0.5 text-[11.5px] font-extrabold', done ? 'bg-[#EEF2EE] text-[#8CA396]' : 'bg-[#0B3D2E] text-[#C7F03F]')}>{String(b.bd_no)}</span>
@@ -512,7 +515,10 @@ export function BdRefunds({ bills, onClose, onDone }: { bills: Row[]; onClose: (
                                     </button>
                                   </td>
                                   <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums">{formatINR(n(er.gross))}</td>
-                                  <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums text-[#0B6B45]">{n(er.received) > 0.004 ? formatINR(n(er.received)) : '—'}</td>
+                                  <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums text-[#0B6B45]">
+                                    {n(er.received) > 0.004 ? formatINR(n(er.received)) : '—'}
+                                    {excess > 0.5 && <span className="block text-[10.5px] font-extrabold text-[#1B4E82]">+{formatINR(excess)} excess</span>}
+                                  </td>
                                   <td className="whitespace-nowrap px-2 py-2 text-right font-bold tabular-nums">
                                     {er.closed ? (
                                       <span
@@ -520,6 +526,13 @@ export function BdRefunds({ bills, onClose, onDone }: { bills: Row[]; onClose: (
                                         title={`Closed fully${er.closed_at ? ` on ${formatDate(String(er.closed_at))}` : ''}${er.closed_note ? ` — ${String(er.closed_note)}` : ''}`}
                                       >
                                         <Ban className="h-3 w-3" /> closed · {formatINR(n(er.written_off))} short
+                                      </span>
+                                    ) : excess > 0.5 ? (
+                                      <span
+                                        className="inline-flex items-center gap-1 rounded-full border border-[#C6DAF0] bg-[#EAF0FA] px-2 py-0.5 text-[11px] font-extrabold text-[#1B4E82]"
+                                        title={`The NBFC paid back ${formatINR(excess)} more than worked out (${formatINR(n(er.gross))})`}
+                                      >
+                                        <CheckCircle2 className="h-3 w-3" /> excess {formatINR(excess)}
                                       </span>
                                     ) : done ? (
                                       <span className="inline-flex items-center gap-1 text-[#0B6B45]">

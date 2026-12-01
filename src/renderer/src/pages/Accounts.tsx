@@ -1713,10 +1713,12 @@ function lineRef(l: Row): { no: string; kind: string; full: string } | null {
 
 /** The document a line belongs to — its invoice, LC, BD — or its voucher number. */
 function docRef(l: Row): { no: string; kind: string; full: string } | null {
+  // The party's GST No. the bill was raised under, beside the kind (a party can have several).
+  const gst = String(l.party_gstin || '').trim()
   const po = String(l.order_invoice_no || '').trim()
-  if (po) return { no: po, kind: 'Purchase inv', full: po }
+  if (po) return { no: po, kind: gst ? `Purchase inv · ${gst}` : 'Purchase inv', full: gst ? `${po} · GST ${gst}` : po }
   const so = String(l.sale_invoice_no || '').trim()
-  if (so) return { no: so, kind: 'Sales inv', full: so }
+  if (so) return { no: so, kind: gst ? `Sales inv · ${gst}` : 'Sales inv', full: gst ? `${so} · GST ${gst}` : so }
   // The LC this voucher actually belongs to, where the link is on file. Its
   // number is the letter's own rather than whatever the narration says — and
   // where a book has two letters sharing a number, this is the only one of the
@@ -3264,6 +3266,12 @@ export function Accounts({
   // COMBINE (temporary, view only): other ledgers read together with this one —
   // their lines in date order and one running balance. Nothing is changed.
   const [lgWith, setLgWith] = useState<number[]>([])
+  // The GST Nos. of the party behind the open ledger (its master), for the header.
+  const [lgGsts, setLgGsts] = useState<{ gstin: string; state: string; party: string }[]>([])
+  useEffect(() => {
+    setLgGsts([])
+    if (ledgerId) void window.api.journal.partyGsts(ledgerId).then(setLgGsts).catch(() => setLgGsts([]))
+  }, [ledgerId])
   useEffect(() => setLgWith([]), [ledgerId])
   const [lgPreBooks, setLgPreBooks] = useState<Row[]>([])
   const [lgBooksFrom, setLgBooksFrom] = useState('')
@@ -20626,6 +20634,29 @@ Delete ${doc}?`)) return
                     {stmt.rows.length} {stmt.rows.length === 1 ? 'voucher' : 'vouchers'} · opening {bal(stmt.opening)} · closing {bal(stmt.closing)}
                     {lgBooksFrom ? ` · books from ${formatDate(lgBooksFrom)}` : ''}
                   </div>
+                  {/* THE PARTY'S GST NOs. its bills here were raised under — several when it has branches. */}
+                  {(() => {
+                    const gsts = Array.from(
+                      new Set([...lgGsts.map((g) => g.gstin), ...stmt.rows.map((r) => String((r as Row).party_gstin || '').trim())].filter(Boolean))
+                    )
+                    const stateOf = (g: string): string => lgGsts.find((x) => x.gstin === g)?.state || ''
+                    if (!gsts.length) return null
+                    return (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span style={{ fontSize: 10, fontWeight: 800, letterSpacing: '.06em', color: A.muted }}>GST {gsts.length > 1 ? `· ${gsts.length} NOs.` : 'NO.'}</span>
+                        {gsts.map((g) => (
+                          <span
+                            key={g}
+                            style={{ fontSize: 10.5, fontWeight: 800, color: '#1B4E82', background: '#EAF0FA', border: '1px solid #C6DAF0', borderRadius: 4, padding: '2px 7px', fontVariantNumeric: FIGS }}
+                            title={`${stateOf(g) ? `${stateOf(g)} · ` : ''}${stmt.rows.filter((r) => String((r as Row).party_gstin || '').trim() === g).length} bill(s) here under this GST No.`}
+                          >
+                            {g}
+                            {stateOf(g) ? <span style={{ fontWeight: 600, color: A.muted }}> · {stateOf(g)}</span> : null}
+                          </span>
+                        ))}
+                      </div>
+                    )
+                  })()}
                 </div>
                 {/* The register as it stands on screen — the chips, search and
                     column filters applied — with its opening and running balance. */}

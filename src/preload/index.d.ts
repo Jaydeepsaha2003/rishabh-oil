@@ -279,6 +279,7 @@ export interface Api {
     accountNames: () => Promise<Row[]>
     createAccount: (name: string, group?: string, companyId?: number) => Promise<{ id: number }>
     splitNames: () => Promise<string[]>
+    partyGsts: (accountId: number) => Promise<{ gstin: string; state: string; party: string }[]>
     statement: (accountId: number, companyId?: number) => Promise<Row[]>
     provisional: (accountId: number, companyId?: number) => Promise<Row[]>
     addEntry: (data: Row) => Promise<{ id: number }>
