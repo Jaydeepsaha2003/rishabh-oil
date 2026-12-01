@@ -47,8 +47,27 @@ export async function listWorkActivity(v: { from?: string; to?: string; userId?:
     args.push(n(v.userId))
   }
   const res = await getClient().execute({
+    // THE RECORD'S OWN NUMBER, not its internal id: a voucher's DN/54 / PAY/648,
+    // an invoice's no., a gate entry's, a tanker's, a bargain's, a BD / LC no.
     sql: `SELECT l.id, l.user_id, l.username, l.action, l.detail, l.created_at, l.company_id, l.entity, l.entity_id, l.entity_key,
-                 r.ok_by, r.ok_at
+                 r.ok_by, r.ok_at,
+                 CASE
+                   WHEN l.entity_id IS NULL THEN NULL
+                   WHEN LOWER(l.entity) IN ('vouchers', 'voucher', 'journal', 'tallynotes', 'tally notes')
+                     THEN (SELECT COALESCE(nn.prefix || '/' || nn.serial, NULLIF(je.vch_no, '')) FROM journal_entries je
+                             LEFT JOIN voucher_numbers nn ON nn.entry_id = je.id WHERE je.id = l.entity_id)
+                   WHEN LOWER(l.entity) IN ('purchase', 'orders') THEN (SELECT o.invoice_no FROM orders o WHERE o.id = l.entity_id)
+                   WHEN LOWER(l.entity) IN ('sale', 'sales') THEN (SELECT s.invoice_no FROM sales s WHERE s.id = l.entity_id)
+                   WHEN LOWER(l.entity) = 'gate entry' THEN (SELECT g.gate_entry_no FROM gate_entries g WHERE g.id = l.entity_id)
+                   WHEN LOWER(l.entity) = 'tanker' THEN (SELECT t.tanker_no FROM purchase_tankers t WHERE t.id = l.entity_id)
+                   WHEN LOWER(l.entity) = 'bargain' THEN (SELECT b.bargain_no FROM bargains b WHERE b.id = l.entity_id)
+                   WHEN LOWER(l.entity) = 'bill discount' THEN (SELECT b.bd_no FROM bill_discountings b WHERE b.id = l.entity_id)
+                   WHEN LOWER(l.entity) = 'letter of credit' THEN (SELECT x.lc_no FROM letters_of_credit x WHERE x.id = l.entity_id)
+                   WHEN LOWER(l.entity) = 'debit/credit note' THEN (SELECT nt.note_no FROM notes nt WHERE nt.id = l.entity_id)
+                   WHEN LOWER(l.entity) = 'tbill' THEN (SELECT tb.bill_no FROM transporter_bills tb WHERE tb.id = l.entity_id)
+                   WHEN LOWER(l.entity) = 'work' THEN (SELECT wt.title FROM work_tasks wt WHERE wt.id = l.entity_id)
+                   ELSE NULL
+                 END AS ref_no
             FROM user_logs l LEFT JOIN user_log_reviews r ON r.log_id = l.id
            WHERE ${where.join(' AND ')}
            ORDER BY l.created_at DESC, l.id DESC LIMIT 5000`,

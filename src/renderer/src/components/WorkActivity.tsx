@@ -186,10 +186,10 @@ export function WorkActivity({ focus }: { focus?: { user: string; date: string }
                                   className="ml-1.5 font-semibold text-[#1B4E82] underline-offset-2 hover:underline"
                                   title="Open this voucher"
                                 >
-                                  voucher #{String(r.entity_id)}
+                                  {r.ref_no ? String(r.ref_no) : `voucher #${String(r.entity_id)}`}
                                 </a>
                               ) : (
-                                <span className="ml-1.5 font-semibold text-[#1B4E82]">{String(r.entity_key || `#${String(r.entity_id)}`)}</span>
+                                <span className="ml-1.5 font-semibold text-[#1B4E82]">{String(r.ref_no || r.entity_key || `#${String(r.entity_id)}`)}</span>
                               ))}
                           </div>
                           {!!String(r.detail || '').trim() && <div className="truncate text-[11px] font-semibold text-[#5A6B62]" title={String(r.detail)}>{String(r.detail)}</div>}
