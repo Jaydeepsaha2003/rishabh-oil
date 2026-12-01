@@ -2825,6 +2825,7 @@ __export(partyLedgers_exports, {
   ensureAllPartyMasterLedgers: () => ensureAllPartyMasterLedgers,
   ensurePartyMasterLedger: () => ensurePartyMasterLedger,
   partyAccountName: () => partyAccountName,
+  partyGstsOfLedger: () => partyGstsOfLedger,
   partyNameClashes: () => partyNameClashes,
   partySideOfGroup: () => partySideOfGroup
 });
@@ -2898,6 +2899,36 @@ async function ensureAllPartyMasterLedgers() {
     }
   }
   return made;
+}
+async function partyGstsOfLedger(accountId) {
+  const c = getClient();
+  const acc = (await c.execute({ sql: "SELECT name FROM ledger_accounts WHERE id = ?", args: [Number(accountId) || 0] })).rows[0];
+  if (!acc) return [];
+  const ledger2 = String(acc.name || "").trim().toUpperCase();
+  const base = ledger2.replace(/\s*\((DR|CR)\)$/, "").trim();
+  const names = /* @__PURE__ */ new Set([ledger2, base]);
+  const redirects = await c.execute({ sql: "SELECT posts_as FROM ledger_map WHERE UPPER(TRIM(use_name)) IN (?, ?)", args: [ledger2, base] }).catch(() => ({ rows: [] }));
+  for (const r of redirects.rows) names.add(String(r.posts_as || "").trim().toUpperCase());
+  const list2 = [...names].filter(Boolean);
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const table of ["suppliers", "customers"]) {
+    const res = await c.execute({ sql: `SELECT name, gstin, gst_regs FROM ${table} WHERE UPPER(TRIM(name)) IN (${list2.map(() => "?").join(",")})`, args: list2 }).catch(() => ({ rows: [] }));
+    for (const r of res.rows) {
+      const add = (g, st) => {
+        const gstin = String(g || "").trim().toUpperCase();
+        if (!gstin || seen.has(gstin)) return;
+        seen.add(gstin);
+        out.push({ gstin, state: String(st || "").trim(), party: String(r.name || "") });
+      };
+      add(r.gstin, "");
+      try {
+        for (const x of JSON.parse(String(r.gst_regs || "[]")) || []) add(x.gstin, x.state);
+      } catch {
+      }
+    }
+  }
+  return out;
 }
 var SIDE_ROOT;
 var init_partyLedgers = __esm({
@@ -12155,7 +12186,7 @@ async function fetchOrderLines(ids) {
   if (!ids.length) return m;
   const res = await getClient().execute(
     `SELECT o.id, o.invoice_no, o.order_date, o.invoice_rate, o.ordered_qty, o.uom,
-            o.taxable_value, o.gst_amount, o.gst_pct, o.gst_type, o.tds_pct, o.tds_amount,
+            o.taxable_value, o.gst_amount, o.gst_pct, o.gst_type, o.tds_pct, o.tds_amount, o.tds_manual,
             o.round_off, o.net_amount, o.supplier_id, s.name AS supplier_name, o.party_gstin
      FROM orders o LEFT JOIN suppliers s ON s.id = o.supplier_id
      WHERE o.id IN (${ids.join(",")})`
@@ -12334,6 +12365,8 @@ async function listTradingDeals(forModule) {
       purchase_gst_type: first.gst_type ?? "CGST_SGST",
       purchase_gstin: first.party_gstin ?? null,
       purchase_tds_pct: n14(first.tds_pct),
+      // The deal's TDS was rounded to the rupee (every invoice carries a typed TDS).
+      purchase_tds_round: pLines.length > 0 && pLines.every((l) => l.tds_manual != null),
       purchase_round_off: pLines.reduce((s7, l) => s7 + n14(l.round_off), 0),
       sale_gst_pct: n14(firstSale.gst_pct),
       sale_gst_type: firstSale.gst_type ?? "CGST_SGST",
@@ -12441,7 +12474,9 @@ function dealFields(v) {
   const saleParties = toSaleParties(v);
   assertNoRepeatsWithin(purchaseLines.map((l) => l.invoiceNo), "Purchase invoice");
   assertNoRepeatsWithin(saleParties.flatMap((sp) => sp.lines.map((l) => l.invoiceNo)), "Invoice");
-  const orderPayloads = purchaseLines.map((l) => ({
+  const tdsRounded = Array.isArray(v.purchase_tds_manuals) ? v.purchase_tds_manuals : [];
+  const orderPayloads = purchaseLines.map((l, li) => ({
+    tds_manual: tdsRounded[li] != null && String(tdsRounded[li]) !== "" ? n14(tdsRounded[li]) : null,
     is_trading: true,
     invoice_no: l.invoiceNo,
     order_date: dealDate,
@@ -21231,6 +21266,7 @@ var init_access_gate = __esm({
       "mncHoldings",
       "repayInterestPreview",
       "activity",
+      "partyGsts",
       // The rate card's own reads: which packs a customer is priced for, and how
       // many customers a pack is priced for. Both are lookups — without them here
       // every unknown op reads as an edit, and merely OPENING the card would need
@@ -28264,6 +28300,9 @@ async function accountStatement(accountId, companyId) {
                  -- the document itself rather than guessed at from the
                  -- narration, which is prose and can be edited.
                  (SELECT o.invoice_no FROM orders o WHERE o.id = je.order_id) AS order_invoice_no,
+                 -- The party's GST No. the bill was raised under (a party can have several).
+                 COALESCE((SELECT NULLIF(TRIM(o.party_gstin), '') FROM orders o WHERE o.id = je.order_id),
+                          (SELECT NULLIF(TRIM(sl.party_gstin), '') FROM sales sl WHERE sl.id = je.sale_id)) AS party_gstin,
                  (SELECT o.order_date FROM orders o WHERE o.id = je.order_id) AS order_date,
                  -- Linked on an LC as its commission or its interest refund (a link only).
                  (SELECT x.lc_no FROM letters_of_credit x WHERE x.commission_voucher_id = je.id LIMIT 1) AS lc_commission_of,
@@ -47595,7 +47634,7 @@ async function recordAudit(channel, args, result) {
   );
 }
 function registerIpc() {
-  const READONLY = /:list$|:get$|:items$|:issuances$|:sheet$|:outstanding$|:all$|:summary$|:transfers$|:fyTaxable$|:needs$|:breakdown$|:nextNo$|:liveUsers$|:ips$|:logs$|:dispatchableSales$|:mine$|:pendingCount$|:pending$|:lots$|:unmapped$|:unmappedCount$|:bargainLines$|:bargainNotes$|:bargainInterest$|:consignmentDraws$|^access:heartbeat$|^db:ping$|^db:snapshot$|^app:revision$|^auth:login$|^journal:booksFrom$|^tally:map$|^journal:openings$|^journal:opening$|^journal:accounts$|^journal:statement$|^journal:splitNames$|^journal:mergePreview$|^bd:splits$|^notes:relinkCandidates$|^hostinger:status$|^hostinger:plans$|^hostinger:alert$|^journal:releasePreview$|^journal:provisional$|^journal:trialBalance$|^journal:groups$|^journal:groupNames$|^journal:groupTree$|^journal:ledgerMap$|^journal:pendingRefs$|^journal:billsOutstanding$|^journal:tradingAccount$|^dashboard:stats$|^vouchers:nextCode$|^vouchers:forDocument$|^vouchers:subtypes$|^vouchers:alterInfo$|^tfreight:kpis$|^dashboard:position$|^dashboard:layout$|^dashboard:saveLayout$|^productMerge:preview$|^skuRates:parties$|^skuRates:partyCounts$|^consignment:openingLog$|^tags:list$|^tags:for$|^tags:contents$|^consignment:openingLots$|^consignment:invoices$|^tankers:quality$|^tankers:qualityMany$|^tankers:ffaHistory$|^orders:quality$|^gate:partyCategories$|^gate:mncHoldings$|^gate:waivedOuts$|^gate:forRecord$|^notify:rules$|^notify:list$|^notify:run$|^notify:preview$|^notify:people$|^notify:mutes$|^treasury:alerts$|^treasury:paymentTracker$|^facility:exposures$|^facility:headroom$|^company:setActive$|^company:getActive$|^factory:active$|^factory:companies$|^session:setUser$|^lc:repayments$|^lc:parts$|^lc:parts$|^lc:allRepayments$|^lc:getLimit$|^lc:bankLimits$|^lc:commission$|^lc:commissionCandidates$|^lc:refund$|^lc:refundCandidates$|^journal:accountNames$|^lc:paymentIns$|^lc:openTradingInvoices$|^files:pickDocument$|^files:openDocument$|^bankRecon:imports$|^bankRecon:list$|^bankRecon:suggest$|^bd:kpis$|^bd:limits$|^skuStock:adjustments$|^skuOpening:list$|^skuOpening:date$|^stockCount:previous$|^orders:intercompanySource$|^stockOpening:list$|^stockOpening:date$|^stockOpening:sets$|^stockOpening:setLines$|^stockOpening:ppStages$|^stockOpening:ppFreeTotals$|^production:ppDraws$|^bargains:linkedInvoices$|^bargains:linkedVouchers$|^bargains:voucherChoices$|^salesBargains:linkedVouchers$|^salesBargains:voucherChoices$|^bargains:adjustments$|^history:list$|^stockOpening:ppVessels$|^stockOpening:ppReceivers$|^stockOpening:ppWriteoffs$|^work:board$|^work:cutoff$|^work:processes$|^formulationSubcategory:list$|^formulations:versions$|^facility:limitHistory$|^bd:limitReductions$|^bd:allRepayments$|^bd:interestSchedule$|^bd:interestWindow$|^bd:interestPayments$|^bd:linkedOrders$|^bd:salesInvoices$|^bd:parties$|^bd:allParties$|^bd:openTradingInvoices$|^bd:paymentIns$|^bd:partyPayments$|^bd:receiptParts$|^access:entryWindows$|^access:entityHistory$|^trading:list$|^sales:series$|^sales:invoiceGaps$|^salesBargains:returns$|^salesBargains:linkedInvoices$|^salesBargains:unattributedReturns$|^tbill:orphans$|^tbill:rcmRegister$|^production:report$|^production:mix$|^repairs:splitTanker:list$|^vouchers:cashflow$|^repairs:paisa:list$|^tallyNotes:(preview|salesCheck|salesPreview|registerCheck|registerPreview|health|batches|companyBanks|bankSuggest|bankCheck|bankPreview|drafts|bankBooks|bankBook|lineNotes)$|^sales:(tdsPreview|tdsMap|cancelledNos|shortageNotes|shortageNoteMap)$|^orders:(dnNotes|dnNoteMap)$|^suppliers:tdsRecalc$|^(bd|lc):refund(Dues|Totals)$/;
+  const READONLY = /:list$|:get$|:items$|:issuances$|:sheet$|:outstanding$|:all$|:summary$|:transfers$|:fyTaxable$|:needs$|:breakdown$|:nextNo$|:liveUsers$|:ips$|:logs$|:dispatchableSales$|:mine$|:pendingCount$|:pending$|:lots$|:unmapped$|:unmappedCount$|:bargainLines$|:bargainNotes$|:bargainInterest$|:consignmentDraws$|^access:heartbeat$|^db:ping$|^db:snapshot$|^app:revision$|^auth:login$|^journal:booksFrom$|^tally:map$|^journal:openings$|^journal:opening$|^journal:accounts$|^journal:statement$|^journal:partyGsts$|^journal:splitNames$|^journal:mergePreview$|^bd:splits$|^notes:relinkCandidates$|^hostinger:status$|^hostinger:plans$|^hostinger:alert$|^journal:releasePreview$|^journal:provisional$|^journal:trialBalance$|^journal:groups$|^journal:groupNames$|^journal:groupTree$|^journal:ledgerMap$|^journal:pendingRefs$|^journal:billsOutstanding$|^journal:tradingAccount$|^dashboard:stats$|^vouchers:nextCode$|^vouchers:forDocument$|^vouchers:subtypes$|^vouchers:alterInfo$|^tfreight:kpis$|^dashboard:position$|^dashboard:layout$|^dashboard:saveLayout$|^productMerge:preview$|^skuRates:parties$|^skuRates:partyCounts$|^consignment:openingLog$|^tags:list$|^tags:for$|^tags:contents$|^consignment:openingLots$|^consignment:invoices$|^tankers:quality$|^tankers:qualityMany$|^tankers:ffaHistory$|^orders:quality$|^gate:partyCategories$|^gate:mncHoldings$|^gate:waivedOuts$|^gate:forRecord$|^notify:rules$|^notify:list$|^notify:run$|^notify:preview$|^notify:people$|^notify:mutes$|^treasury:alerts$|^treasury:paymentTracker$|^facility:exposures$|^facility:headroom$|^company:setActive$|^company:getActive$|^factory:active$|^factory:companies$|^session:setUser$|^lc:repayments$|^lc:parts$|^lc:parts$|^lc:allRepayments$|^lc:getLimit$|^lc:bankLimits$|^lc:commission$|^lc:commissionCandidates$|^lc:refund$|^lc:refundCandidates$|^journal:accountNames$|^lc:paymentIns$|^lc:openTradingInvoices$|^files:pickDocument$|^files:openDocument$|^bankRecon:imports$|^bankRecon:list$|^bankRecon:suggest$|^bd:kpis$|^bd:limits$|^skuStock:adjustments$|^skuOpening:list$|^skuOpening:date$|^stockCount:previous$|^orders:intercompanySource$|^stockOpening:list$|^stockOpening:date$|^stockOpening:sets$|^stockOpening:setLines$|^stockOpening:ppStages$|^stockOpening:ppFreeTotals$|^production:ppDraws$|^bargains:linkedInvoices$|^bargains:linkedVouchers$|^bargains:voucherChoices$|^salesBargains:linkedVouchers$|^salesBargains:voucherChoices$|^bargains:adjustments$|^history:list$|^stockOpening:ppVessels$|^stockOpening:ppReceivers$|^stockOpening:ppWriteoffs$|^work:board$|^work:cutoff$|^work:processes$|^formulationSubcategory:list$|^formulations:versions$|^facility:limitHistory$|^bd:limitReductions$|^bd:allRepayments$|^bd:interestSchedule$|^bd:interestWindow$|^bd:interestPayments$|^bd:linkedOrders$|^bd:salesInvoices$|^bd:parties$|^bd:allParties$|^bd:openTradingInvoices$|^bd:paymentIns$|^bd:partyPayments$|^bd:receiptParts$|^access:entryWindows$|^access:entityHistory$|^trading:list$|^sales:series$|^sales:invoiceGaps$|^salesBargains:returns$|^salesBargains:linkedInvoices$|^salesBargains:unattributedReturns$|^tbill:orphans$|^tbill:rcmRegister$|^production:report$|^production:mix$|^repairs:splitTanker:list$|^vouchers:cashflow$|^repairs:paisa:list$|^tallyNotes:(preview|salesCheck|salesPreview|registerCheck|registerPreview|health|batches|companyBanks|bankSuggest|bankCheck|bankPreview|drafts|bankBooks|bankBook|lineNotes)$|^sales:(tdsPreview|tdsMap|cancelledNos|shortageNotes|shortageNoteMap)$|^orders:(dnNotes|dnNoteMap)$|^suppliers:tdsRecalc$|^(bd|lc):refund(Dues|Totals)$/;
   const AUDIT_SKIP = /* @__PURE__ */ new Set(["config:get", "config:save", "session:setUser", "hostinger:setToken"]);
   const handle = (channel, fn) => {
     ipcMain.handle(channel, async (e, args) => {
@@ -48010,6 +48049,7 @@ function registerIpc() {
     (_e, { name, group, companyId }) => createAccount(name, group, companyId)
   );
   handle("journal:splitNames", async () => (await Promise.resolve().then(() => (init_journal(), journal_exports))).splitNames());
+  handle("journal:partyGsts", async (_e, { accountId }) => (await Promise.resolve().then(() => (init_partyLedgers(), partyLedgers_exports))).partyGstsOfLedger(accountId));
   handle(
     "journal:statement",
     (_e, { accountId, companyId }) => accountStatement(accountId, companyId)
