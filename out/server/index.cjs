@@ -47577,8 +47577,49 @@ var OP_VERB = {
   transfer: "Transferred",
   deleteTransfer: "Reversed transfer",
   setIp: "Changed device",
-  set: "Changed setting"
+  set: "Changed setting",
+  // The trail is read by people checking each other's work (System activity):
+  // the common write channels in words, not code.
+  postBank: "Posted bank entries",
+  weights: "Took weighment",
+  complete: "Completed weighment",
+  tick: "Ticked a task done",
+  untick: "Unticked a task",
+  redo: "Ticked a task again",
+  tdsPost: "Booked customer TDS",
+  tdsRemove: "Removed customer TDS",
+  setLineAllocs: "Set Agst Ref",
+  waiveQuality: "Waived quality readings",
+  shortageNotesSet: "Set shortage notes",
+  linkCommission: "Linked LC commission",
+  createLedger: "Created a ledger",
+  editPart: "Edited an LC part",
+  adjust: "Adjusted stock",
+  payParty: "Paid the party (BD part)",
+  paymentIn: "Recorded payment in",
+  payInterest: "Paid BD interest",
+  payCumulativeInterest: "Paid cumulative BD interest",
+  linkRefund: "Linked an interest refund",
+  saveRepayment: "Saved an LC repayment",
+  repayParts: "Repaid LC parts",
+  mncOut: "MNC stock out at the gate",
+  activityOk: "Marked activity OK"
 };
+function summarizeResult(result) {
+  if (!result || typeof result !== "object") return "";
+  const parts = [];
+  const created = Array.isArray(result.created) ? result.created : null;
+  if (created && created.length) {
+    const nos = created.map((c) => String(c?.code || c?.vch_no || "")).filter(Boolean);
+    parts.push(`${created.length} booked${nos.length ? `: ${nos.slice(0, 6).join(", ")}${nos.length > 6 ? ` +${nos.length - 6}` : ""}` : ""}`);
+  }
+  if (Array.isArray(result.skipped) && result.skipped.length) parts.push(`${result.skipped.length} skipped`);
+  for (const k of ["fixed", "moved", "adjusted", "count", "closed", "bills"]) {
+    if (typeof result[k] === "number" && result[k] > 0) parts.push(`${k} ${result[k]}`);
+  }
+  if (typeof result.amount === "number" && result.amount > 0) parts.push(`\u20B9 ${result.amount}`);
+  return parts.join(" \xB7 ");
+}
 function tableLabel(table) {
   const map = {
     suppliers: "Supplier",
@@ -47606,6 +47647,9 @@ function summarizeArgs(args) {
   add("Qty", v.qty ?? v.ordered_qty);
   add("\u20B9", v.amount);
   add("Date", v.prod_date);
+  add("Date", v.entry_date ?? v.repay_date ?? v.pay_date);
+  add("File", v.file_name);
+  add("Ref", v.ref);
   if (Array.isArray(v.custom_items) && v.custom_items.length) parts.push(`own mix (${v.custom_items.length} lines)`);
   if (typeof v.note === "string" && v.note.trim()) add("Note", v.note.trim().slice(0, 80));
   if (args?.toStatus) parts.push(`\u2192 ${args.toStatus}`);
@@ -47616,10 +47660,10 @@ async function recordAudit(channel, args, result) {
   const [ns, op] = channel.split(":");
   const entity = ns === "data" ? tableLabel(String(args?.table || "")) : NS_ENTITY[ns] || ns;
   const action = OP_VERB[op] || op;
-  const entityId = Number(result?.id ?? args?.id) || null;
+  const entityId = Number(result?.id ?? args?.id ?? (Array.isArray(result?.created) ? result.created[0]?.id : null)) || null;
   const key3 = args?.group ?? args?.invoice_group ?? result?.group ?? result?.invoice_group ?? null;
   const entityKey = key3 == null || key3 === "" ? null : String(key3);
-  const detail = summarizeArgs(args);
+  const detail = [summarizeArgs(args), summarizeResult(result)].filter(Boolean).join(" \xB7 ").slice(0, 300) || null;
   const user = getCurrentUser();
   await logEvent(
     user.id,
