@@ -1721,8 +1721,8 @@ export async function fixNettedFreight(lineIds: number[]): Promise<{ fixed: numb
 // ── SALE SHORTAGE LINES LOST ON A FREIGHT RE-POST ──────────────────────────
 // Recording a FOR delivery's received qty wrote its shortage line and then
 // re-posted the freight, which cleared every transporter line of the sale —
-// the shortage with it. Put back by the same rule the unload uses; only where
-// the freight is not on a bill yet.
+// the shortage with it. Put back by the same rule the unload uses (unregistered
+// transporters: only while the freight is not on a bill yet).
 async function scanSaleShortageLost(): Promise<Row[]> {
   const r = await getClient().execute(`
     SELECT s.id AS sale_id, s.invoice_no, s.qty, s.received_qty, s.rate, s.uom, t.name AS transporter,
@@ -1733,7 +1733,10 @@ async function scanSaleShortageLost(): Promise<Row[]> {
      WHERE s.freight_term = 'DLD' AND s.received_qty IS NOT NULL AND s.received_qty < s.qty - 0.0005
        AND s.transporter_id IS NOT NULL AND COALESCE(s.deduct_freight, 0) = 0 AND COALESCE(s.is_trading, 0) = 0
        AND NOT EXISTS (SELECT 1 FROM transporter_ledger l WHERE l.sale_id = s.id AND l.entry_type = 'shortage_penalty')
-       AND NOT EXISTS (SELECT 1 FROM transporter_ledger l WHERE l.sale_id = s.id AND l.bill_id IS NOT NULL)
+       -- An unregistered transporter's shortage comes off their bill, so not once it is booked;
+       -- a registered one's goes on a debit note, bill or no bill.
+       AND (COALESCE(t.gst_registration, 'registered') <> 'unregistered'
+            OR NOT EXISTS (SELECT 1 FROM transporter_ledger l WHERE l.sale_id = s.id AND l.bill_id IS NOT NULL))
      ORDER BY s.sale_date, s.id`)
   const def = Number((await (await import('./repos')).getSetting('allowed_shortage_pct')) ?? '0') || 0
   const out: Row[] = []
