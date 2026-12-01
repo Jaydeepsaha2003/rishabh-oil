@@ -65,6 +65,8 @@ export type ColFilterResult<T> = {
   rows: T[]
   /** The header label with its funnel. */
   head: (key: string, label: string, opts?: { align?: 'start' | 'center' | 'end'; onDark?: boolean; bare?: boolean }) => React.ReactNode
+  /** Whether a row passes every column's funnel (for counting rows outside `rows`). */
+  passes: (r: T) => boolean
   /** How many columns are narrowed right now. */
   active: number
   clear: () => void
@@ -151,6 +153,7 @@ export function colFilter<T>(store: ColFilterStore, table: string, rows: T[], co
   // Clear lets go of the filters; the sort stays, as a choice of view.
   return {
     rows: shown,
+    passes: (r: T) => passes(r),
     head,
     active: live.length,
     clear: () => {

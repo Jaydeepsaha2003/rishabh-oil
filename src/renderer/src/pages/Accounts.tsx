@@ -5838,7 +5838,7 @@ Delete ${doc}?`)) return
       // Workings, Reports & masters — so ↑ ↓ walks it in that order. The desktop list
       // keeps its own.
       if (!__WEB__) return 0
-      const ORDER = 'VDBPSNCYJGROLTFMU'
+      const ORDER = 'VDBPSNCYJGROLTFMUQ'
       return ORDER.indexOf(a.key) - ORDER.indexOf(b.key)
     }).filter((g) => (g.key === 'V' ? !!firstVch() : mayScreen(GATE_SCREEN[g.key]))),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -6841,7 +6841,9 @@ Delete ${doc}?`)) return
       // the freight still being worked out before a transporter's bill is.
       { title: 'Workings', note: 'freight to bill', accent: '#8A5300', keys: ['R', 'O'] },
       { title: 'Reports & masters', note: 'read the books', accent: '#C2700A', keys: ['L', 'T', 'F', 'M'] },
-      { title: 'Tally', note: 'bring files in', accent: '#8A5300', keys: ['U'] }
+      { title: 'Tally', note: 'bring files in', accent: '#8A5300', keys: ['U'] },
+      // Admin only (the gateway list leaves Q out for anyone else).
+      { title: 'Checks', note: 'verify the bank book', accent: '#B3261E', keys: ['Q'] }
     ]
 
     const card: React.CSSProperties = {
@@ -9989,10 +9991,13 @@ Delete ${doc}?`)) return
     // A tanker's shortage sits on its own line under the freight, but it is the
     // same tanker: the counts are of freight lines (5 lines, 4 tankers → 4).
     const frOnly = (r: Row): boolean => String(r.entry_type) !== 'shortage_penalty'
+    // The tab counts follow the filters in force (search, transporter, column
+    // funnels) — only the tab itself is left out, so each says what it would show.
+    const inView = (r: Row): boolean => frOnly(r) && matchQ(r) && matchTr(r) && tfCf.passes(r)
     const counts = {
-      unbilled: tfRows.filter((r) => frOnly(r) && stateOk(r, 'unbilled')).length,
-      billed: tfRows.filter((r) => frOnly(r) && stateOk(r, 'billed')).length,
-      all: tfRows.filter(frOnly).length
+      unbilled: tfRows.filter((r) => inView(r) && stateOk(r, 'unbilled')).length,
+      billed: tfRows.filter((r) => inView(r) && stateOk(r, 'billed')).length,
+      all: tfRows.filter(inView).length
     }
     // The four figures, off the same rows as the register. A shortage settled
     // on a note or written off is neither provisional nor booked.
@@ -10101,7 +10106,7 @@ Delete ${doc}?`)) return
 
     // ── THE PAGE ───────────────────────────────────────────────────────────
     const tiles = [
-      { k: 'Freight earned', v: money(earned), sub: `${counts.all} line${counts.all === 1 ? '' : 's'} this period`, Icon: Truck, accent: A.frame, dark: true, go: () => setTfState('all'), on: false },
+      { k: 'Freight earned', v: money(earned), sub: `${tfRows.filter(frOnly).length} line${tfRows.filter(frOnly).length === 1 ? '' : 's'} this period`, Icon: Truck, accent: A.frame, dark: true, go: () => setTfState('all'), on: false },
       { k: 'Booked to ledger · final', v: money(finalAmt), sub: 'on a transporter bill', Icon: CheckCircle2, accent: '#1B4E82', dark: false, go: () => setTfState('billed'), on: tfState === 'billed' },
       { k: 'Provisional · qty weighed', v: money(firm), sub: 'quantity settled, bill not booked', Icon: Scale, accent: '#8A5300', dark: false, go: () => setTfState('unbilled'), on: tfState === 'unbilled' },
       { k: 'Provisional · qty estimated', v: money(est), sub: 'quantity still an estimate', Icon: Hourglass, accent: '#B3261E', dark: false, go: () => setTfState('unbilled'), on: false }
