@@ -9877,6 +9877,7 @@ __export(sales_exports, {
   listUnattributedReturns: () => listUnattributedReturns,
   moveSalesBargainBalance: () => moveSalesBargainBalance,
   postSaleInvoiceJournal: () => postSaleInvoiceJournal,
+  postSaleShortageDebit: () => postSaleShortageDebit,
   rejectSaleInvoice: () => rejectSaleInvoice,
   repairSaleUnitsFromProduct: () => repairSaleUnitsFromProduct,
   repostSaleJournal: () => repostSaleJournal,
@@ -11458,6 +11459,7 @@ async function recomputeSaleFreight(id) {
   if (Math.abs(amount2 - n13(row.transport_amount)) < 5e-3) return;
   await c.execute({ sql: "UPDATE sales SET transport_amount = ? WHERE id = ?", args: [amount2, id] });
   await postSaleFreight(id, { ...row, transport_amount: amount2 }, qty);
+  await postSaleShortageDebit(id);
   await postSaleEntry(
     id,
     { ...row, transport_amount: amount2 },
@@ -27308,6 +27310,18 @@ var init_intercompany = __esm({
 });
 
 // src/main/repos.ts
+var repos_exports = {};
+__export(repos_exports, {
+  allSettings: () => allSettings,
+  clearMasterCache: () => clearMasterCache,
+  create: () => create,
+  get: () => get,
+  getSetting: () => getSetting,
+  list: () => list,
+  remove: () => remove,
+  setSetting: () => setSetting,
+  update: () => update
+});
 function assertTable(table) {
   const cols = TABLES[table];
   if (!cols) throw new Error(`Unknown table: ${table}`);
@@ -27343,6 +27357,9 @@ async function assertUniqueName(table, values, excludeId) {
   if (hit.rows.length) {
     throw new Error(`"${String(hit.rows[0].name)}" already exists \u2014 give this one a different name`);
   }
+}
+function clearMasterCache() {
+  masterCache.clear();
 }
 async function list(table) {
   assertTable(table);
@@ -29288,6 +29305,7 @@ __export(accountingRepairs_exports, {
   fixNettedFreight: () => fixNettedFreight,
   fixOutwardFreight: () => fixOutwardFreight,
   fixPaisaImbalance: () => fixPaisaImbalance,
+  fixSaleShortageLost: () => fixSaleShortageLost,
   fixSharedLedgers: () => fixSharedLedgers,
   fixShortageReprice: () => fixShortageReprice,
   genericBankPostings: () => genericBankPostings,
@@ -29302,6 +29320,7 @@ __export(accountingRepairs_exports, {
   previewNettedFreight: () => previewNettedFreight,
   previewOutwardFreight: () => previewOutwardFreight,
   previewPaisaImbalance: () => previewPaisaImbalance,
+  previewSaleShortageLost: () => previewSaleShortageLost,
   previewSaleTds: () => previewSaleTds,
   previewSharedLedgers: () => previewSharedLedgers,
   previewShortageReprice: () => previewShortageReprice,
@@ -30495,6 +30514,55 @@ async function fixNettedFreight(lineIds) {
           ]
         });
       }
+    }
+    return { fixed: wanted.size };
+  });
+}
+async function scanSaleShortageLost() {
+  const r = await getClient().execute(`
+    SELECT s.id AS sale_id, s.invoice_no, s.qty, s.received_qty, s.rate, s.uom, t.name AS transporter,
+           COALESCE(s.allowed_shortage_pct, sb.allowed_shortage_pct) AS pct
+      FROM sales s
+      LEFT JOIN sales_bargains sb ON sb.id = s.sales_bargain_id
+      LEFT JOIN transporters t ON t.id = s.transporter_id
+     WHERE s.freight_term = 'DLD' AND s.received_qty IS NOT NULL AND s.received_qty < s.qty - 0.0005
+       AND s.transporter_id IS NOT NULL AND COALESCE(s.deduct_freight, 0) = 0 AND COALESCE(s.is_trading, 0) = 0
+       AND NOT EXISTS (SELECT 1 FROM transporter_ledger l WHERE l.sale_id = s.id AND l.entry_type = 'shortage_penalty')
+       -- An unregistered transporter's shortage comes off their bill, so not once it is booked;
+       -- a registered one's goes on a debit note, bill or no bill.
+       AND (COALESCE(t.gst_registration, 'registered') <> 'unregistered'
+            OR NOT EXISTS (SELECT 1 FROM transporter_ledger l WHERE l.sale_id = s.id AND l.bill_id IS NOT NULL))
+     ORDER BY s.sale_date, s.id`);
+  const def = Number(await (await Promise.resolve().then(() => (init_repos(), repos_exports))).getSetting("allowed_shortage_pct") ?? "0") || 0;
+  const out = [];
+  for (const x of r.rows) {
+    const qty = Number(x.qty);
+    const pct = x.pct == null || x.pct === "" ? def : Number(x.pct);
+    const excess = Math.max(0, qty - Number(x.received_qty) - qty * pct / 100);
+    const charge = Math.round(excess * Number(x.rate) * 100) / 100;
+    if (charge <= 4e-3) continue;
+    out.push({ sale_id: Number(x.sale_id), invoice_no: x.invoice_no, transporter: x.transporter, qty, received: Number(x.received_qty), pct, excess: Math.round(excess * 1e3) / 1e3, charge });
+  }
+  return out;
+}
+async function previewSaleShortageLost() {
+  return { findings: await scanSaleShortageLost() };
+}
+async function fixSaleShortageLost(saleIds) {
+  const wanted = new Set((saleIds || []).map(Number).filter(Boolean));
+  if (!wanted.size) throw new Error("Pick the invoices to put the shortage back on");
+  return withDbTransaction(async () => {
+    await ensureLog();
+    const allowed = new Map((await scanSaleShortageLost()).map((f) => [Number(f.sale_id), f]));
+    const stale = [...wanted].filter((id) => !allowed.has(id));
+    if (stale.length) throw new Error(`${stale.length} invoice${stale.length === 1 ? " has" : "s have"} changed since the list was shown \u2014 check again`);
+    const { postSaleShortageDebit: postSaleShortageDebit2 } = await Promise.resolve().then(() => (init_sales(), sales_exports));
+    for (const id of wanted) {
+      await getClient().execute({
+        sql: "INSERT OR IGNORE INTO accounting_repair_log(repair_key, entry_id, before_json) VALUES (?, ?, ?)",
+        args: [`sale-shortage-lost-v1:${id}`, id, JSON.stringify(allowed.get(id))]
+      });
+      await postSaleShortageDebit2(id);
     }
     return { fixed: wanted.size };
   });
@@ -49113,6 +49181,14 @@ function registerIpc() {
   handle("repairs:nettedFreightFix", async (_e, a) => {
     await assertAdmin("Splitting old freight-less-shortage lines");
     return (await Promise.resolve().then(() => (init_accountingRepairs(), accountingRepairs_exports))).fixNettedFreight(a?.ids || []);
+  });
+  handle("repairs:saleShortageLost:list", async () => {
+    await assertAdmin("The accounting checks");
+    return (await Promise.resolve().then(() => (init_accountingRepairs(), accountingRepairs_exports))).previewSaleShortageLost();
+  });
+  handle("repairs:saleShortageLostFix", async (_e, a) => {
+    await assertAdmin("Putting back lost sale shortage lines");
+    return (await Promise.resolve().then(() => (init_accountingRepairs(), accountingRepairs_exports))).fixSaleShortageLost(a?.ids || []);
   });
   handle("repairs:shortageReprice:list", async () => {
     await assertAdmin("The accounting checks");
