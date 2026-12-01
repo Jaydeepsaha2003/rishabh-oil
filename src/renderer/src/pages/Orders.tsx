@@ -958,6 +958,29 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
     const co = companies.find((c) => Number(c.id) === Number(id))
     return String(co?.company_type || '') === 'trading' && Number(co?.onward_sale_at_empty ?? 1) !== 0
   }
+  // A shared lorry's received qty per part: as typed, else in proportion to what each loaded.
+  const partShares = (row: Row | null): Record<string, string> => {
+    const gp = ((row?.group_parts as Row[]) || [])
+    if (actionForm.part_received && typeof actionForm.part_received === 'object') return actionForm.part_received as Record<string, string>
+    const total = Number(actionForm.received_qty) || 0
+    const loaded = gp.reduce((t, p) => t + (Number(p.loaded_qty) || 0), 0)
+    let left = total
+    const out: Record<string, string> = {}
+    gp.forEach((p, i) => {
+      const v = i === gp.length - 1 ? Math.round(left * 1000) / 1000 : Math.round(((total * (Number(p.loaded_qty) || 0)) / (loaded || 1)) * 1000) / 1000
+      left -= v
+      out[String(p.id)] = String(v)
+    })
+    return out
+  }
+  // THE PART OF A TANKER THAT IS SOLD ON AT EMPTY: the tanker itself when it is
+  // a trading company's, else the shared lorry's part that is (one part in
+  // KR FINMARK on a lorry otherwise KR FOODS').
+  const onwardPart = (row: Row | null): Row | null => {
+    if (!row) return null
+    if (tradingCo(row.company_id)) return row
+    return ((row.group_parts as Row[]) || []).find((p) => tradingCo(p.company_id)) || null
+  }
   const [activeCompany, setActiveCompany] = useState<number>(0)
   const [unmapped, setUnmapped] = useState<Row[]>([])
   // ONE ROW PER BILL. A bill with two lines — two products, or one product at
@@ -2455,25 +2478,27 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
       })
     if (target === 'outside_factory') next.outside_factory_date = todayISO()
     if (target === 'inside_factory') next.inside_factory_date = todayISO()
-    if (target === 'empty' && tradingCo(row.company_id)) {
+    if (target === 'empty' && onwardPart(row)) {
+      // The part being sold on (a shared lorry's trading part): its company and rate.
+      const orow = onwardPart(row)!
       // A trading company's tanker is sold on as it is emptied. The buyer is
       // the one manufacturing company where there is only one; the sale number
       // is this company's next in its series; the rate starts at what the
       // tanker was bought at.
-      const buyers = companies.filter((c) => Number(c.id) !== Number(row.company_id) && Number(c.active ?? 1) !== 0)
+      const buyers = companies.filter((c) => Number(c.id) !== Number(orow.company_id) && Number(c.active ?? 1) !== 0)
       const makers = buyers.filter((c) => String(c.company_type || '') !== 'trading')
-      const own = companies.find((c) => Number(c.id) === Number(row.company_id))
+      const own = companies.find((c) => Number(c.id) === Number(orow.company_id))
       next.onward = {
         kind: 'sale',
         buyer_company_id: makers.length === 1 ? String(makers[0].id) : '',
         purchase_invoice_no: '',
         sale_invoice_no: '',
-        rate: String(Number(row.bargain_live_rate ?? row.rate_per_uom ?? row.bargain_rate) || ''),
+        rate: String(Number(orow.bargain_live_rate ?? orow.rate_per_uom ?? orow.bargain_rate) || ''),
         gst_pct: String(Number(own?.gst_pct) || ''),
         gst_type: 'CGST_SGST'
       }
       window.api.sales
-        .series(Number(row.company_id))
+        .series(Number(orow.company_id))
         .then((s) => {
           const no = s?.prefix && Number(s?.next) > 0 ? `${s.prefix}/${s.next}` : ''
           if (no) setActionForm((p) => (p.onward && !p.onward.sale_invoice_no ? { ...p, onward: { ...p.onward, sale_invoice_no: no } } : p))
@@ -3033,7 +3058,7 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
       return
     }
     // A trading company's tanker cannot be emptied without being sold on.
-    if (target === 'empty' && tradingCo(actionRow.company_id)) {
+    if (target === 'empty' && onwardPart(actionRow)) {
       const o = (actionForm.onward || {}) as Row
       if (o.kind !== 'return') {
       if (!o.buyer_company_id) return void toast.error('Pick the company this tanker is sold to')
@@ -3084,6 +3109,8 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
         source_id: actionForm.source_id ? Number(actionForm.source_id) : null,
         transporter_id: actionForm.transporter_id ? Number(actionForm.transporter_id) : null,
         received_qty: Number(actionForm.received_qty) || 0,
+        // A shared lorry: each part's received qty as set (where its shortage goes).
+        part_received: target === 'empty' && Array.isArray(actionRow.group_parts) && actionForm.part_received ? partShares(actionRow) : undefined,
         transport_rate_per_ton: Number(actionForm.transport_rate_per_ton) || 0,
         krfl_weighment_doc_no: actionForm.krfl_weighment_doc_no || null,
         krfl_weighment_photo: actionForm.krfl_weighment_photo || null,
@@ -10258,8 +10285,61 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
                 />
                 <StageDateNote row={actionRow} dateKey="empty_date" />
               </div>
-              <div className="flex flex-col gap-1.5"><Label>Received quantity</Label><Input type="number" value={actionForm.received_qty || ''} onChange={(e) => setActionForm((p) => ({ ...p, received_qty: e.target.value }))} /></div>
+              <div className="flex flex-col gap-1.5"><Label>Received quantity</Label><Input type="number" value={actionForm.received_qty || ''} onChange={(e) => setActionForm((p) => ({ ...p, received_qty: e.target.value, part_received: null }))} /></div>
             </div>
+            {/* A SHARED LORRY: where its shortage goes — split in proportion, or
+                typed per bargain (all on one invoice's bargain with one click). */}
+            {Array.isArray(actionRow.group_parts) && (actionRow.group_parts as Row[]).length > 1 && Number(actionForm.received_qty) > 0 && (() => {
+              const gp = actionRow.group_parts as Row[]
+              const shares = partShares(actionRow)
+              const total = Number(actionForm.received_qty) || 0
+              const loaded = gp.reduce((t, p) => t + (Number(p.loaded_qty) || 0), 0)
+              const short = Math.round((loaded - total) * 1000) / 1000
+              const sum = Math.round(gp.reduce((t, p) => t + (Number(shares[String(p.id)]) || 0), 0) * 1000) / 1000
+              const setShare = (id: string, v: string): void => setActionForm((p) => ({ ...p, part_received: { ...partShares(actionRow), [id]: v } }))
+              return (
+                <div className="overflow-hidden rounded-[6px] border border-[#C6DAF0] bg-white">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4ECE3] bg-[#F3F7FC] px-3 py-2">
+                    <span className="text-[11px] font-extrabold uppercase tracking-[.1em] text-[#1B4E82]">Received per bargain · shortage {formatNum(short)} {String(actionRow.uom || 'MT')}</span>
+                    <button type="button" onClick={() => setActionForm((p) => ({ ...p, part_received: null }))} className="text-[11px] font-bold text-[#1B4E82] hover:underline">
+                      Split in proportion
+                    </button>
+                  </div>
+                  {gp.map((p) => {
+                    const id = String(p.id)
+                    const invs = tankerInvoices(p).length ? tankerInvoices(p).map((i) => i.invoice_no).filter(Boolean) : p.invoice_no ? [String(p.invoice_no)] : []
+                    const co = companies.find((c) => Number(c.id) === Number(p.company_id))
+                    return (
+                      <div key={id} className="flex flex-wrap items-center gap-2 border-b border-[#EFF3EE] px-3 py-2 last:border-b-0">
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-[12px] font-extrabold text-[#0A1F17]">{String(p.supplier_name || '')} · {String(p.bargain_no || '')}</div>
+                          <div className="text-[10.5px] font-semibold text-[#5A6B62]">
+                            {invs.length ? invs.join(', ') : 'Not invoiced'} · {String(co?.name || '')} · loaded {formatNum(p.loaded_qty)}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          title="Put the lorry's whole shortage on this bargain"
+                          onClick={() =>
+                            setActionForm((f) => ({
+                              ...f,
+                              part_received: Object.fromEntries(gp.map((x) => [String(x.id), String(String(x.id) === id ? Math.round((Number(x.loaded_qty) - short) * 1000) / 1000 : Number(x.loaded_qty))]))
+                            }))
+                          }
+                          className="rounded-[5px] border border-[#E3B66B] bg-[#FFF8EA] px-2 py-1 text-[10.5px] font-extrabold text-[#8A5300] hover:bg-[#FFF1D6]"
+                        >
+                          Shortage here
+                        </button>
+                        <Input type="number" className="h-8 w-28 text-right" value={String(shares[id] ?? '')} onChange={(e) => setShare(id, e.target.value)} />
+                      </div>
+                    )
+                  })}
+                  {Math.abs(sum - total) > 0.0005 && (
+                    <div className="bg-[#FDF3F2] px-3 py-1.5 text-[11px] font-bold text-[#B3261E]">The parts add up to {formatNum(sum)}, not {formatNum(total)}.</div>
+                  )}
+                </div>
+              )
+            })()}
             {(() => {
               // Both of these are settled when the tanker is sent In transit, so
               // here they are a read-back rather than a question. A tanker that
@@ -10301,14 +10381,16 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
                 </div>
               )
             })()}
-            {tradingCo(actionRow.company_id) && actionForm.onward && (() => {
+            {onwardPart(actionRow) && actionForm.onward && (() => {
               const o = actionForm.onward as Row
               const setO = (patch: Row): void => setActionForm((p) => ({ ...p, onward: { ...(p.onward || {}), ...patch } }))
-              const buyers = companies.filter((c) => Number(c.id) !== Number(actionRow.company_id) && Number(c.active ?? 1) !== 0)
-              const qty = Number(actionForm.received_qty) || 0
+              const op = onwardPart(actionRow)!
+              const buyers = companies.filter((c) => Number(c.id) !== Number(op.company_id) && Number(c.active ?? 1) !== 0)
+              // On a shared lorry only the trading part is sold on — its own received qty.
+              const qty = op === actionRow ? Number(actionForm.received_qty) || 0 : Number(partShares(actionRow)[String(op.id)]) || 0
               const taxable = Math.round(qty * (Number(o.rate) || 0) * 100) / 100
               const gst = Math.round(taxable * (Number(o.gst_pct) || 0)) / 100
-              const seller = companies.find((c) => Number(c.id) === Number(actionRow.company_id))
+              const seller = companies.find((c) => Number(c.id) === Number(op.company_id))
               return (
                 <div className={cn('grid gap-3 rounded-lg border border-[#BFE3CB] bg-[#F4FBF6] p-3', __WEB__ && '!gap-4 !rounded-[4px] !p-4')}>
                   {/* SOLD ON, or a PURCHASE RETURN — back to the supplier, no

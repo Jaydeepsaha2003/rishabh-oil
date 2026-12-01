@@ -3165,13 +3165,25 @@ export async function advancePurchaseTanker(id: number, toStatus: string, data: 
       if (Math.abs(gateQty - total) > GATE_MATCH_BUFFER) {
         throw new Error(`Received qty (${total}) is more than ${GATE_MATCH_BUFFER} MT away from the gate received qty (${gateQty}) for this tanker.`)
       }
-      let left = total
-      shares = parts.map((p, i) => {
-        if (i === parts.length - 1) return Math.round(left * 1000) / 1000
-        const s = Math.round(((total * n(p.loaded_qty)) / loaded) * 1000) / 1000
-        left -= s
-        return s
-      })
+      // THE SHORTAGE WHERE THE USER PUT IT: each part's received qty, as typed
+      // (all of it on one bargain, or split) — they must add up to the lorry's.
+      const given = data.part_received && typeof data.part_received === 'object' ? (data.part_received as Record<string, unknown>) : null
+      if (given && parts.every((p) => given[String(p.id)] != null && String(given[String(p.id)]) !== '')) {
+        shares = parts.map((p) => Math.round(n(given[String(p.id)]) * 1000) / 1000)
+        const sum = Math.round(shares.reduce((t, x) => t + x, 0) * 1000) / 1000
+        if (Math.abs(sum - total) > 0.0005) throw new Error(`The received qty per bargain adds up to ${sum.toFixed(3)}, not the lorry's ${total.toFixed(3)}`)
+        parts.forEach((p, i) => {
+          if (shares[i] < 0 || shares[i] > n(p.loaded_qty) + 0.0005) throw new Error('A part cannot receive more than it loaded, or less than nothing')
+        })
+      } else {
+        let left = total
+        shares = parts.map((p, i) => {
+          if (i === parts.length - 1) return Math.round(left * 1000) / 1000
+          const s = Math.round(((total * n(p.loaded_qty)) / loaded) * 1000) / 1000
+          left -= s
+          return s
+        })
+      }
     }
     for (let i = 0; i < parts.length; i++) {
       await advancePurchaseTanker(n(parts[i].id), toStatus, { ...data, received_qty: shares[i], _part: true })
