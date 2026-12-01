@@ -26366,13 +26366,23 @@ async function advancePurchaseTanker(id, toStatus, data) {
       if (Math.abs(gateQty - total) > GATE_MATCH_BUFFER) {
         throw new Error(`Received qty (${total}) is more than ${GATE_MATCH_BUFFER} MT away from the gate received qty (${gateQty}) for this tanker.`);
       }
-      let left = total;
-      shares = parts.map((p, i) => {
-        if (i === parts.length - 1) return Math.round(left * 1e3) / 1e3;
-        const s7 = Math.round(total * n27(p.loaded_qty) / loaded * 1e3) / 1e3;
-        left -= s7;
-        return s7;
-      });
+      const given = data.part_received && typeof data.part_received === "object" ? data.part_received : null;
+      if (given && parts.every((p) => given[String(p.id)] != null && String(given[String(p.id)]) !== "")) {
+        shares = parts.map((p) => Math.round(n27(given[String(p.id)]) * 1e3) / 1e3);
+        const sum = Math.round(shares.reduce((t, x) => t + x, 0) * 1e3) / 1e3;
+        if (Math.abs(sum - total) > 5e-4) throw new Error(`The received qty per bargain adds up to ${sum.toFixed(3)}, not the lorry's ${total.toFixed(3)}`);
+        parts.forEach((p, i) => {
+          if (shares[i] < 0 || shares[i] > n27(p.loaded_qty) + 5e-4) throw new Error("A part cannot receive more than it loaded, or less than nothing");
+        });
+      } else {
+        let left = total;
+        shares = parts.map((p, i) => {
+          if (i === parts.length - 1) return Math.round(left * 1e3) / 1e3;
+          const s7 = Math.round(total * n27(p.loaded_qty) / loaded * 1e3) / 1e3;
+          left -= s7;
+          return s7;
+        });
+      }
     }
     for (let i = 0; i < parts.length; i++) {
       await advancePurchaseTanker(n27(parts[i].id), toStatus, { ...data, received_qty: shares[i], _part: true });
