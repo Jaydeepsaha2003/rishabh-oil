@@ -5359,16 +5359,57 @@ function SalesTab({
                   { k: 'Freight', v: String(drawer.first.freight_term || 'FREIGHT_ON_GOODS') === 'DLD' ? 'FOR' : 'Ex' },
                   { k: 'Items', v: `${drawer.lines.length} item${drawer.lines.length > 1 ? 's' : ''}` }
                 ]
+                // THE SHORTAGE IN QTY AND RUPEES — total, allowed transit loss, deductible;
+                // each at the line's rate, without and with its GST.
+                const sum = { short: [0, 0, 0], allowed: [0, 0, 0], ded: [0, 0, 0] }
+                for (const l of recLines) {
+                  const sh = saleShortage(l, defaultShortagePct)
+                  const g = 1 + (Number(l.gst_pct) || 0) / 100
+                  const allowed = Math.min(sh.shortage, sh.allowedQty)
+                  const add = (k: keyof typeof sum, q: number): void => {
+                    sum[k][0] += q
+                    sum[k][1] += q * sh.rate
+                    sum[k][2] += q * sh.rate * g
+                  }
+                  add('short', sh.shortage)
+                  add('allowed', sh.applies ? allowed : 0)
+                  add('ded', sh.applies ? sh.excessQty : 0)
+                }
+                const uom = String(drawer.first.uom || 'MT')
                 return (
-                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                    {tiles.map((st) => (
-                      <div key={st.k} className="rounded-[4px] border border-[#D6E2D6] bg-white p-3">
-                        <div className="text-[9.5px] font-extrabold uppercase tracking-[.13em] text-[#7C9188]">{st.k}</div>
-                        <div className="mt-1 text-[19px] font-bold">{st.v}</div>
-                        {st.sub && <div className={cn('text-[10.5px] font-bold', st.warn ? 'text-[#B3261E]' : 'text-[#7C9188]')}>{st.sub}</div>}
+                  <>
+                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                      {tiles.map((st) => (
+                        <div key={st.k} className="rounded-[4px] border border-[#D6E2D6] bg-white p-3">
+                          <div className="text-[9.5px] font-extrabold uppercase tracking-[.13em] text-[#7C9188]">{st.k}</div>
+                          <div className="mt-1 text-[19px] font-bold">{st.v}</div>
+                          {st.sub && <div className={cn('text-[10.5px] font-bold', st.warn ? 'text-[#B3261E]' : 'text-[#7C9188]')}>{st.sub}</div>}
+                        </div>
+                      ))}
+                    </div>
+                    {rec != null && sum.short[0] > 0.0005 && (
+                      <div className="mt-3 overflow-hidden rounded-[4px] border border-[#D6E2D6] bg-white">
+                        <div className="grid grid-cols-[minmax(0,1fr)_90px_120px_120px] gap-2 border-b border-[#EAF0E9] bg-[#F7FAF6] px-3 py-1.5 text-[9.5px] font-extrabold uppercase tracking-[.1em] text-[#7C9188]">
+                          <span>Shortage</span>
+                          <span className="text-right">Qty ({uom})</span>
+                          <span className="text-right">₹ without GST</span>
+                          <span className="text-right">₹ with GST</span>
+                        </div>
+                        {([
+                          ['Total shortage', sum.short, 'text-[#0A1F17]'],
+                          ['Allowed', sum.allowed, 'text-[#0B6B45]'],
+                          ['Deductible', sum.ded, sum.ded[0] > 0.0005 ? 'text-[#B3261E]' : 'text-[#0B6B45]']
+                        ] as const).map(([k, v, col]) => (
+                          <div key={k} className="grid grid-cols-[minmax(0,1fr)_90px_120px_120px] gap-2 border-b border-[#EAF0E9] px-3 py-2 text-[12.5px] font-bold tabular-nums last:border-0">
+                            <span className={col}>{k}</span>
+                            <span className="text-right">{formatNum(v[0])}</span>
+                            <span className="text-right">{formatINR(v[1])}</span>
+                            <span className={cn('text-right', col)}>{formatINR(v[2])}</span>
+                          </div>
+                        ))}
                       </div>
-                    ))}
-                  </div>
+                    )}
+                  </>
                 )
               })()}
 
