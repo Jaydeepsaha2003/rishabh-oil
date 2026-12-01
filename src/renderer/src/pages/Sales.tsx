@@ -5096,8 +5096,8 @@ function SalesTab({
               <span>Product</span>
               <span className="text-right">Dispatched</span>
               <span className="text-right">Received</span>
-              <span className="text-right">Shortage</span>
-              <span className="text-right">Allowed</span>
+              <span className="text-right">Total shortage</span>
+              <span className="text-right">Deductible</span>
             </div>
             {(unloadInv?.lines || []).map((l, li) => {
               const raw = unloadQty[String(l.id)]
@@ -5134,9 +5134,9 @@ function SalesTab({
                     title={`${sh.pct}% of ${formatNum(l.qty)} — ${BASIS_LABEL[sh.basis]}`}
                   >
                     {!sh.applies || short == null ? (
-                      <span className="text-muted-foreground">{formatNum(sh.allowedQty)}</span>
+                      <span className="text-muted-foreground" title={`Allowed transit loss ${formatNum(sh.allowedQty)}`}>—</span>
                     ) : sh.within ? (
-                      <span className="font-medium text-emerald-700">within</span>
+                      <span className="font-medium text-emerald-700" title={`Inside the allowed ${formatNum(sh.allowedQty)}`}>nil · within</span>
                     ) : (
                       <span className="font-semibold text-rose-700">+{formatNum(sh.excessQty)}</span>
                     )}
@@ -5145,9 +5145,9 @@ function SalesTab({
               )
             })}
             <div className="border-t bg-muted/40 px-3 py-1.5 text-[10.5px] leading-snug text-muted-foreground">
-              <span className="font-medium">Allowed</span> is the transit loss agreed for this delivery. A figure inside it
-              reads <span className="font-medium text-emerald-700">within</span>; beyond it, the excess is shown and becomes
-              deductible.
+              <span className="font-medium">Total shortage</span> is dispatched less received.{' '}
+              <span className="font-medium">Deductible</span> is the part beyond the transit loss agreed for this delivery —
+              inside it, nothing is deducted (<span className="font-medium text-emerald-700">nil · within</span>).
             </div>
           </div>
           <DialogFooter>
@@ -5348,18 +5348,29 @@ function SalesTab({
             </div>
 
             <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
-              <div className="grid grid-cols-3 gap-2.5">
-                {[
+              {(() => {
+                // WHAT THE CUSTOMER RECEIVED — once unloaded, beside what was dispatched.
+                const recLines = drawer.lines.filter((l) => l.received_qty != null && String(l.received_qty) !== '')
+                const rec = recLines.length ? recLines.reduce((t, l) => t + (Number(l.received_qty) || 0), 0) : null
+                const short = rec != null ? Math.round((Number(drawer.qty) - rec) * 1000) / 1000 : 0
+                const tiles: { k: string; v: string; sub?: string; warn?: boolean }[] = [
                   { k: 'Qty', v: formatNum(drawer.qty) },
+                  { k: 'Received', v: rec != null ? formatNum(rec) : '—', sub: rec == null ? 'not received yet' : short > 0.0005 ? `short ${formatNum(short)}` : short < -0.0005 ? `over ${formatNum(-short)}` : 'in full', warn: short > 0.0005 },
                   { k: 'Freight', v: String(drawer.first.freight_term || 'FREIGHT_ON_GOODS') !== 'DLD' ? 'EX' : 'DLD' },
                   { k: 'Items', v: `${drawer.lines.length} item${drawer.lines.length > 1 ? 's' : ''}` }
-                ].map((st) => (
-                  <div key={st.k} className="rounded-[4px] border border-[#D6E2D6] bg-white p-3">
-                    <div className="text-[9.5px] font-extrabold uppercase tracking-[.13em] text-[#7C9188]">{st.k}</div>
-                    <div className="mt-1 text-[19px] font-bold">{st.v}</div>
+                ]
+                return (
+                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                    {tiles.map((st) => (
+                      <div key={st.k} className="rounded-[4px] border border-[#D6E2D6] bg-white p-3">
+                        <div className="text-[9.5px] font-extrabold uppercase tracking-[.13em] text-[#7C9188]">{st.k}</div>
+                        <div className="mt-1 text-[19px] font-bold">{st.v}</div>
+                        {st.sub && <div className={cn('text-[10.5px] font-bold', st.warn ? 'text-[#B3261E]' : 'text-[#7C9188]')}>{st.sub}</div>}
+                      </div>
+                    ))}
                   </div>
-                ))}
-              </div>
+                )
+              })()}
 
               <div className="mb-2 mt-5 text-[9.5px] font-extrabold uppercase tracking-[.14em] text-[#7C9188]">Line items</div>
               <div className="overflow-hidden rounded-[4px] border border-[#D6E2D6] bg-white">
