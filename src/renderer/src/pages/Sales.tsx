@@ -5320,7 +5320,7 @@ function SalesTab({
       {__WEB__ && drawer && (
         <div className="fixed inset-0 z-50 flex justify-end bg-[rgba(10,31,23,.42)]" onClick={() => setDrawer(null)}>
           <div
-            className="flex h-full w-[560px] max-w-full flex-col bg-[#F1F5EF] shadow-[-16px_0_40px_rgba(10,31,23,.22)]"
+            className="flex h-full w-[760px] max-w-full flex-col bg-[#F1F5EF] shadow-[-16px_0_40px_rgba(10,31,23,.22)]"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex-none bg-[#0B3D2E] px-6 py-4 text-white">
@@ -5389,7 +5389,7 @@ function SalesTab({
                     </div>
                     {rec != null && sum.short[0] > 0.0005 && (
                       <div className="mt-3 overflow-hidden rounded-[4px] border border-[#D6E2D6] bg-white">
-                        <div className="grid grid-cols-[minmax(0,1fr)_90px_120px_120px] gap-2 border-b border-[#EAF0E9] bg-[#F7FAF6] px-3 py-1.5 text-[9.5px] font-extrabold uppercase tracking-[.1em] text-[#7C9188]">
+                        <div className="grid grid-cols-[minmax(0,1fr)_110px_150px_150px] gap-2 border-b border-[#EAF0E9] bg-[#F7FAF6] px-3 py-1.5 text-[9.5px] font-extrabold uppercase tracking-[.1em] text-[#7C9188]">
                           <span>Shortage</span>
                           <span className="text-right">Qty ({uom})</span>
                           <span className="text-right">₹ without GST</span>
@@ -5400,7 +5400,7 @@ function SalesTab({
                           ['Allowed', sum.allowed, 'text-[#0B6B45]'],
                           ['Deductible', sum.ded, sum.ded[0] > 0.0005 ? 'text-[#B3261E]' : 'text-[#0B6B45]']
                         ] as const).map(([k, v, col]) => (
-                          <div key={k} className="grid grid-cols-[minmax(0,1fr)_90px_120px_120px] gap-2 border-b border-[#EAF0E9] px-3 py-2 text-[12.5px] font-bold tabular-nums last:border-0">
+                          <div key={k} className="grid grid-cols-[minmax(0,1fr)_110px_150px_150px] gap-2 border-b border-[#EAF0E9] px-3 py-2 text-[12.5px] font-bold tabular-nums last:border-0">
                             <span className={col}>{k}</span>
                             <span className="text-right">{formatNum(v[0])}</span>
                             <span className="text-right">{formatINR(v[1])}</span>
