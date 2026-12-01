@@ -1,7 +1,7 @@
 import { partyGstOptions } from '@/components/GstRegsPanel'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { AlertTriangle, ArrowLeft, BookOpen, CalendarClock, Check, CheckCircle2, ChevronDown, Clock, Lock, Zap, ChevronRight, FileSpreadsheet, Inbox, Info, Link2, Loader2, Pencil, Plus, Receipt, Repeat, Search, TrendingDown, TrendingUp, Trash2, Users, Wallet } from 'lucide-react'
+import { AlertTriangle, ArrowDown, ArrowLeft, ArrowUp, BookOpen, CalendarClock, Check, CheckCircle2, ChevronDown, Clock, Lock, Zap, ChevronRight, FileSpreadsheet, Inbox, Info, Link2, Loader2, Pencil, Plus, Receipt, Repeat, Search, TrendingDown, TrendingUp, Trash2, Users, Wallet } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -60,6 +60,26 @@ const round2 = (v: number): number => Math.round(v * 100) / 100
 // run on, and it deducted Rs 1,47,000 where Rs 1,40,000 was due on a
 // Rs 14 crore invoice at 0.1%. It is kept only so a historical figure can
 // still be reproduced when one needs explaining.
+// Each invoice's TDS, in posting order (slabTdsTotal adds them up).
+function slabTdsLines(
+  lines: { qty: number; rate: number }[],
+  taxableOf: (l: { qty: number; rate: number }) => number,
+  pct: number,
+  master: { tds_threshold?: unknown; tds_above_only?: unknown } | undefined,
+  priorAtStart: number
+): number[] {
+  if (pct <= 0 || !lines.length) return lines.map(() => 0)
+  const threshold = n(master?.tds_threshold)
+  const basePct = master?.tds_above_only ? 0 : pct
+  let prior = priorAtStart
+  return lines.map((l) => {
+    const taxable = taxableOf(l)
+    const t = round2(tierTds(taxable, prior, threshold, basePct, pct))
+    prior += taxable
+    return t
+  })
+}
+
 function slabTdsTotal(
   lines: { qty: number; rate: number }[],
   taxableOf: (l: { qty: number; rate: number }) => number,
@@ -1429,6 +1449,7 @@ export function Trading({
       purchase_gst_type: d.purchase_gst_type || 'CGST_SGST',
       purchase_gstin: d.purchase_gstin || '',
       purchase_tds_pct: d.purchase_tds_pct ?? '',
+      purchase_tds_round: !!d.purchase_tds_round,
       purchase_round_off: d.purchase_round_off ?? '',
       // A non-zero saved round off was a deliberate override — preserve it as
       // manual rather than letting the auto-effect silently recompute it.
@@ -1702,7 +1723,16 @@ export function Trading({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [JSON.stringify(purchaseLines), form.purchase_gst_pct, form.purchase_round_off, form.purchase_tds_pct, supplierMaster, purchasePrior]
   )
-  const purchaseNet = round2(purchaseCalc.roundedTotal - purchaseTds)
+  // ROUND THE TDS (the button by the TDS figure): each invoice's TDS to the
+  // nearest rupee — under 50 paise down, 50 and over up — saved as its TDS.
+  const purchaseTdsLines = useMemo(
+    () => slabTdsLines(purchaseLines, (l) => Math.ceil(l.rate) * l.qty, n(form.purchase_tds_pct), supplierMaster, purchasePrior),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [JSON.stringify(purchaseLines), form.purchase_tds_pct, supplierMaster, purchasePrior]
+  )
+  const purchaseTdsRounded = purchaseTdsLines.reduce((t, x) => t + Math.round(x), 0)
+  const purchaseTdsShown = form.purchase_tds_round ? purchaseTdsRounded : purchaseTds
+  const purchaseNet = round2(purchaseCalc.roundedTotal - purchaseTdsShown)
 
   // One set of figures per buyer. Each buyer is invoiced separately, so each
   // gets its own GST and its own round off (and no TDS — a sale carries none) —
@@ -1795,15 +1825,20 @@ export function Trading({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [formPage, JSON.stringify(partyCalcs.map((c) => c.preRoundTotal)), JSON.stringify(form.sale_parties)])
 
+  // Each invoice's rounded TDS when the deal's TDS is rounded, else none (worked out).
+  const withTdsRound = (f: Row): Row => ({
+    ...f,
+    purchase_tds_manuals: f.purchase_tds_round ? purchaseTdsLines.map((x) => Math.round(x)) : purchaseLines.map(() => null)
+  })
   async function saveDeal(): Promise<void> {
     setSaving(true)
     setError(null)
     try {
       if (editingDeal) {
-        await window.api.trading.update(Number(editingDeal.id), form)
+        await window.api.trading.update(Number(editingDeal.id), withTdsRound(form))
         toast.success('Trading deal updated')
       } else {
-        await window.api.trading.create(form)
+        await window.api.trading.create(withTdsRound(form))
         toast.success('Trading deal booked — no tanker movement, no stock entries')
       }
       setFormPage(false)
@@ -2345,7 +2380,26 @@ export function Trading({
                       <Fact label="Taxable" value={formatINR(purchaseCalc.taxableValue)} />
                       <Fact label={`GST ${formatNum(form.purchase_gst_pct)}%`} value={formatINR(purchaseCalc.gstAmount)} />
                       <Fact label="Invoice total" value={formatINR(purchaseCalc.roundedTotal)} />
-                      <Fact label={`TDS ${formatNum(form.purchase_tds_pct)}%`} value={formatINR(purchaseTds)} warn />
+                      <div className="relative">
+                        <Fact label={`TDS ${formatNum(form.purchase_tds_pct)}%${form.purchase_tds_round ? ' · rounded' : ''}`} value={formatINR(purchaseTdsShown)} warn />
+                        {Math.abs(purchaseTdsRounded - purchaseTds) > 0.004 && (
+                          <button
+                            type="button"
+                            onClick={() => setForm((p) => ({ ...p, purchase_tds_round: !p.purchase_tds_round }))}
+                            title={form.purchase_tds_round ? `Back to the worked-out ${formatINR(purchaseTds)}` : `Round each invoice's TDS to the rupee — under 50 paise down, 50 and over up (${formatINR(purchaseTds)} → ${formatINR(purchaseTdsRounded)})`}
+                            className="absolute right-2 top-2 inline-flex h-6 items-center gap-1 rounded-[5px] border border-[#C3D2C6] bg-white px-1.5 text-[11px] font-bold text-[#33473E] hover:border-[#0B6B45] hover:bg-[#E9F5EE] hover:text-[#0B6B45]"
+                          >
+                            {form.purchase_tds_round ? (
+                              <>Undo</>
+                            ) : (
+                              <>
+                                {purchaseTdsRounded > purchaseTds ? <ArrowUp className="h-3.5 w-3.5" /> : <ArrowDown className="h-3.5 w-3.5" />}
+                                {formatINR(purchaseTdsRounded)}
+                              </>
+                            )}
+                          </button>
+                        )}
+                      </div>
                       <Fact label="Net payable" value={formatINR(purchaseNet)} strong tone="rose" />
                     </div>
                   )}
@@ -2973,7 +3027,7 @@ export function Trading({
                 />
                 <div className={cn('my-2 border-t', __WEB__ && '!hidden')} />
                 <MoneyRow label="Total after round off" value={formatINR(purchaseCalc.roundedTotal)} />
-                <MoneyRow label="TDS" value={formatINR(purchaseTds)} muted />
+                <MoneyRow label={form.purchase_tds_round ? 'TDS · rounded' : 'TDS'} value={formatINR(purchaseTdsShown)} muted />
                 {!!supplierMaster?.tds_above_only && n(supplierMaster?.tds_threshold) > 0 && (
                   <p className={cn('pb-1 text-[11px] text-muted-foreground', __WEB__ && '!mt-2 !rounded-[4px] !border !border-[#F0D9AE] !bg-[#FFFBF2] !px-2.5 !py-2 !text-[11px] !font-semibold !leading-snug !text-[#8A5300]')}>
                     No TDS below ₹{formatNum(supplierMaster.tds_threshold)} a year — {formatINR(purchasePrior)} already

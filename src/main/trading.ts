@@ -82,7 +82,7 @@ async function fetchOrderLines(ids: number[]): Promise<Map<number, Row>> {
   if (!ids.length) return m
   const res = await getClient().execute(
     `SELECT o.id, o.invoice_no, o.order_date, o.invoice_rate, o.ordered_qty, o.uom,
-            o.taxable_value, o.gst_amount, o.gst_pct, o.gst_type, o.tds_pct, o.tds_amount,
+            o.taxable_value, o.gst_amount, o.gst_pct, o.gst_type, o.tds_pct, o.tds_amount, o.tds_manual,
             o.round_off, o.net_amount, o.supplier_id, s.name AS supplier_name, o.party_gstin
      FROM orders o LEFT JOIN suppliers s ON s.id = o.supplier_id
      WHERE o.id IN (${ids.join(',')})`
@@ -298,6 +298,8 @@ export async function listTradingDeals(forModule?: string): Promise<Row[]> {
       purchase_gst_type: first.gst_type ?? 'CGST_SGST',
       purchase_gstin: first.party_gstin ?? null,
       purchase_tds_pct: n(first.tds_pct),
+      // The deal's TDS was rounded to the rupee (every invoice carries a typed TDS).
+      purchase_tds_round: pLines.length > 0 && pLines.every((l) => l.tds_manual != null),
       purchase_round_off: pLines.reduce((s, l) => s + n(l.round_off), 0),
       sale_gst_pct: n(firstSale.gst_pct),
       sale_gst_type: firstSale.gst_type ?? 'CGST_SGST',
@@ -475,7 +477,11 @@ function dealFields(v: Row): {
   assertNoRepeatsWithin(purchaseLines.map((l) => l.invoiceNo), 'Purchase invoice')
   assertNoRepeatsWithin(saleParties.flatMap((sp) => sp.lines.map((l) => l.invoiceNo)), 'Invoice')
 
-  const orderPayloads = purchaseLines.map((l) => ({
+  // TDS rounded to the rupee (the form's round button): each invoice's figure,
+  // saved as its TDS (orders.tds_manual, shown Edited). Null = worked out.
+  const tdsRounded = Array.isArray(v.purchase_tds_manuals) ? (v.purchase_tds_manuals as unknown[]) : []
+  const orderPayloads = purchaseLines.map((l, li) => ({
+    tds_manual: tdsRounded[li] != null && String(tdsRounded[li]) !== '' ? n(tdsRounded[li]) : null,
     is_trading: true,
     invoice_no: l.invoiceNo,
     order_date: dealDate,
