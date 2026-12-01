@@ -181,6 +181,8 @@ type Ctx = {
   onRedo: (t: Row) => void
   onSend: (t: Row) => void
   onSendBackOpen: (t: Row) => void
+  // Open System activity on this person and the board's day — what they actually did.
+  onSeeActivity: (person: string) => void
 }
 
 // ------------------------------------------------------------- fragments ----
@@ -1010,6 +1012,27 @@ function ReviewBoard({
                     {sentBack > 0 && (
                       <span className="rounded-[3px] border border-[#F0D6D4] bg-[#FDF3F2] px-2 py-[3px] text-[10.5px] font-extrabold text-[#B3261E]">
                         {sentBack} sent back
+                      </span>
+                    )}
+                    {/* What this person actually did in the system that day — to check before approving. */}
+                    {ctx.isAdmin && (
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          ctx.onSeeActivity(String(g.person))
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.stopPropagation()
+                            ctx.onSeeActivity(String(g.person))
+                          }
+                        }}
+                        title="Open System activity on this person and day — every entry they made"
+                        className="inline-flex items-center gap-1 rounded-[3px] border border-[#0B3D2E] bg-[#0B3D2E] px-2 py-[3px] text-[10.5px] font-extrabold text-[#C7F03F] hover:bg-[#0A3327]"
+                      >
+                        <Activity className="h-3 w-3" /> See what they did
                       </span>
                     )}
                   </span>
@@ -2785,6 +2808,8 @@ export function WorkAssignments(): React.JSX.Element {
   const [data, setData] = useState<Row | null>(null)
   const [loading, setLoading] = useState(true)
   const [tab, setTab] = useState<Tab>(isAdmin ? 'review' : 'mine')
+  // The person and day System activity opens on, from the Review board.
+  const [activityFocus, setActivityFocus] = useState<{ user: string; date: string } | null>(null)
   const [busy, setBusy] = useState(0)
   const [read, setRead] = useState<Set<string>>(loadRead)
   const [openThread, setOpenThread] = useState<Record<number, boolean>>({})
@@ -3179,6 +3204,10 @@ export function WorkAssignments(): React.JSX.Element {
     onSendBackOpen: (t) => {
       setSendBack(t)
       setSbNote('')
+    },
+    onSeeActivity: (person) => {
+      setActivityFocus({ user: person, date: boardDate })
+      setTab('activity')
     }
   }
 
@@ -3272,7 +3301,7 @@ export function WorkAssignments(): React.JSX.Element {
           onReorder={reorderProcs}
         />
       )}
-      {tab === 'activity' && isAdmin && <WorkActivity />}
+      {tab === 'activity' && isAdmin && <WorkActivity focus={activityFocus} />}
       {tab === 'team' && isAdmin && (
         <TeamProgress
           compact={compact}

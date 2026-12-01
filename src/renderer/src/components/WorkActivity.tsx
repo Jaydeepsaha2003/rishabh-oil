@@ -17,6 +17,24 @@ const local = (utc: unknown): { day: string; time: string } => {
   return { day: `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`, time: `${p(d.getHours())}:${p(d.getMinutes())}` }
 }
 // 'outsideTanker' → 'Outside tanker', 'tbill' stays as typed.
+// An action stored as the raw channel word (older entries): in words.
+const ACTION_WORDS: Record<string, string> = {
+  postBank: 'Posted bank entries', weights: 'Took weighment', complete: 'Completed weighment', tick: 'Ticked a task done',
+  untick: 'Unticked a task', redo: 'Ticked a task again', tdsPost: 'Booked customer TDS', tdsRemove: 'Removed customer TDS',
+  setLineAllocs: 'Set Agst Ref', waiveQuality: 'Waived quality readings', shortageNotesSet: 'Set shortage notes',
+  linkCommission: 'Linked LC commission', createLedger: 'Created a ledger', editPart: 'Edited an LC part', adjust: 'Adjusted stock',
+  activity: 'Opened System activity'
+}
+const actionOf = (a: unknown): string => {
+  const s0 = String(a || '')
+  if (ACTION_WORDS[s0]) return ACTION_WORDS[s0]
+  // camelCase → words, first letter up ('linkRefund' → 'Link refund').
+  if (/^[a-z]+[A-Z]/.test(s0)) {
+    const w = s0.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()
+    return w.charAt(0).toUpperCase() + w.slice(1)
+  }
+  return s0
+}
 const sectionOf = (e: unknown): string => {
   const s0 = String(e || '').trim()
   if (!s0) return '—'
@@ -29,10 +47,17 @@ const sectionOf = (e: unknown): string => {
  * own user log: every create, change, delete, post, weighment and tick, grouped
  * by person, each with an OK the admin marks once checked.
  */
-export function WorkActivity(): React.JSX.Element {
-  const [from, setFrom] = useState(todayISO())
-  const [to, setTo] = useState(todayISO())
-  const [who, setWho] = useState('')
+export function WorkActivity({ focus }: { focus?: { user: string; date: string } | null } = {}): React.JSX.Element {
+  // Opened from the Review board: that person, that day.
+  const [from, setFrom] = useState(focus?.date || todayISO())
+  const [to, setTo] = useState(focus?.date || todayISO())
+  const [who, setWho] = useState(focus?.user || '')
+  useEffect(() => {
+    if (!focus) return
+    setFrom(focus.date)
+    setTo(focus.date)
+    setWho(focus.user)
+  }, [focus])
   const [show, setShow] = useState<'all' | 'open'>('open')
   const [rows, setRows] = useState<Row[] | null>(null)
   const [open, setOpen] = useState<Record<string, boolean>>({})
@@ -152,8 +177,20 @@ export function WorkActivity(): React.JSX.Element {
                         </span>
                         <div className="min-w-0 flex-1">
                           <div className="text-[12.5px] font-bold text-[#0A1F17]">
-                            {String(r.action || '')}
-                            {!!(r.entity_key || r.entity_id) && <span className="ml-1.5 font-semibold text-[#1B4E82]">{String(r.entity_key || `#${String(r.entity_id)}`)}</span>}
+                            {actionOf(r.action)}
+                            {!!(r.entity_key || r.entity_id) &&
+                              (/tally|voucher|journal/i.test(String(r.entity || '')) && n(r.entity_id) ? (
+                                // A voucher it posted: opens in Accounting.
+                                <a
+                                  href={`/accounts?co=${n(r.company_id) || 1}&s=voucher&id=${n(r.entity_id)}`}
+                                  className="ml-1.5 font-semibold text-[#1B4E82] underline-offset-2 hover:underline"
+                                  title="Open this voucher"
+                                >
+                                  voucher #{String(r.entity_id)}
+                                </a>
+                              ) : (
+                                <span className="ml-1.5 font-semibold text-[#1B4E82]">{String(r.entity_key || `#${String(r.entity_id)}`)}</span>
+                              ))}
                           </div>
                           {!!String(r.detail || '').trim() && <div className="truncate text-[11px] font-semibold text-[#5A6B62]" title={String(r.detail)}>{String(r.detail)}</div>}
                         </div>

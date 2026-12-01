@@ -511,7 +511,53 @@ const OP_VERB: Record<string, string> = {
   transfer: 'Transferred',
   deleteTransfer: 'Reversed transfer',
   setIp: 'Changed device',
-  set: 'Changed setting'
+  set: 'Changed setting',
+  // The trail is read by people checking each other's work (System activity):
+  // the common write channels in words, not code.
+  postBank: 'Posted bank entries',
+  weights: 'Took weighment',
+  complete: 'Completed weighment',
+  tick: 'Ticked a task done',
+  untick: 'Unticked a task',
+  redo: 'Ticked a task again',
+  tdsPost: 'Booked customer TDS',
+  tdsRemove: 'Removed customer TDS',
+  setLineAllocs: 'Set Agst Ref',
+  waiveQuality: 'Waived quality readings',
+  shortageNotesSet: 'Set shortage notes',
+  linkCommission: 'Linked LC commission',
+  createLedger: 'Created a ledger',
+  editPart: 'Edited an LC part',
+  adjust: 'Adjusted stock',
+  payParty: 'Paid the party (BD part)',
+  paymentIn: 'Recorded payment in',
+  payInterest: 'Paid BD interest',
+  payCumulativeInterest: 'Paid cumulative BD interest',
+  linkRefund: 'Linked an interest refund',
+  saveRepayment: 'Saved an LC repayment',
+  repayParts: 'Repaid LC parts',
+  mncOut: 'MNC stock out at the gate',
+  activityOk: 'Marked activity OK'
+}
+
+// WHAT A WRITE PRODUCED, for the trail: vouchers booked, how many skipped,
+// counts — so a line reads "Posted bank entries · 5 booked: PAY/41, PAY/42…"
+// rather than the bare channel word.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function summarizeResult(result: any): string {
+  if (!result || typeof result !== 'object') return ''
+  const parts: string[] = []
+  const created = Array.isArray(result.created) ? result.created : null
+  if (created && created.length) {
+    const nos = created.map((c: { vch_no?: string; code?: string }) => String(c?.code || c?.vch_no || '')).filter(Boolean)
+    parts.push(`${created.length} booked${nos.length ? `: ${nos.slice(0, 6).join(', ')}${nos.length > 6 ? ` +${nos.length - 6}` : ''}` : ''}`)
+  }
+  if (Array.isArray(result.skipped) && result.skipped.length) parts.push(`${result.skipped.length} skipped`)
+  for (const k of ['fixed', 'moved', 'adjusted', 'count', 'closed', 'bills']) {
+    if (typeof result[k] === 'number' && result[k] > 0) parts.push(`${k} ${result[k]}`)
+  }
+  if (typeof result.amount === 'number' && result.amount > 0) parts.push(`₹ ${result.amount}`)
+  return parts.join(' · ')
 }
 
 function tableLabel(table: string): string {
@@ -545,6 +591,9 @@ function summarizeArgs(args: any): string {
   // A production run: its date, whether it ran on its own mix, and the note —
   // the things a run's history is read for.
   add('Date', v.prod_date)
+  add('Date', v.entry_date ?? v.repay_date ?? v.pay_date)
+  add('File', v.file_name)
+  add('Ref', v.ref)
   if (Array.isArray(v.custom_items) && v.custom_items.length) parts.push(`own mix (${v.custom_items.length} lines)`)
   if (typeof v.note === 'string' && v.note.trim()) add('Note', v.note.trim().slice(0, 80))
   if (args?.toStatus) parts.push(`→ ${args.toStatus}`)
@@ -557,14 +606,15 @@ async function recordAudit(channel: string, args: any, result: any): Promise<voi
   const [ns, op] = channel.split(':')
   const entity = ns === 'data' ? tableLabel(String(args?.table || '')) : NS_ENTITY[ns] || ns
   const action = OP_VERB[op] || op
-  const entityId = Number(result?.id ?? args?.id) || null
+  // A write that made several records (a bank import): the trail points at the first.
+  const entityId = Number(result?.id ?? args?.id ?? (Array.isArray(result?.created) ? result.created[0]?.id : null)) || null
   // Not every record has a numeric id to be logged against. A sales invoice is
   // a GROUP of line rows addressed by its group string, so every sales event
   // used to land with no record key at all and the trail could not say which
   // invoice it belonged to. Whatever names the record gets recorded too.
   const key = args?.group ?? args?.invoice_group ?? result?.group ?? result?.invoice_group ?? null
   const entityKey = key == null || key === '' ? null : String(key)
-  const detail = summarizeArgs(args)
+  const detail = [summarizeArgs(args), summarizeResult(result)].filter(Boolean).join(' · ').slice(0, 300) || null
   const user = getCurrentUser()
   await logEvent(
     user.id,
