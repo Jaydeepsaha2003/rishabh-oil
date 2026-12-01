@@ -1677,7 +1677,7 @@ function shortagePct(v: Row): number | null {
 // Negative, because it is money coming BACK off what the transporter is owed:
 // their freight line and this debit note sit under the same bill, and the bill
 // nets to what is actually payable.
-async function postSaleShortageDebit(saleId: number): Promise<number> {
+export async function postSaleShortageDebit(saleId: number): Promise<number> {
   const c = getClient()
   await c.execute({
     sql: "DELETE FROM transporter_ledger WHERE sale_id = ? AND entry_type = 'shortage_penalty'",
@@ -2324,6 +2324,9 @@ async function recomputeSaleFreight(id: number): Promise<void> {
   if (Math.abs(amount - n(row.transport_amount)) < 0.005) return
   await c.execute({ sql: 'UPDATE sales SET transport_amount = ? WHERE id = ?', args: [amount, id] })
   await postSaleFreight(id, { ...row, transport_amount: amount }, qty)
+  // postSaleFreight clears every transporter line of the sale — the shortage
+  // line written above with it — so it goes back on after.
+  await postSaleShortageDebit(id)
   // Re-posted too: freight deducted from the customer is on the sale voucher,
   // and would otherwise keep the old figure.
   await postSaleEntry(

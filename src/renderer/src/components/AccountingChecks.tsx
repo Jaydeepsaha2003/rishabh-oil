@@ -94,6 +94,8 @@ export function AccountingChecks(): React.JSX.Element {
   // Old "freight less shortage" lines, to split into freight + shortage.
   const [nettedFr, setNettedFr] = useState<Row | null>(null)
   const [fixingNetted, setFixingNetted] = useState(false)
+  const [saleShort, setSaleShort] = useState<Row | null>(null)
+  const [fixingSaleShort, setFixingSaleShort] = useState(false)
   const [fixingLoaded, setFixingLoaded] = useState(false)
   // Open tanker shortage lines not at the invoice's adjusted rate.
   const [shRep, setShRep] = useState<Row | null>(null)
@@ -181,6 +183,7 @@ export function AccountingChecks(): React.JSX.Element {
       setOutFreight(await window.api.repairs.outwardFreight().catch(() => null))
       setLoadedFr(await window.api.repairs.loadedFreight().catch(() => null))
       setNettedFr(await window.api.repairs.nettedFreight().catch(() => null))
+      setSaleShort(await window.api.repairs.saleShortageLost().catch(() => null))
       setShRep(await window.api.repairs.shortageReprice().catch(() => null))
       setBdThru(await window.api.repairs.bdThrough().catch(() => null))
       setBdSplit(await window.api.repairs.bdSplit().catch(() => null))
@@ -411,6 +414,29 @@ export function AccountingChecks(): React.JSX.Element {
       toast.error((e as Error).message)
     } finally {
       setFixingNetted(false)
+    }
+  }
+
+  const ssFindings: Row[] = useMemo(() => (saleShort?.findings as Row[]) || [], [saleShort])
+  async function fixSaleShort(): Promise<void> {
+    const ids = ssFindings.map((x) => Number(x.sale_id))
+    if (!ids.length) return
+    const ok = window.confirm(
+      `Put the oil-shortage line back on ${ids.length} FOR invoice${ids.length === 1 ? '' : 's'}?
+
+` +
+        'Each goes on the transporter at the shortage beyond the allowed transit loss x the sale rate, as the unload books it today. Only invoices whose freight is not on a bill yet. No voucher changes. Each is logged first.'
+    )
+    if (!ok) return
+    setFixingSaleShort(true)
+    try {
+      const r = await window.api.repairs.fixSaleShortageLost(ids)
+      toast.success(`Shortage line put back on ${r.fixed} invoice${r.fixed === 1 ? '' : 's'}`)
+      await load()
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setFixingSaleShort(false)
     }
   }
 
@@ -1287,6 +1313,51 @@ export function AccountingChecks(): React.JSX.Element {
           <Button className="ml-auto gap-1.5" disabled={!nfFindings.length || fixingNetted} onClick={() => void fixNetted()}>
             {fixingNetted && <Loader2 className="h-4 w-4 animate-spin" />}
             Split {nfFindings.length} line{nfFindings.length === 1 ? '' : 's'}
+          </Button>
+        </div>
+      </Section>
+
+      <Section
+        title="Sale shortage lines missing (freight outward)"
+        count={ssFindings.length}
+        tone={ssFindings.length ? 'warn' : 'ok'}
+        note={
+          ssFindings.length
+            ? 'Recording a FOR delivery’s received qty wrote its oil-shortage line, then re-posting the freight cleared it — so freight outward showed no shortage where freight inward does. Put each back as the unload books it now: the shortage beyond the allowed transit loss, at the sale rate. Only invoices whose freight is not on a bill yet.'
+            : 'Every FOR delivery received short has its shortage line.'
+        }
+      >
+        <table className="w-full border-collapse">
+          <thead className="bg-muted/40">
+            <tr>
+              <th className={th}>Invoice</th>
+              <th className={th}>Transporter</th>
+              <th className={cn(th, 'text-right')}>Dispatched</th>
+              <th className={cn(th, 'text-right')}>Received</th>
+              <th className={cn(th, 'text-right')}>Allowed %</th>
+              <th className={cn(th, 'text-right')}>Deductible</th>
+              <th className={cn(th, 'text-right')}>Shortage line</th>
+            </tr>
+          </thead>
+          <tbody>
+            {ssFindings.map((x) => (
+              <tr key={String(x.sale_id)} className="border-t">
+                <td className={cn(td, 'font-semibold')}>{String(x.invoice_no)}</td>
+                <td className={td}>{String(x.transporter || '')}</td>
+                <td className={cn(td, 'text-right tabular-nums')}>{Number(x.qty).toFixed(3)}</td>
+                <td className={cn(td, 'text-right tabular-nums')}>{Number(x.received).toFixed(3)}</td>
+                <td className={cn(td, 'text-right tabular-nums')}>{Number(x.pct)}%</td>
+                <td className={cn(td, 'text-right tabular-nums')}>{Number(x.excess).toFixed(3)}</td>
+                <td className={cn(td, 'text-right tabular-nums text-red-700')}>−{formatINR(Number(x.charge))}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <div className="flex flex-wrap items-center gap-3 border-t bg-muted/30 px-4 py-3">
+          <span className="text-[12.5px] text-muted-foreground">{ssFindings.length} invoice{ssFindings.length === 1 ? '' : 's'}</span>
+          <Button className="ml-auto gap-1.5" disabled={!ssFindings.length || fixingSaleShort} onClick={() => void fixSaleShort()}>
+            {fixingSaleShort && <Loader2 className="h-4 w-4 animate-spin" />}
+            Put back {ssFindings.length}
           </Button>
         </div>
       </Section>

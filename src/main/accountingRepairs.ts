@@ -1718,6 +1718,60 @@ export async function fixNettedFreight(lineIds: number[]): Promise<{ fixed: numb
   })
 }
 
+// ── SALE SHORTAGE LINES LOST ON A FREIGHT RE-POST ──────────────────────────
+// Recording a FOR delivery's received qty wrote its shortage line and then
+// re-posted the freight, which cleared every transporter line of the sale —
+// the shortage with it. Put back by the same rule the unload uses; only where
+// the freight is not on a bill yet.
+async function scanSaleShortageLost(): Promise<Row[]> {
+  const r = await getClient().execute(`
+    SELECT s.id AS sale_id, s.invoice_no, s.qty, s.received_qty, s.rate, s.uom, t.name AS transporter,
+           COALESCE(s.allowed_shortage_pct, sb.allowed_shortage_pct) AS pct
+      FROM sales s
+      LEFT JOIN sales_bargains sb ON sb.id = s.sales_bargain_id
+      LEFT JOIN transporters t ON t.id = s.transporter_id
+     WHERE s.freight_term = 'DLD' AND s.received_qty IS NOT NULL AND s.received_qty < s.qty - 0.0005
+       AND s.transporter_id IS NOT NULL AND COALESCE(s.deduct_freight, 0) = 0 AND COALESCE(s.is_trading, 0) = 0
+       AND NOT EXISTS (SELECT 1 FROM transporter_ledger l WHERE l.sale_id = s.id AND l.entry_type = 'shortage_penalty')
+       AND NOT EXISTS (SELECT 1 FROM transporter_ledger l WHERE l.sale_id = s.id AND l.bill_id IS NOT NULL)
+     ORDER BY s.sale_date, s.id`)
+  const def = Number((await (await import('./repos')).getSetting('allowed_shortage_pct')) ?? '0') || 0
+  const out: Row[] = []
+  for (const x of r.rows) {
+    const qty = Number(x.qty)
+    const pct = x.pct == null || x.pct === '' ? def : Number(x.pct)
+    const excess = Math.max(0, qty - Number(x.received_qty) - (qty * pct) / 100)
+    const charge = Math.round(excess * Number(x.rate) * 100) / 100
+    if (charge <= 0.004) continue
+    out.push({ sale_id: Number(x.sale_id), invoice_no: x.invoice_no, transporter: x.transporter, qty, received: Number(x.received_qty), pct, excess: Math.round(excess * 1000) / 1000, charge })
+  }
+  return out
+}
+
+export async function previewSaleShortageLost(): Promise<{ findings: Row[] }> {
+  return { findings: await scanSaleShortageLost() }
+}
+
+export async function fixSaleShortageLost(saleIds: number[]): Promise<{ fixed: number }> {
+  const wanted = new Set((saleIds || []).map(Number).filter(Boolean))
+  if (!wanted.size) throw new Error('Pick the invoices to put the shortage back on')
+  return withDbTransaction(async () => {
+    await ensureLog()
+    const allowed = new Map((await scanSaleShortageLost()).map((f) => [Number(f.sale_id), f]))
+    const stale = [...wanted].filter((id) => !allowed.has(id))
+    if (stale.length) throw new Error(`${stale.length} invoice${stale.length === 1 ? ' has' : 's have'} changed since the list was shown — check again`)
+    const { postSaleShortageDebit } = await import('./sales')
+    for (const id of wanted) {
+      await getClient().execute({
+        sql: 'INSERT OR IGNORE INTO accounting_repair_log(repair_key, entry_id, before_json) VALUES (?, ?, ?)',
+        args: [`sale-shortage-lost-v1:${id}`, id, JSON.stringify(allowed.get(id))]
+      })
+      await postSaleShortageDebit(id)
+    }
+    return { fixed: wanted.size }
+  })
+}
+
 // ── TANKER SHORTAGE AT THE INVOICE'S ADJUSTED RATE ──────────────────────────
 // Open shortage lines charged at the bare bargain rate (or noting the whole
 // shortage, not the part beyond tolerance) — re-priced only on review.
