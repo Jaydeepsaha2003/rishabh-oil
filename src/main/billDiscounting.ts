@@ -1257,8 +1257,12 @@ function earlyRefund(bd: Row, calc: { interestAmount: number }, reps: Row[], rec
 export async function listBd(filter?: Row): Promise<Row[]> {
   await ensureBdPostingFields()
   await ensureBdAdjust()
-  const where: string[] = ['bd.company_id = ?']
-  const args: (string | number)[] = [getActiveCompanyId()]
+  // "All companies" (Treasury header switch): every company named, ids checked as numbers.
+  const cos = (Array.isArray(filter?.company_ids) ? (filter!.company_ids as unknown[]) : []).map((x) => Number(x)).filter((x) => Number.isInteger(x) && x > 0)
+  const coWhere = (col: string): string => (cos.length ? `${col} IN (${cos.join(',')})` : `${col} = ?`)
+  const coArgs = cos.length ? [] : [getActiveCompanyId()]
+  const where: string[] = [coWhere('bd.company_id')]
+  const args: (string | number)[] = [...coArgs]
   if (filter?.status) {
     const statuses = (Array.isArray(filter.status) ? filter.status : [filter.status]).map(String).filter(Boolean)
     if (statuses.length) {
@@ -1276,6 +1280,7 @@ export async function listBd(filter?: Row): Promise<Row[]> {
   }
   const res = await getClient().execute({
     sql: `SELECT bd.*, nb.name AS nbfc_name, nb.finance_type AS nbfc_finance_type,
+                 (SELECT name FROM companies WHERE id = bd.company_id) AS company_name,
                  s.name AS supplier_name, cu.name AS customer_name,
                  COALESCE(rp.paid, 0) AS parts_paid, COALESCE(rp.parts, 0) AS repay_parts,
                  rc.name AS receivable_party_name,
@@ -1361,8 +1366,8 @@ export async function listBd(filter?: Row): Promise<Row[]> {
   const legRows = toPlain(
     await getClient()
       .execute({
-        sql: `SELECT rp.* FROM bd_receipt_parts rp JOIN bill_discountings b ON b.id = rp.bd_id WHERE b.company_id = ? ORDER BY rp.bd_id, rp.part_no`,
-        args: [getActiveCompanyId()]
+        sql: `SELECT rp.* FROM bd_receipt_parts rp JOIN bill_discountings b ON b.id = rp.bd_id WHERE ${coWhere('b.company_id')} ORDER BY rp.bd_id, rp.part_no`,
+        args: coArgs
       })
       .catch(() => ({ rows: [], columns: [] }) as unknown as ResultSet)
   )
@@ -1376,8 +1381,8 @@ export async function listBd(filter?: Row): Promise<Row[]> {
   const repRows = toPlain(
     await getClient()
       .execute({
-        sql: `SELECT r.bd_id, r.repay_date, r.amount FROM bd_repayments r JOIN bill_discountings b ON b.id = r.bd_id WHERE b.company_id = ? ORDER BY r.bd_id, r.repay_date, r.id`,
-        args: [getActiveCompanyId()]
+        sql: `SELECT r.bd_id, r.repay_date, r.amount FROM bd_repayments r JOIN bill_discountings b ON b.id = r.bd_id WHERE ${coWhere('b.company_id')} ORDER BY r.bd_id, r.repay_date, r.id`,
+        args: coArgs
       })
       .catch(() => ({ rows: [], columns: [] }) as unknown as ResultSet)
   )
@@ -1388,8 +1393,8 @@ export async function listBd(filter?: Row): Promise<Row[]> {
       .execute({
         sql: `SELECT f.bd_id, ROUND(SUM(f.amount), 2) AS got FROM bd_interest_refunds f
                JOIN bill_discountings b ON b.id = f.bd_id JOIN journal_entries je ON je.id = f.journal_entry_id
-              WHERE b.company_id = ? GROUP BY f.bd_id`,
-        args: [getActiveCompanyId()]
+              WHERE ${coWhere('b.company_id')} GROUP BY f.bd_id`,
+        args: coArgs
       })
       .catch(() => ({ rows: [], columns: [] }) as unknown as ResultSet)
   )
@@ -1398,8 +1403,8 @@ export async function listBd(filter?: Row): Promise<Row[]> {
   const closedRows = toPlain(
     await getClient()
       .execute({
-        sql: `SELECT c.* FROM bd_refund_closures c JOIN bill_discountings b ON b.id = c.bd_id WHERE b.company_id = ?`,
-        args: [getActiveCompanyId()]
+        sql: `SELECT c.* FROM bd_refund_closures c JOIN bill_discountings b ON b.id = c.bd_id WHERE ${coWhere('b.company_id')}`,
+        args: coArgs
       })
       .catch(() => ({ rows: [], columns: [] }) as unknown as ResultSet)
   )

@@ -1844,7 +1844,7 @@ export function registerIpc(): void {
   handle('gate:reject', async (_e, { id, reason }: { id: number; reason: string }) => mncSync(id, await rejectGateEntry(id, reason)))
   handle('gate:unreject', async (_e, { id }: { id: number }) => mncSync(id, await unrejectGateEntry(id)))
 
-  handle('lc:list', (_e, args?: { companyId?: number }) => listLCs(args?.companyId))
+  handle('lc:list', (_e, args?: { companyId?: number; companyIds?: number[] }) => listLCs(args?.companyId, args?.companyIds))
   handle('treasury:alerts', (_e, a?: { all?: boolean }) => treasuryAlerts({ all: !!a?.all }))
   handle('treasury:paymentTracker', () => listPaymentTracker())
   handle('treasury:trackerReject', (_e, { key, reason }: { key: string; reason?: string | null }) => rejectTrackerItem(key, reason))

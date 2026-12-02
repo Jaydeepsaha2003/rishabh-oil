@@ -67,6 +67,7 @@ import { formatDate, formatDateShort, formatINR, formatNum, todayISO } from '@/l
 import { orderVoucherLines, TAX_NAME } from '@/lib/voucherOrder'
 import { isTradingParty } from '@/lib/constants'
 import { cn } from '@/lib/utils'
+import { useCompany } from '@/lib/companyContext'
 import { globalRangeAppliesTo, useGlobalDateRange } from '@/lib/globalDateRange'
 import { TagPicker, useTagMap } from '@/components/Tags'
 import { PayInDue, payInDueDate } from '@/components/PayInDue'
@@ -1277,13 +1278,25 @@ export function BillDiscounting({
     }
   }, [])
 
+  // ALL COMPANIES (header switch): every company's bills.
+  const coCtx = useCompany()
+  const allCoIds = coCtx.companies.filter((c) => c.active).map((c) => Number(c.id))
+  const allCos = !!coCtx.allCompanies && allCoIds.length > 1
+  const allCoKey = allCos ? allCoIds.join(',') : ''
+  // Another company's bill is worked on in its own company: switch, then open.
+  const otherCoClick = (e: React.MouseEvent, r: Row): void => {
+    if (!allCos || Number(r.company_id) === Number(coCtx.companyId)) return
+    e.stopPropagation()
+    e.preventDefault()
+    coCtx.openInCompany?.('bd', Number(r.id), Number(r.company_id))
+  }
   const loadBills = useCallback(async () => {
-    const list = await window.api.billDiscounting.list()
+    const list = await window.api.billDiscounting.list(allCoKey ? { company_ids: allCoKey.split(',').map(Number) } : undefined)
     setRows(list)
     // Handed back so a caller that has just posted something can pick its own
     // row out of the fresh list instead of reading the stale one it held.
     return list
-  }, [])
+  }, [allCoKey])
 
   const loadMasters = useCallback(async () => {
     const [nb, sup, cust, cfg] = await Promise.all([
@@ -3544,7 +3557,7 @@ Its bank voucher is removed too.`)) return
               const awaiting = String(r.stage) === 'awaiting'
               const tone = STATUS_TONE[String(r.stage)] || STATUS_TONE.open
               return (
-                <Card key={String(r.id)} className={cn('flex flex-col gap-3 overflow-hidden border-l-4 p-0 [border-left-style:solid]', tone.row)}>
+                <Card key={String(r.id)} onClickCapture={(e) => otherCoClick(e, r)} className={cn('flex flex-col gap-3 overflow-hidden border-l-4 p-0 [border-left-style:solid]', tone.row)}>
                   <div className="flex flex-col gap-3 p-4 pb-0">
                     <div className="flex items-start justify-between gap-2">
                       <div>
@@ -3552,6 +3565,7 @@ Its bank voucher is removed too.`)) return
                           <span className={cn('text-[15px] font-bold', !r.bd_no && 'italic text-muted-foreground')}>
                             {r.bd_no || 'No BD no'}
                           </span>
+                          {allCos && <span className="ml-1 whitespace-nowrap rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-900">{String(r.company_name || '')}</span>}
                           <Badge variant="muted">{r.finance_type}</Badge>
                           {repaid ? (
                             <Badge variant="success">Repaid {formatDate(r.repaid_date)}</Badge>
@@ -3913,6 +3927,8 @@ Its bank voucher is removed too.`)) return
                       <Fragment key={String(r.id)}>
                       <TableRow
                         onClick={__WEB__ ? () => setOpenBd(Number(r.id)) : undefined}
+                        onClickCapture={(e) => otherCoClick(e, r)}
+                        title={allCos && Number(r.company_id) !== Number(coCtx.companyId) ? `${r.company_name} — click to open it in that company` : undefined}
                         className={cn('border-b border-dotted border-[#e5dfc8] bg-white transition-colors', tone.row, tone.hover, __WEB__ && cn('!border-b-2 !border-b-[#E8EFE7] !border-solid !border-l-[3px] !bg-white hover:!bg-[#F7FAF6] [&>td]:!py-2.5 cursor-pointer', openBd === Number(r.id) && '!bg-[#F7FAF6]'))}
                       >
                         <TableCell className={cn('whitespace-nowrap', __WEB__ && '!whitespace-normal')}>
@@ -3921,6 +3937,7 @@ Its bank voucher is removed too.`)) return
                             <div>
                               <div className={cn('flex items-center gap-1.5', __WEB__ && 'whitespace-nowrap')}>
                                 <span className={cn('font-semibold', !r.bd_no && 'italic text-muted-foreground', __WEB__ && 'doc-ref !text-[12.5px] !font-bold !text-[#0A1F17]')}>{r.bd_no || 'No BD no'}</span>
+                                {allCos && <span className="ml-1 whitespace-nowrap rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-900">{String(r.company_name || '')}</span>}
                                 <RefundDueChip tot={bdRefundTot[String(r.id)]} />
                                 <FinChip type={r.finance_type} />
                                 {/* Payment-IN at a glance, beside the side of

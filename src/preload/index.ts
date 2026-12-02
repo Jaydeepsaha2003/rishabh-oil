@@ -916,7 +916,7 @@ const api = {
     refundRecord: (id: number, values: { date: string; amount: number; bank: string }): Promise<{ id: number }> =>
       ipcRenderer.invoke('lc:refundRecord', { id, values }),
     refundUndo: (refundId: number): Promise<{ id: number }> => ipcRenderer.invoke('lc:refundUndo', { refundId }),
-    list: (companyId?: number): Promise<Row[]> => ipcRenderer.invoke('lc:list', { companyId }),
+    list: (companyId?: number, companyIds?: number[]): Promise<Row[]> => ipcRenderer.invoke('lc:list', { companyId, companyIds }),
     issuances: (lcId: number): Promise<Row[]> => ipcRenderer.invoke('lc:issuances', { lcId }),
     create: (values: Row): Promise<{ id: number }> => ipcRenderer.invoke('lc:create', { values }),
     update: (id: number, values: Row): Promise<{ id: number }> =>

@@ -624,7 +624,7 @@ export interface Api {
     refundLink: (id: number, entryId: number) => Promise<{ id: number }>
     refundRecord: (id: number, values: { date: string; amount: number; bank: string }) => Promise<{ id: number }>
     refundUndo: (refundId: number) => Promise<{ id: number }>
-    list: (companyId?: number) => Promise<Row[]>
+    list: (companyId?: number, companyIds?: number[]) => Promise<Row[]>
     issuances: (lcId: number) => Promise<Row[]>
     create: (values: Row) => Promise<{ id: number; warning?: string }>
     update: (id: number, values: Row) => Promise<{ id: number; warning?: string }>

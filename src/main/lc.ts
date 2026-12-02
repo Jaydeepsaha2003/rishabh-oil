@@ -49,11 +49,16 @@ function netAvailable(lc: Row, issued: number): number {
 // LCs / discounting facilities with their utilisation (sum of issuances),
 // the invoice they're linked to, the party repayment is expected from, the
 // opening-amount breakdown, and how much of the exposure has been repaid.
-export async function listLCs(companyId?: number): Promise<Row[]> {
+export async function listLCs(companyId?: number, companyIds?: number[]): Promise<Row[]> {
+  // "All companies" (Treasury header switch): every company named, ids checked as numbers.
+  const cos = (companyIds || []).map((x) => Number(x)).filter((x) => Number.isInteger(x) && x > 0)
+  const coWhere = (col: string): string => (cos.length ? `${col} IN (${cos.join(',')})` : `${col} = ?`)
+  const coArgs = cos.length ? [] : [Number(companyId) || getActiveCompanyId()]
   const res = await getClient().execute({
-    args: [Number(companyId) || getActiveCompanyId()],
+    args: coArgs,
     sql: `
     SELECT l.*,
+      (SELECT name FROM companies WHERE id = l.company_id) AS company_name,
       s.name AS supplier_name,
       l.bank AS bank_name,
       ob.name AS our_bank_name,
@@ -114,7 +119,7 @@ export async function listLCs(companyId?: number): Promise<Row[]> {
     LEFT JOIN banks ob ON ob.id = l.our_bank_id
     LEFT JOIN bank_facilities f ON f.id = l.facility_id
     LEFT JOIN customers rp ON rp.id = l.receivable_party_id
-    WHERE l.company_id = ?
+    WHERE ${coWhere('l.company_id')}
     ORDER BY l.id DESC
   `
   })
@@ -122,8 +127,8 @@ export async function listLCs(companyId?: number): Promise<Row[]> {
   const lienRows = await getClient()
     .execute({
       sql: `SELECT f.lc_id, f.amount, d.fd_no, d.bank FROM fd_liens f JOIN fixed_deposits d ON d.id = f.fd_id
-             WHERE d.company_id = ? AND d.active = 1 ORDER BY f.id`,
-      args: [Number(companyId) || getActiveCompanyId()]
+             WHERE ${coWhere('d.company_id')} AND d.active = 1 ORDER BY f.id`,
+      args: coArgs
     })
     .catch(() => null)
   const liensOf = new Map<number, Row[]>()

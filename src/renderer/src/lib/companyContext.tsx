@@ -12,7 +12,7 @@ export interface CompanyContextValue {
   // click on another company's row switches to it and opens the record there.
   allCompanies?: boolean
   setAllCompanies?: (v: boolean) => void
-  openInCompany?: (target: 'orders' | 'sales' | 'trading', id: number, companyId: number) => void
+  openInCompany?: (target: 'orders' | 'sales' | 'trading' | 'lc' | 'bd', id: number, companyId: number) => void
 }
 
 // Lets PageHeader (rendered separately by every single page) offer a company

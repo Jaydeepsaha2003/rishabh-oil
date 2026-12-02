@@ -1379,6 +1379,18 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
   // App owns the active company; this is the value that changes the instant it
   // is switched, where `activeCompany` below is only refreshed by a load.
   const { companyId } = useCompany()
+  // ALL COMPANIES (header switch): the LC and BD registers list every company.
+  const coCtx = useCompany()
+  const allCoIds = coCtx.companies.filter((c) => c.active).map((c) => Number(c.id))
+  const allCos = !!coCtx.allCompanies && allCoIds.length > 1
+  const allCoKey = allCos ? allCoIds.join(',') : ''
+  // Another company's LC is worked on in its own company: switch, then open.
+  const otherCoClick = (e: React.MouseEvent, l: Row): void => {
+    if (!allCos || Number(l.company_id) === Number(coCtx.companyId)) return
+    e.stopPropagation()
+    e.preventDefault()
+    coCtx.openInCompany?.('lc', Number(l.id), Number(l.company_id))
+  }
 
   // Treasury's three sections are granted separately. A user reaches this page
   // through the Treasury permission, then sees only the sections they hold —
@@ -1517,8 +1529,8 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
 
   const load = useCallback(async () => {
     const [l, bd, a, sup, cust, sl, od, deals, tr, act, comps, lim, bnk, invRule] = await Promise.all([
-      window.api.lc.list(),
-      window.api.billDiscounting.list(),
+      window.api.lc.list(undefined, allCoKey ? allCoKey.split(',').map(Number) : undefined),
+      window.api.billDiscounting.list(allCoKey ? { company_ids: allCoKey.split(',').map(Number) } : undefined),
       window.api.treasury.alerts(),
       window.api.data.list('suppliers'),
       window.api.data.list('customers'),
@@ -1552,7 +1564,7 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
     // My bank picker went on offering the old company's accounts, and saving
     // one was refused by assertOwnBankBelongsToCompany with "that bank belongs
     // to a different company" — a bank the form had itself offered.
-  }, [soleBank, lcKpiFrom, lcKpiTo, companyId])
+  }, [soleBank, lcKpiFrom, lcKpiTo, companyId, allCoKey])
 
   useEffect(() => {
     load()
@@ -3203,6 +3215,7 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
   return (
     <>
       <PageHeader
+        allowAllCompanies
         title="Treasury"
         hint="LCs carry interest days: every bill issued under one gets a maturity date, and settling it pays the supplier through the books against the original invoice. Discounting a sale bill brings the bank money in now (interest and charges to expenses) and clears the customer when the bill is realized. Everything shows in the Day Book, ledgers and Trial Balance."
         actions={
@@ -3850,6 +3863,8 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
                     return (
                       <Card
                         key={String(l.id)}
+                        onClickCapture={(e) => otherCoClick(e, l)}
+                        title={allCos && Number(l.company_id) !== Number(coCtx.companyId) ? `${l.company_name} — click to open it in that company` : undefined}
                         className={cn(
                           'flex flex-col gap-3 overflow-hidden border-l-4 p-0 [border-left-style:solid]',
                           tone.row,
@@ -3862,6 +3877,7 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
                             <div>
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className={cn('doc-ref text-[15px] font-bold', !l.lc_no && 'italic text-muted-foreground')}>{l.lc_no || 'Pending LC no'}</span>
+                                {allCos && <span className="ml-1 whitespace-nowrap rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-900">{String(l.company_name || '')}</span>}
                                 <DuplicateNoBadge lcs={lcs} l={l} />
                                 <PayInDue row={l} />
                                 {currentStageBadge(l)}
