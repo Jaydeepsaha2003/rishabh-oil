@@ -52,6 +52,7 @@ const rupees = formatINR
 // What the lab sees instead of a value.
 const MONEY_MASK = '*****'
 import { cn } from '@/lib/utils'
+import { useCompany } from '@/lib/companyContext'
 import { useTableSort } from '@/lib/tableSort'
 import { computeMoney, computeShortage } from '@/lib/orderCalc'
 import { useLiveRefresh } from '@/lib/useLiveRefresh'
@@ -1310,13 +1311,25 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
   const [error, setError] = useState<string | null>(null)
   const [randomizingInvoice, setRandomizingInvoice] = useState(false)
 
+  // ALL COMPANIES (header switch): the purchase register lists every company.
+  const coCtx = useCompany()
+  const allCoIds = coCtx.companies.filter((c) => c.active).map((c) => Number(c.id))
+  const allCos = !!coCtx.allCompanies && allCoIds.length > 1
+  const allCoKey = allCos ? allCoIds.join(',') : ''
+  // Another company's row is worked on in its own company: switch, then open.
+  const otherCoClick = (e: React.MouseEvent, row: Row): void => {
+    if (!allCos || Number(row.company_id) === Number(coCtx.companyId)) return
+    e.stopPropagation()
+    e.preventDefault()
+    coCtx.openInCompany?.('orders', Number(row.id), Number(row.company_id))
+  }
   const load = useCallback(async (background = false) => {
     // Skipped on a live refresh: raising the spinner here is what made the
     // page blink every few seconds. The rows already on screen stay until the
     // new ones arrive. See useLiveRefresh.
     if (!background) setLoading(true)
     const [o, pt, ptAll, b, s, src, tr, cfg, ge, um, co, act, prod] = await Promise.all([
-      window.api.orders.list(),
+      window.api.orders.list(undefined, undefined, allCoKey ? allCoKey.split(',').map(Number) : undefined),
       window.api.tankers.list(),
       // Every company's tankers, always — an unbilled tanker isn't tied to a
       // company yet, so both the movement register and the booking picker
@@ -1347,7 +1360,7 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
     setActiveCompany(Number(act?.id) || 0)
     setProducts(prod.filter((x) => x.active))
     setLoading(false)
-  }, [])
+  }, [allCoKey])
 
   const [mapConfirm, setMapConfirm] = useState(false)
   // Bargains this invoice could be mapped to: same supplier, same product.
@@ -5553,6 +5566,7 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
     <>
       {!formPage && !(__WEB__ && isMobile) && (
         <PageHeader
+          allowAllCompanies
           title="Purchases"
           hint="Tanker lifecycle: To be loaded → Loaded → In transit → Outside factory → Inside factory → Empty. Pick the transporter when sending tankers to the supplier. At Empty, record received qty plus the KRFL and outside-factory weighment slips."
           actions={
@@ -8764,6 +8778,8 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
                           // and Actions cells stop the click themselves, so a
                           // popover or the ⋮ menu still does its own thing.
                           onClick={__WEB__ ? () => (multi ? toggleBill(Number(row.id)) : setDetailRow(row)) : undefined}
+                          onClickCapture={(e) => otherCoClick(e, row)}
+                          title={allCos && Number(row.company_id) !== Number(coCtx.companyId) ? `${row.company_name} — click to open it in that company` : undefined}
                           className={cn('hover:bg-amber-50', __WEB__ && '!cursor-pointer !border-b-[#EAF0E9] hover:!bg-[#F7FAF6] [&>td]:!py-2 [&>td]:!text-[13px]')}
                         >
                           <TableCell>
@@ -8774,6 +8790,11 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
                                 />
                               )}
                               {row.invoice_no}
+                              {allCos && (
+                                <span className="whitespace-nowrap rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold tracking-normal text-sky-900">
+                                  {String(row.company_name || '')}
+                                </span>
+                              )}
                               {(row.tds_manual != null || ((row.lines as Row[] | undefined) || []).some((l) => l.tds_manual != null)) && (
                                 <span
                                   className="whitespace-nowrap rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold tracking-normal text-amber-900"

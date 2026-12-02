@@ -849,7 +849,9 @@ export function registerIpc(): void {
   )
 
   handle('orders:bargainNotes', (_e, { id }: { id: number }) => purchaseBargainNotes(id))
-  handle('orders:list', (_e, args?: { forModule?: string; companyId?: number }) => listOrders(args?.forModule, args?.companyId))
+  handle('orders:list', (_e, args?: { forModule?: string; companyId?: number; companyIds?: number[] }) =>
+    listOrders(args?.forModule, args?.companyId, args?.companyIds)
+  )
   // The selling company's own invoice, read from the purchase it raised here.
   // Read-only by design — see intercompanySource.
   handle('orders:intercompanySource', (_e, { id }: { id: number }) => intercompanySource(Number(id)))

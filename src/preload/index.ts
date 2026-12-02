@@ -151,7 +151,8 @@ const api = {
     dnNotesSet: (id: number, links: { entry_id: number; kind: string }[]): Promise<{ linked: number }> => ipcRenderer.invoke('orders:dnNotesSet', { id, links }),
     dnNoteMap: (): Promise<Row[]> => ipcRenderer.invoke('orders:dnNoteMap'),
     bargainNotes: (id: number): Promise<Row[]> => ipcRenderer.invoke('orders:bargainNotes', { id }),
-    list: (forModule?: string, companyId?: number): Promise<Row[]> => ipcRenderer.invoke('orders:list', { forModule, companyId }),
+    list: (forModule?: string, companyId?: number, companyIds?: number[]): Promise<Row[]> =>
+      ipcRenderer.invoke('orders:list', { forModule, companyId, companyIds }),
     intercompanySource: (id: number): Promise<Row | null> =>
       ipcRenderer.invoke('orders:intercompanySource', { id }),
     create: (values: Row): Promise<{ id: number }> =>

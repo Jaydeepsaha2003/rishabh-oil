@@ -7,6 +7,12 @@ export interface CompanyContextValue {
   companies: CompanyRow[]
   companyId: number
   onCompanyChange: (id: string) => void
+  // "All companies" in the header switch of Purchases and Sales: the registers
+  // list every company's entries. Work on one is done in its own company, so a
+  // click on another company's row switches to it and opens the record there.
+  allCompanies?: boolean
+  setAllCompanies?: (v: boolean) => void
+  openInCompany?: (target: 'orders' | 'sales', id: number, companyId: number) => void
 }
 
 // Lets PageHeader (rendered separately by every single page) offer a company

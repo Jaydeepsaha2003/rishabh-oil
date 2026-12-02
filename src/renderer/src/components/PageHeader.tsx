@@ -25,26 +25,33 @@ interface Props {
   // nothing about the page and implies the run is filed under whichever
   // company is showing — so the picker is left off entirely.
   factoryScoped?: boolean
+  // Offers "All companies" in the company switch (Purchases, Sales).
+  allowAllCompanies?: boolean
 }
 
 // The active company, switchable from any page's header — not just the
 // sidebar's own picker, which on mobile sits behind a tap to open the whole
 // overlay. Reads from CompanyProvider (see App.tsx) instead of taking props,
 // so every page that already renders <PageHeader> gets it for free.
-function HeaderCompanySwitcher(): React.JSX.Element | null {
-  const { companies, companyId, onCompanyChange } = useCompany()
+function HeaderCompanySwitcher({ allowAll }: { allowAll?: boolean }): React.JSX.Element | null {
+  const { companies, companyId, onCompanyChange, allCompanies, setAllCompanies } = useCompany()
   const active = companies.filter((c) => c.active)
+  const all = !!allowAll && !!setAllCompanies && active.length > 1
   // Shown even when there is only one company to pick. It used to hide in
   // that case, which was fine while the sidebar also named the active
   // company — now that the sidebar's switcher is gone, hiding this would
   // leave no indication anywhere of which books you are in.
   if (active.length === 0) return null
   return (
-    <Select value={String(companyId || '')} onValueChange={onCompanyChange}>
+    <Select
+      value={all && allCompanies ? 'ALL' : String(companyId || '')}
+      onValueChange={(v) => (v === 'ALL' ? setAllCompanies?.(true) : onCompanyChange(v))}
+    >
       <SelectTrigger className={cn('h-8 w-auto min-w-[7rem] max-w-[10rem] gap-1.5 text-xs', __WEB__ && '!max-w-[13rem]')}>
         <SelectValue placeholder="Company" />
       </SelectTrigger>
       <SelectContent>
+        {all && <SelectItem value="ALL">All companies</SelectItem>}
         {active.map((c) => (
           <SelectItem key={String(c.id)} value={String(c.id)}>{String(c.name)}</SelectItem>
         ))}
@@ -53,7 +60,7 @@ function HeaderCompanySwitcher(): React.JSX.Element | null {
   )
 }
 
-export function PageHeader({ title, subtitle, hint, actions, leading, factoryScoped }: Props): React.JSX.Element {
+export function PageHeader({ title, subtitle, hint, actions, leading, factoryScoped, allowAllCompanies }: Props): React.JSX.Element {
   const { bell } = useHeaderExtras()
   const isMobile = useIsMobile()
   return (
@@ -120,7 +127,7 @@ export function PageHeader({ title, subtitle, hint, actions, leading, factorySco
         <LiveVersionBadge />
         <UpdateBadge />
         <DbStatus dotOnly className={cn(__WEB__ && '!h-9 !w-9')} />
-        {!factoryScoped && <HeaderCompanySwitcher />}
+        {!factoryScoped && <HeaderCompanySwitcher allowAll={allowAllCompanies} />}
         {actions}
         {bell}
       </div>

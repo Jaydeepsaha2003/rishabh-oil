@@ -113,7 +113,7 @@ export interface Api {
     dnNotesSet: (id: number, links: { entry_id: number; kind: string }[]) => Promise<{ linked: number }>
     dnNoteMap: () => Promise<Row[]>
     bargainNotes: (id: number) => Promise<Row[]>
-    list: (forModule?: string, companyId?: number) => Promise<Row[]>
+    list: (forModule?: string, companyId?: number, companyIds?: number[]) => Promise<Row[]>
     intercompanySource: (id: number) => Promise<Row | null>
     create: (values: Row) => Promise<{ id: number }>
     randomInvoiceNo: (companyId?: number) => Promise<string>

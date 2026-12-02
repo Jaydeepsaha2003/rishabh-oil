@@ -389,7 +389,9 @@ export async function setSupplierPayable(
   })
 }
 
-export async function listOrders(forModule?: string, companyId?: number): Promise<Row[]> {
+export async function listOrders(forModule?: string, companyId?: number, companyIds?: number[]): Promise<Row[]> {
+  // "All companies" on the page: every company named, ids checked as numbers.
+  const cos = (companyIds || []).map((x) => Number(x)).filter((x) => Number.isInteger(x) && x > 0)
   // Bounded to what this user may see. The bound goes in the SQL so the older
   // rows are never fetched; `forModule` lets a page that only borrows this
   // register (Accounts, Treasury) keep its own window instead of this one.
@@ -408,9 +410,10 @@ export async function listOrders(forModule?: string, companyId?: number): Promis
   const intercoOnly = (await currentScope('orders')) === 'intercompany'
   const res = await getClient().execute({
     // Accounting names its own book (F3), which is not always the session's.
-    args: from ? [Number(companyId) || getActiveCompanyId(), from] : [Number(companyId) || getActiveCompanyId()],
+    args: [...(cos.length ? [] : [Number(companyId) || getActiveCompanyId()]), ...(from ? [from] : [])],
     sql: `
     SELECT o.*,
+           (SELECT name FROM companies WHERE id = o.company_id) AS company_name,
            s.name AS supplier_name,
            -- Read the product master first; oil_types is only a legacy mirror kept
            -- for the FK, and a product missing from it left the label blank.
@@ -502,7 +505,7 @@ export async function listOrders(forModule?: string, companyId?: number): Promis
     LEFT JOIN products ot ON ot.id = o.oil_type_id
     LEFT JOIN sources src ON src.id = o.source_id
     LEFT JOIN transporters t ON t.id = o.transporter_id
-    WHERE o.company_id = ?${from ? " AND (o.order_date >= ? OR COALESCE(o.status, '') <> 'received')" : ''}${
+    WHERE ${cos.length ? `o.company_id IN (${cos.join(',')})` : 'o.company_id = ?'}${from ? " AND (o.order_date >= ? OR COALESCE(o.status, '') <> 'received')" : ''}${
       intercoOnly ? ' AND o.intercompany_sale_id IS NOT NULL' : ''
     }
     ORDER BY o.id DESC

@@ -614,6 +614,18 @@ function SalesTab({
   const tdsOf = (first: Row): Row | undefined =>
     tdsByInv[`${first.company_id}|${String(first.invoice_group || first.invoice_no || `sale-${first.id}`)}`]
 
+  // ALL COMPANIES (header switch): the sales register lists every company.
+  const coCtx = useCompany()
+  const allCoIds = coCtx.companies.filter((c) => c.active).map((c) => Number(c.id))
+  const allCos = !!coCtx.allCompanies && allCoIds.length > 1 && !UNLOAD_DESK() && !TDS_DESK()
+  const allCoKey = allCos ? allCoIds.join(',') : ''
+  // Another company's invoice is worked on in its own company: switch, then open.
+  const otherCoClick = (e: React.MouseEvent, first: Row): void => {
+    if (!allCos || Number(first.company_id) === Number(coCtx.companyId)) return
+    e.stopPropagation()
+    e.preventDefault()
+    coCtx.openInCompany?.('sales', Number(first.id), Number(first.company_id))
+  }
   const load = useCallback(async (background = false) => {
     void loadTds()
     void loadShortNotes()
@@ -632,7 +644,7 @@ function SalesTab({
       return
     }
     const [s, pr, sb, st, cu, pk, tr, cfg] = await Promise.all([
-      window.api.sales.list(),
+      window.api.sales.list(allCoKey ? allCoKey.split(',').map(Number) : undefined),
       window.api.data.list('products'),
       window.api.salesBargains.list(undefined, undefined, undefined, 'sales'),
       window.api.stock.list(),
@@ -676,7 +688,7 @@ function SalesTab({
     for (const l of st) sm[l.id as number] = l
     setStock(sm)
     setLoading(false)
-  }, [loadTds, loadShortNotes])
+  }, [loadTds, loadShortNotes, allCoKey])
 
   useEffect(() => { load() }, [load])
   useLiveRefresh(load)
@@ -2533,6 +2545,8 @@ function SalesTab({
                     <TableRow
                       className={unloadOnly || tdsOnly ? undefined : 'cursor-pointer'}
                       onClick={unloadOnly || tdsOnly ? undefined : () => setExpanded((p) => ({ ...p, [inv.group]: !p[inv.group] }))}
+                      onClickCapture={(e) => otherCoClick(e, inv.first)}
+                      title={allCos && Number(inv.first.company_id) !== Number(coCtx.companyId) ? `${inv.first.company_name} — click to open it in that company` : undefined}
                     >
                       {/* DATE / INVOICE: the date, the number in its own box,
                           then one line of chips — the TDS and the tags. */}
@@ -2553,6 +2567,11 @@ function SalesTab({
                               >
                                 {inv.first.invoice_no || '—'}
                               </span>
+                              {allCos && (
+                                <span className="ml-1 whitespace-nowrap rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-900">
+                                  {String(inv.first.company_name || '')}
+                                </span>
+                              )}
                             </div>
                             <div className="mt-1.5 flex flex-wrap items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
                               {supplyOf(inv.first) && (
@@ -9369,6 +9388,7 @@ function SalesPage({ focusId, onFocusHandled, onBack, backLabel, deskSwitch, onO
     <>
       {deskSwitch}
       <PageHeader
+        allowAllCompanies={!unloadOnly && !tdsOnly}
         title={unloadOnly ? 'Unloading desk' : 'Sales'}
         subtitle={unloadOnly ? 'FOR deliveries still out — record the quantity received' : undefined}
         hint={

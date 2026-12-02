@@ -377,6 +377,22 @@ function App(): React.JSX.Element {
 
   // Instant switch: set the active company in the main process and remount the
   // pages (via key) so every screen refetches — no full app reload needed.
+  // Purchases / Sales "All companies" (header switch); kept across reloads.
+  const [allCompanies, setAllCompaniesState] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('page.allCompanies') === '1'
+    } catch {
+      return false
+    }
+  })
+  const setAllCompanies = (v: boolean): void => {
+    setAllCompaniesState(v)
+    try {
+      localStorage.setItem('page.allCompanies', v ? '1' : '0')
+    } catch {
+      /* per-viewer convenience only */
+    }
+  }
   async function switchCompany(id: string): Promise<void> {
     localStorage.setItem('companyId', id)
     try {
@@ -603,7 +619,23 @@ function App(): React.JSX.Element {
   const view = allowed.includes(page) ? page : (allowed[0] as Page)
 
   return (
-    <CompanyProvider value={{ companies, companyId, onCompanyChange: switchCompany }}>
+    <CompanyProvider
+      value={{
+        companies,
+        companyId,
+        onCompanyChange: (id: string) => {
+          setAllCompanies(false)
+          void switchCompany(id)
+        },
+        allCompanies,
+        setAllCompanies,
+        openInCompany: (target, id, co) => {
+          const go = (): void => setFocus({ page: target, id })
+          if (Number(co) !== Number(companyId)) void switchCompany(String(co)).then(go)
+          else go()
+        }
+      }}
+    >
     <HeaderExtrasProvider
       value={{
         bell: <NotificationBell user={user} onNavigate={(p) => navigate(p as Page)} />,
