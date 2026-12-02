@@ -8199,7 +8199,19 @@ Its bank voucher is removed too.`)) return
                       ? 'Enter the amount going back.'
                       : spill > 0.004
                         ? Math.abs(unallocated) < 0.005
-                          ? `${formatINR(amt)} out of the bank — ${formatINR(due)} clears this bill, ${formatINR(spill)} accounted for.`
+                          ? `${formatINR(amt)} out of the bank — ${formatINR(due)} clears ${String(repayRow.bd_no || 'this bill')}` +
+                            [
+                              n(repayForm.interest) > 0.004 ? `${formatINR(n(repayForm.interest))} interest` : '',
+                              penaltyAmt > 0.004 ? `${formatINR(penaltyAmt)} penalty` : '',
+                              chargesTotal > 0.004 ? `${formatINR(chargesTotal)} charges` : '',
+                              ...repayAlso
+                                .filter((x) => x.bd_id && n(x.amount) > 0.004)
+                                .map((x) => `${formatINR(n(x.amount))} to ${String(otherOpenBds.find((b) => String(b.id) === String(x.bd_id))?.bd_no || 'another bill')}`)
+                            ]
+                              .filter(Boolean)
+                              .map((t) => `, ${t}`)
+                              .join('') +
+                            '.'
                           : unallocated > 0
                             ? `${formatINR(unallocated)} of the ${formatINR(amt)} is not accounted for yet.`
                             : `${formatINR(-unallocated)} more is allocated than is being repaid.`
