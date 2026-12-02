@@ -28,8 +28,9 @@ export function BdRepayInterest({ repId, onClose, onDone }: { repId: number | nu
       .then((x) => {
         setP(x)
         const c = (x.candidates as Row[]) || []
+        const kx = n(x.gross) > 0 ? 1 - n(x.tds) / n(x.gross) : 1
         const init: Record<number, string> = {}
-        for (const k of c) if (n(k.current) > 0) init[n(k.bd_id)] = String(k.current)
+        for (const k of c) if (n(k.current) > 0) init[n(k.bd_id)] = String(r2(n(k.current) * kx))
         setAmt(init)
       })
       .catch((e) => {
@@ -38,7 +39,10 @@ export function BdRepayInterest({ repId, onClose, onDone }: { repId: number | nu
       })
   }, [repId, onClose])
   const cands = (p?.candidates as Row[]) || []
-  const remaining = n(p?.remaining)
+  // Net of TDS: the share of the gross the bank actually debited.
+  const k = n(p?.gross) > 0 ? 1 - n(p?.tds) / n(p?.gross) : 1
+  const net = (g: unknown): number => r2(n(g) * k)
+  const remaining = net(p?.remaining)
   const given = useMemo(() => r2(Object.values(amt).reduce((t, v) => t + n(v), 0)), [amt])
   const left = r2(remaining - given)
   // Oldest first: the bills of the same debit, then the open ones by funding.
@@ -47,7 +51,7 @@ export function BdRepayInterest({ repId, onClose, onDone }: { repId: number | nu
     const next: Record<number, string> = {}
     for (const c of [...cands.filter((x) => x.in_debit), ...cands.filter((x) => !x.in_debit)]) {
       if (room <= 0.004) break
-      const take = r2(Math.min(room, n(c.due)))
+      const take = r2(Math.min(room, net(c.due)))
       if (take > 0.004) next[n(c.bd_id)] = String(take)
       room = r2(room - take)
     }
@@ -58,7 +62,7 @@ export function BdRepayInterest({ repId, onClose, onDone }: { repId: number | nu
     setBusy(true)
     try {
       const r = await window.api.billDiscounting.repayInterestApply(repId, lines)
-      toast.success(r.moved > 0 ? `${formatINR(r.moved)} of the interest set against ${lines.length} bill${lines.length === 1 ? '' : 's'}` : `The interest stays on ${String(p?.bd_no || 'the bill')}`)
+      toast.success(r.moved > 0 ? `${formatINR(net(r.moved))} of the interest set against ${lines.length} bill${lines.length === 1 ? '' : 's'}` : `The interest stays on ${String(p?.bd_no || 'the bill')}`)
       onDone?.()
       onClose()
     } catch (e) {
@@ -86,8 +90,8 @@ export function BdRepayInterest({ repId, onClose, onDone }: { repId: number | nu
           <div className="max-h-[calc(90vh-140px)] space-y-3 overflow-y-auto px-5 py-4">
             <div className="grid grid-cols-3 overflow-hidden rounded-[10px] border border-[#DCE7DB] bg-white">
               {[
-                ['Interest paid (gross)', formatINR(n(p.gross)), `incl. ${formatINR(n(p.tds))} TDS`, '#0A1F17'],
-                [`${String(p.bd_no)}'s own days`, formatINR(n(p.own)), `${formatDate(String(p.own_from))} → ${formatDate(String(p.on))}`, '#0B6B45'],
+                ['Interest paid (net)', formatINR(net(p.gross)), `${formatINR(n(p.gross))} less ${formatINR(n(p.tds))} TDS`, '#0A1F17'],
+                [`${String(p.bd_no)}'s own days`, formatINR(net(p.own)), `${formatDate(String(p.own_from))} → ${formatDate(String(p.on))}`, '#0B6B45'],
                 ['Left to settle', formatINR(Math.max(0, left)), left < -0.5 ? `${formatINR(-left)} too much` : given > 0 ? `of ${formatINR(remaining)}` : 'pick the bills below', left < -0.5 ? '#B3261E' : '#8A5300']
               ].map(([k, v, sub, col], i) => (
                 <div key={i} className={cn('px-4 py-3', i > 0 && 'border-l border-[#EFF3EE]')}>
@@ -123,7 +127,7 @@ export function BdRepayInterest({ repId, onClose, onDone }: { repId: number | nu
                           onChange={(e) =>
                             setAmt((m) => {
                               const next = { ...m }
-                              if (e.target.checked) next[id] = String(r2(Math.max(0, Math.min(n(c.due), left))))
+                              if (e.target.checked) next[id] = String(r2(Math.max(0, Math.min(net(c.due), left))))
                               else delete next[id]
                               return next
                             })
@@ -142,8 +146,8 @@ export function BdRepayInterest({ repId, onClose, onDone }: { repId: number | nu
                           <div className="mt-0.5 truncate text-[11.5px] font-semibold text-[#33473E]">{String(c.party || '')}</div>
                         </div>
                         <div className="w-[130px] text-right">
-                          <div className="text-[10px] font-extrabold uppercase tracking-[.1em] text-[#8CA396]">Interest due</div>
-                          <div className="text-[13px] font-bold tabular-nums text-[#0A1F17]">{formatINR(n(c.due))}</div>
+                          <div className="text-[10px] font-extrabold uppercase tracking-[.1em] text-[#8CA396]">Interest due (net)</div>
+                          <div className="text-[13px] font-bold tabular-nums text-[#0A1F17]">{formatINR(net(c.due))}</div>
                         </div>
                         <input
                           type="number"
@@ -173,7 +177,7 @@ export function BdRepayInterest({ repId, onClose, onDone }: { repId: number | nu
             onClick={() =>
               void apply(
                 Object.entries(amt)
-                  .map(([k, v]) => ({ bd_id: Number(k), gross: r2(n(v)) }))
+                  .map(([id, v]) => ({ bd_id: Number(id), gross: r2(k > 0 ? n(v) / k : n(v)) }))
                   .filter((x) => x.gross > 0.004)
               )
             }
