@@ -17320,6 +17320,9 @@ async function listBdCumulativePayments(nbfcId) {
         args: [id]
       })
     );
+    for (const s7 of await bdPaidStretches(id, bd)) {
+      if (s7.via_adjust) paid.push({ id: null, adjust: true, from_date: s7.from_date, to_date: s7.to_date, gross: s7.gross, paid_date: s7.paid_date, vch_no: `set over from ${s7.adjusted_from}` });
+    }
     worker.set(id, {
       A: received ? accrualStart(bd, received) : "",
       paid,
@@ -17337,10 +17340,12 @@ async function listBdCumulativePayments(nbfcId) {
     const t = String(r.to_date || "").slice(0, 10);
     const due = f <= t ? w.worked(f, t) : 0;
     const onSpan = w.paid.filter((p) => clamp(p.from_date) === f && String(p.to_date).slice(0, 10) === t);
-    const before = round210(onSpan.filter((p) => n17(p.id) < n17(r.id)).reduce((s7, p) => s7 + n17(p.gross), 0));
+    const rDate = String(r.paid_date || "").slice(0, 10);
+    const isBefore = (p) => p.adjust ? String(p.paid_date || "").slice(0, 10) < rDate : n17(p.id) < n17(r.id);
+    const before = round210(onSpan.filter(isBefore).reduce((s7, p) => s7 + n17(p.gross), 0));
     const expected = round210(Math.max(0, due - before));
     const paidDiff = round210(n17(r.gross) - expected);
-    const later = onSpan.filter((p) => n17(p.id) > n17(r.id)).sort((a, b) => n17(a.id) - n17(b.id));
+    const later = onSpan.filter((p) => !p.adjust && n17(p.id) > n17(r.id)).sort((a, b) => n17(a.id) - n17(b.id));
     const spanPaid = round210(onSpan.reduce((s7, p) => s7 + n17(p.gross), 0));
     const latest = later.length === 0;
     const diff = latest ? round210(spanPaid - due) : 0;
@@ -17407,26 +17412,27 @@ async function listBdCumulativePayments(nbfcId) {
     g.reps = [];
     g.rep_gross = 0;
     g.rep_net = 0;
+    g.rep_counted = 0;
   }
   for (const r of reps) {
     const d = String(r.repay_date || "").slice(0, 10);
-    const g = [...groups.values()].find(
-      (x) => x.bills.some((b) => n17(b.bd_id) === n17(r.bd_id) && b.latest && String(b.from_date) <= d && d <= String(b.to_date))
-    );
+    const g = [...groups.values()].filter((x) => x.bills.some((b) => n17(b.bd_id) === n17(r.bd_id) && String(b.from_date) <= d && d <= String(b.to_date))).sort((a, b) => String(a.paid_date).localeCompare(String(b.paid_date)) || n17(a.journal_entry_id) - n17(b.journal_entry_id))[0];
     if (!g) {
       loose.push(r);
       continue;
     }
+    const moved = round210((await bdAdjustmentsOutOf(n17(r.bd_id))).filter((m) => n17(m.repayment_id) === n17(r.id)).reduce((t, m) => t + n17(m.gross), 0));
     const gross = round210(n17(r.interest) + n17(r.tds_amount));
-    g.reps.push({ id: n17(r.id), bd_no: r.bd_no, repay_date: d, gross, tds: n17(r.tds_amount), net: n17(r.interest), pay_code: r.pay_code || "" });
+    g.reps.push({ id: n17(r.id), bd_no: r.bd_no, repay_date: d, gross, tds: n17(r.tds_amount), net: n17(r.interest), moved, pay_code: r.pay_code || "" });
     g.rep_gross = round210(n17(g.rep_gross) + gross);
+    g.rep_counted = round210(n17(g.rep_counted) + gross - moved);
     g.rep_net = round210(n17(g.rep_net) + n17(r.interest));
   }
   for (const g of groups.values()) {
     const bills = g.bills;
     const short0 = bills.reduce((t, b) => t + Math.min(0, n17(b.diff)), 0);
     const over0 = bills.reduce((t, b) => t + Math.max(0, n17(b.diff)), 0);
-    const left = short0 + n17(g.rep_gross);
+    const left = short0 + n17(g.rep_counted);
     g.short = round210(Math.min(0, left));
     g.over = round210(over0 + Math.max(0, left));
     g.diff = round210(n17(g.short) + n17(g.over));
