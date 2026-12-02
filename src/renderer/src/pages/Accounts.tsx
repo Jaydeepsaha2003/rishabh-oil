@@ -2341,7 +2341,7 @@ export function Accounts({
   // freight is a handful of parties.
   const [tfBillRow, setTfBillRow] = useState(0)
   const [tfBillWise, setTfBillWise] = useState<Record<string, Row[]>>({})
-  const [tfBill, setTfBill] = useState<Row>({ bill_no: '', bill_date: todayISO(), gst_pct: '5', tds_pct: '', tds_ledger: 'TDS PAYABLE A/C', adjustment: '', adjustment_note: '', note: '', others_amount: '', others_ledger: '', others_note: '', rcm_pct: '5' })
+  const [tfBill, setTfBill] = useState<Row>({ bill_no: '', bill_date: todayISO(), gst_pct: '5', tds_pct: '', tds_ledger: 'TDS PAYABLE A/C', adjustment: '', adjustment_note: '', note: '', others_amount: '', others_ledger: '', others_note: '', rcm_pct: '5', shortage_edit: '' })
   // The bill's deductions — as many as it has, each to its own ledger.
   // pct: an amount worked out as a % of the freight after shortage (cash discount), until typed over.
   const [tfDeds, setTfDeds] = useState<{ amount: string; ledger: string; note: string; pct?: number }[]>([])
@@ -8912,8 +8912,22 @@ Delete ${doc}?`)) return
     return m
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tfRows])
+  // THE SHORTAGE ON THE BILL (unregistered), as worked out and as typed.
+  const tfShort = (() => {
+    const sh = tfPickedRows.filter((r) => String(r.entry_type) === 'shortage_penalty')
+    const total = Math.round(sh.reduce((t, r) => t + Math.abs(Number(r.amount) || 0), 0) * 100) / 100
+    const base = Math.round(sh.reduce((t, r) => t + Math.abs(Number(r.amount_base ?? r.amount) || 0), 0) * 100) / 100
+    // What the lines were worked out at, before any edit on a bill.
+    const worked = Math.round(sh.reduce((t, r) => t + Math.abs(Number(r.amount_worked ?? r.amount_base ?? r.amount) || 0), 0) * 100) / 100
+    const pct = sh.length ? Number(sh[0].oil_gst_pct) || 0 : 0
+    const typed = String(tfBill.shortage_edit ?? '').trim()
+    const want = typed !== '' ? Math.abs(Number(typed) || 0) : base
+    const wantTotal = Math.round(want * (1 + pct / 100) * 100) / 100
+    return { has: sh.length > 0, total, base, worked, pct, typed: typed !== '', want, wantTotal, edited: sh.length > 0 && Math.abs(want - worked) > 0.005 }
+  })()
   const tfBillCalc = (() => {
-    const lines = Math.round(tfPickedTotal * 100) / 100
+    // The shortage as typed on the bill, in place of the lines' own.
+    const lines = Math.round((tfPickedTotal + (tfUnreg && tfShort.typed ? tfShort.total - tfShort.wantTotal : 0)) * 100) / 100
     // What the transporter actually billed, over or under the tanker lines.
     const adj = Math.round((Number(tfBill.adjustment) || 0) * 100) / 100
     const taxable = Math.round((lines + adj) * 100) / 100
@@ -8981,7 +8995,8 @@ Delete ${doc}?`)) return
         others_amount: '',
         others_ledger: '',
         others_note: '',
-        rcm_pct: String(b.rcm_pct ?? '5')
+        rcm_pct: String(b.rcm_pct ?? '5'),
+        shortage_edit: ''
       })
       setTfDeds(deds)
       setTfEditBill(Number(billId))
@@ -9056,6 +9071,7 @@ Delete ${doc}?`)) return
           .map((d) => ({ amount: Number(d.amount) || 0, ledger: d.ledger.trim() || null, note: d.note.trim() || null })),
         note: tfBill.note || null,
         rcm_pct: tfBillCalc.rcmPct,
+        shortage_edit: tfUnreg && tfShort.typed ? tfShort.want : undefined,
         line_ids: tfPickedRows.flatMap((r) => (Array.isArray(r.ids) ? (r.ids as number[]) : [Number(r.id)]))
       })
       toast.success(`${tfEditBill ? 'Saved' : 'Booked'} ${formatINR(tfBillCalc.total)} to ${tfPickedRows[0].transporter_name}`)
@@ -9063,7 +9079,7 @@ Delete ${doc}?`)) return
       setTfEditBill(null)
       setTfEditRows([])
       setTfPicked([])
-      setTfBill({ bill_no: '', bill_date: todayISO(), gst_pct: '5', tds_pct: '', tds_ledger: 'TDS PAYABLE A/C', adjustment: '', adjustment_note: '', note: '', others_amount: '', others_ledger: '', others_note: '', rcm_pct: '5' })
+      setTfBill({ bill_no: '', bill_date: todayISO(), gst_pct: '5', tds_pct: '', tds_ledger: 'TDS PAYABLE A/C', adjustment: '', adjustment_note: '', note: '', others_amount: '', others_ledger: '', others_note: '', rcm_pct: '5', shortage_edit: '' })
       setTfDeds([])
       await loadTFreight()
       loadAccounts()
@@ -9761,8 +9777,45 @@ Delete ${doc}?`)) return
                 {row('Freight', money(freight))}
                 {shTotal > 0.004 && (
                   <>
-                    {row(<>Oil shortage deductible{small('at the oil rate')}</>, `− ${formatINR(shBase)}`, A.cr)}
-                    {row(<>GST on the shortage{small(`${shPct}% — unregistered, recovered with it`)}</>, `− ${formatINR(shGst)}`, A.cr)}
+                    <div className="flex items-center justify-between gap-3" style={{ padding: '4px 0' }}>
+                      <span style={{ fontSize: 12, fontWeight: 600, color: '#33473E' }}>
+                        Oil shortage deductible{small('at the oil rate')}
+                        {tfShort.edited && (
+                          <span
+                            className="ml-1.5 rounded-[3px] px-1.5 py-[1px] text-[9.5px] font-extrabold uppercase"
+                            style={{ background: '#FFF4DD', color: '#8A5300', border: '1px solid #E3C58C' }}
+                            title={`Worked out at ${formatINR(tfShort.worked)} — changed on this bill`}
+                          >
+                            Edited · worked out {formatINR(tfShort.worked)}
+                          </span>
+                        )}
+                      </span>
+                      {tfUnreg ? (
+                        <span className="flex items-center gap-1" style={{ color: A.cr, fontFamily: MONO, fontSize: 12.5, fontWeight: 700 }}>
+                          −
+                          <input
+                            type="number"
+                            value={tfShort.typed ? String(tfBill.shortage_edit) : String(tfShort.base)}
+                            onChange={(e) => setTfBill((p) => ({ ...p, shortage_edit: e.target.value }))}
+                            title="Change the shortage on this bill — it is marked Edited"
+                            style={{ width: 110, textAlign: 'right', fontFamily: MONO, fontWeight: 700, color: A.cr, border: `1px solid ${tfShort.edited ? '#E3C58C' : '#C3D2C6'}`, borderRadius: 4, padding: '2px 6px', background: tfShort.edited ? '#FFFBF0' : '#fff' }}
+                          />
+                          {tfShort.edited && (
+                            <button
+                              type="button"
+                              onClick={() => setTfBill((p) => ({ ...p, shortage_edit: String(tfShort.worked) }))}
+                              title="Back to the worked-out figure"
+                              style={{ fontSize: 10.5, fontWeight: 700, color: '#1B4E82', fontFamily: 'inherit' }}
+                            >
+                              reset
+                            </button>
+                          )}
+                        </span>
+                      ) : (
+                        <span style={{ fontFamily: MONO, fontVariantNumeric: FIGS, fontSize: 12.5, fontWeight: 700, color: A.cr }}>− {formatINR(shBase)}</span>
+                      )}
+                    </div>
+                    {row(<>GST on the shortage{small(`${shPct}% — unregistered, recovered with it`)}</>, `− ${formatINR(tfUnreg && tfShort.typed ? Math.round((tfShort.wantTotal - tfShort.want) * 100) / 100 : shGst)}`, A.cr)}
                   </>
                 )}
                 {!!c.adj && row('Adjustment', `${c.adj > 0 ? '+ ' : '− '}${formatINR(Math.abs(c.adj))}`, c.adj < 0 ? A.cr : undefined)}
@@ -11130,6 +11183,15 @@ Delete ${doc}?`)) return
                         >
                           {formatINR(r.amount)}
                         </span>
+                        {r.amount_worked != null && (
+                          <span
+                            className="ml-1 rounded-[3px] px-1 text-[9.5px] font-extrabold uppercase not-italic"
+                            style={{ background: '#FFF4DD', color: '#8A5300', border: '1px solid #E3C58C' }}
+                            title={`Edited on the bill — worked out at ${formatINR(Math.abs(Number(r.amount_worked)))}`}
+                          >
+                            edited
+                          </span>
+                        )}
                       </td>
                       {/* A debit note is not freight and must not read as a
                           negative freight line — it is money coming back off

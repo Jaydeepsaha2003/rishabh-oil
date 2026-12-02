@@ -1543,7 +1543,8 @@ export function registerIpc(): void {
     return (await import('./bankVerify')).setBankVerified(a.id, a.done, a.note)
   })
   handle('tbill:of', async (_e, a: { kind: 'order' | 'sale'; ids: number[] }) => (await import('./transporterBilling')).freightBillsOf(a.kind, a.ids))
-  handle('tbill:create', (_e, { values }: { values: Row }) => createTransporterBill(values))
+  // One transaction: a shortage edited on the bill and the bill go in together, or neither.
+  handle('tbill:create', (_e, { values }: { values: Row }) => withDbTransaction(() => createTransporterBill(values)))
   handle('tbill:rcmRegister', (_e, a: { companyId?: number; from?: string; to?: string } = {}) => rcmRegister(a))
   handle('tbill:postRcm', (_e, a: { id: number; pct?: number; companyId?: number }) => postBillRcm(a.id, a.pct, a.companyId))
   handle(
@@ -1562,7 +1563,7 @@ export function registerIpc(): void {
   handle('tfreight:unwaive', (_e, { lineId, companyId }: { lineId: number; companyId?: number }) =>
     unwaiveFreightShortage(lineId, companyId)
   )
-  handle('tbill:update', (_e, { id, values }: { id: number; values: Row }) => updateTransporterBill(id, values))
+  handle('tbill:update', (_e, { id, values }: { id: number; values: Row }) => withDbTransaction(() => updateTransporterBill(id, values)))
   handle('tbill:delete', (_e, { id, companyId }: { id: number; companyId?: number }) =>
     deleteTransporterBill(id, companyId)
   )

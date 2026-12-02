@@ -37,6 +37,17 @@ const round2 = (v: number): number => Math.round(v * 100) / 100
 
 export type FreightSide = 'purchase' | 'sales'
 
+// What a shortage line was worked out at, when its amount was edited on a bill.
+let amountWorkedReady = false
+async function ensureAmountWorked(): Promise<void> {
+  if (amountWorkedReady) return
+  const cols = await getClient().execute('PRAGMA table_info(transporter_ledger)')
+  if (!cols.rows.some((r) => String(r.name) === 'amount_worked')) {
+    await getClient().execute('ALTER TABLE transporter_ledger ADD COLUMN amount_worked REAL')
+  }
+  amountWorkedReady = true
+}
+
 // One line per freight entry, with the document behind it and whether a bill
 // has picked it up yet.
 export async function listTransporterFreight(
@@ -44,6 +55,7 @@ export async function listTransporterFreight(
   opts: { companyId?: number; from?: string; to?: string; transporterId?: number; state?: 'all' | 'unbilled' | 'billed' } = {}
 ): Promise<Row[]> {
   const c = getClient()
+  await ensureAmountWorked()
   const cid = opts.companyId ? n(opts.companyId) : getActiveCompanyId()
   const args: (string | number)[] = [cid]
   const where: string[] = ['l.company_id = ?', "l.entry_type IN ('freight', 'shortage_penalty')"]
@@ -135,7 +147,7 @@ export async function listTransporterFreight(
          LEFT JOIN gate_entries gv ON gv.id = go2.ge_id`
 
   const res = await c.execute({
-    sql: `SELECT l.id, l.transporter_id, l.order_id, l.sale_id, l.entry_date, l.entry_type, l.amount, l.note,
+    sql: `SELECT l.id, l.transporter_id, l.order_id, l.sale_id, l.entry_date, l.entry_type, l.amount, l.amount_worked, l.note,
                  l.accrued, l.bill_id, l.note_id, l.waived_at, l.waived_by, l.waived_reason,
                  nt.note_no, nt.note_date,
                  t.name AS transporter_name, COALESCE(t.gst_registration, 'registered') AS gst_registration,
@@ -268,6 +280,35 @@ export async function createTransporterBill(v: Row, existingId?: number): Promis
   if (!lineIds.length) throw new Error('Tick at least one freight line for this bill')
 
   const ph = lineIds.map(() => '?').join(', ')
+  // THE SHORTAGE EDITED ON THE BILL (its value before GST): shared over the
+  // picked shortage lines in proportion; each keeps what it was worked out at
+  // (amount_worked) so the register can say it was edited. Typed back to the
+  // worked-out figure, the edit is taken off.
+  await ensureAmountWorked()
+  if (v.shortage_edit != null && String(v.shortage_edit).trim() !== '') {
+    const want = round2(Math.abs(n(v.shortage_edit)))
+    const sh = toPlain(
+      await c.execute({
+        sql: `SELECT id, amount, amount_worked FROM transporter_ledger WHERE id IN (${ph}) AND company_id = ? AND entry_type = 'shortage_penalty'
+                AND note_id IS NULL AND waived_at IS NULL`,
+        args: [...lineIds, cid]
+      })
+    )
+    const worked = sh.map((l) => Math.abs(n(l.amount_worked ?? l.amount)))
+    const total = round2(worked.reduce((t, x) => t + x, 0))
+    if (sh.length && total > 0) {
+      const back = Math.abs(want - total) < 0.005
+      let left = want
+      for (let i = 0; i < sh.length; i++) {
+        const part = i === sh.length - 1 ? round2(left) : round2((want * worked[i]) / total)
+        left = round2(left - part)
+        await c.execute({
+          sql: 'UPDATE transporter_ledger SET amount = ?, amount_worked = ? WHERE id = ?',
+          args: [back ? -worked[i] : -part, back ? null : -worked[i], n(sh[i].id)]
+        })
+      }
+    }
+  }
   const linesRes = await c.execute({
     sql: `SELECT l.id, l.transporter_id, l.amount, l.accrued, l.bill_id, l.note_id, l.waived_at, l.entry_type,
                  COALESCE(o.gst_pct, sa.gst_pct, 0) AS oil_gst_pct
