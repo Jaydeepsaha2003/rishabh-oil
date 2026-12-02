@@ -437,6 +437,8 @@ export async function listOrders(forModule?: string, companyId?: number, company
            (SELECT ROUND(COALESCE(SUM(l.amount), 0), 2) FROM transporter_ledger l
              WHERE l.order_id = o.id AND l.entry_type = 'freight' AND l.bill_id IS NULL) AS freight_unbilled,
            (SELECT GROUP_CONCAT(pt.tanker_no, ', ') FROM ${ALLOC} a JOIN purchase_tankers pt ON pt.id = a.tanker_id WHERE a.order_id = o.id) AS tanker_nos,
+           -- The tankers' ids: a lorry on two invoices is ONE tanker in a total.
+           (SELECT GROUP_CONCAT(a.tanker_id) FROM ${ALLOC} a WHERE a.order_id = o.id) AS tanker_ids_csv,
            -- A tanker split over several invoices: where ELSE each of this
            -- invoice's tankers is billed — "tanker|invoice|qty|this qty" per
            -- other invoice, ';;' between them — for the Tankers chip's hover.

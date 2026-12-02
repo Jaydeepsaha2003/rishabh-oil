@@ -8749,7 +8749,18 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
                         <TableCell />
                         <TableCell />
                         <TableCell className={cn('text-center font-semibold tabular-nums text-amber-900', __WEB__ && '!font-bold !text-[#0A1F17]')}>
-                          {filteredOrders.reduce((t, r) => t + (Number(r.tanker_count) || 0), 0)}
+                          {(() => {
+                            // Distinct tankers: one lorry billed on two invoices counts once.
+                            const ids = new Set<string>()
+                            let loose = 0
+                            for (const r of filteredOrders)
+                              for (const l of (r._lines as Row[]) || [r]) {
+                                const csv = String(l.tanker_ids_csv || '')
+                                if (csv) csv.split(',').forEach((x) => ids.add(x.trim()))
+                                else loose += Number(l.tanker_count) || 0
+                              }
+                            return ids.size + loose
+                          })()}
                         </TableCell>
                         <TableCell className={cn('text-right font-semibold tabular-nums text-amber-900', __WEB__ && '!font-bold !text-[#0A1F17]')}>
                           {formatNum(filteredOrders.reduce((t, r) => t + (Number(r.ordered_qty) || 0), 0))}
