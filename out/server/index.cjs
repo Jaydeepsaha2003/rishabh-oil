@@ -2435,15 +2435,22 @@ async function ensureTankerInvoices() {
   if (!cols.rows.some((r) => String(r.name) === "extra_part")) {
     await getClient().execute("ALTER TABLE tanker_invoices ADD COLUMN extra_part REAL");
   }
+  if (!cols.rows.some((r) => String(r.name) === "received_qty")) {
+    await getClient().execute("ALTER TABLE tanker_invoices ADD COLUMN received_qty REAL");
+  }
 }
-var ALLOC;
+var SHARE, REC_SHARE, SHORT_SHARE, ALLOC;
 var init_tankerAlloc = __esm({
   "src/main/tankerAlloc.ts"() {
     init_db();
-    ALLOC = `(SELECT ti.tanker_id AS tanker_id, ti.order_id AS order_id, ti.qty AS qty, ti.extra_part AS extra_part FROM tanker_invoices ti
+    SHARE = "CASE WHEN pt.loaded_qty > 0 THEN MIN(1.0, a.qty / pt.loaded_qty) ELSE 1.0 END";
+    REC_SHARE = `CASE WHEN a.rec IS NOT NULL AND pt.received_qty > 0 THEN a.rec ELSE pt.received_qty * ${SHARE} END`;
+    SHORT_SHARE = `CASE WHEN a.rec IS NOT NULL AND pt.received_qty > 0 AND pt.loaded_qty - pt.received_qty > 0.0005
+  THEN MAX(0, a.qty - a.rec) / (pt.loaded_qty - pt.received_qty) ELSE ${SHARE} END`;
+    ALLOC = `(SELECT ti.tanker_id AS tanker_id, ti.order_id AS order_id, ti.qty AS qty, ti.extra_part AS extra_part, ti.received_qty AS rec FROM tanker_invoices ti
   UNION ALL
   SELECT pt0.id AS tanker_id, pt0.order_id AS order_id, pt0.loaded_qty AS qty,
-         CASE WHEN pt0.extra_bargain_id IS NOT NULL THEN COALESCE(pt0.extra_qty, 0) ELSE 0 END AS extra_part
+         CASE WHEN pt0.extra_bargain_id IS NOT NULL THEN COALESCE(pt0.extra_qty, 0) ELSE 0 END AS extra_part, NULL AS rec
     FROM purchase_tankers pt0
    WHERE pt0.order_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM tanker_invoices ti0 WHERE ti0.tanker_id = pt0.id))`;
   }
@@ -6944,7 +6951,7 @@ async function stockRegisters(companyIds, range) {
                  -- This invoice's share of the tanker, when it is shared.
                  a.qty AS dispatch_qty,
                  CASE WHEN pt.status = 'empty'
-                      THEN pt.received_qty * CASE WHEN pt.loaded_qty > 0 THEN MIN(1.0, a.qty / pt.loaded_qty) ELSE 1.0 END
+                      THEN ${REC_SHARE}
                       ELSE NULL END AS received_qty,
                  pt.condition AS tanker_condition,
                  b.bargain_type AS bargain_type,
@@ -24398,12 +24405,12 @@ async function listOrders(forModule, companyId) {
            -- actual_shortage_qty columns are only written on the tanker-less
            -- receipt path, so a tanker purchase showed nothing at all.
            -- A shared tanker gives each invoice its share (see tankerAlloc.ts).
-           (SELECT COALESCE(SUM(MAX(0, pt.loaded_qty - pt.received_qty) * CASE WHEN pt.loaded_qty > 0 THEN MIN(1.0, a.qty / pt.loaded_qty) ELSE 1.0 END), 0)
+           (SELECT COALESCE(SUM(MAX(0, pt.loaded_qty - pt.received_qty) * ${SHORT_SHARE}), 0)
               FROM ${ALLOC} a JOIN purchase_tankers pt ON pt.id = a.tanker_id
              WHERE a.order_id = o.id AND pt.status = 'empty' AND pt.received_qty IS NOT NULL) AS tanker_shortage_qty,
            -- Already recovered by docking the transporter's freight, so the part
            -- still open is what a debit note would be raised for.
-           (SELECT COALESCE(SUM(pt.shortage_charge_amount * CASE WHEN pt.loaded_qty > 0 THEN MIN(1.0, a.qty / pt.loaded_qty) ELSE 1.0 END), 0)
+           (SELECT COALESCE(SUM(pt.shortage_charge_amount * ${SHORT_SHARE}), 0)
               FROM ${ALLOC} a JOIN purchase_tankers pt ON pt.id = a.tanker_id WHERE a.order_id = o.id) AS tanker_shortage_charged,
            -- Freight earned on this invoice, before the shortage deduction.
            (SELECT COALESCE(SUM(pt.transport_amount * CASE WHEN pt.loaded_qty > 0 THEN MIN(1.0, a.qty / pt.loaded_qty) ELSE 1.0 END), 0)
@@ -25913,9 +25920,9 @@ async function syncPurchaseFromTankers(orderId) {
   const res = await c.execute({
     sql: `SELECT COUNT(*) AS total,
                  SUM(CASE WHEN pt.status = 'empty' THEN 1 ELSE 0 END) AS empty_count,
-                 SUM(COALESCE(pt.received_qty, 0) * ${f}) AS received_qty,
+                 SUM(COALESCE(${REC_SHARE}, 0)) AS received_qty,
                  SUM(COALESCE(pt.transport_amount, 0) * ${f}) AS transport_amount,
-                 SUM(COALESCE(pt.shortage_charge_amount, 0) * ${f}) AS shortage_amount
+                 SUM(COALESCE(pt.shortage_charge_amount, 0) * ${SHORT_SHARE}) AS shortage_amount
           FROM ${ALLOC} a JOIN purchase_tankers pt ON pt.id = a.tanker_id WHERE a.order_id = ?`,
     args: [orderId]
   });
@@ -26385,6 +26392,26 @@ async function advancePurchaseTanker(id, toStatus, data) {
           return s7;
         });
       }
+    }
+    const perInv = toStatus === "empty" && data.invoice_received && typeof data.invoice_received === "object" ? data.invoice_received : {};
+    const invRows = [];
+    if (toStatus === "empty") {
+      for (let i = 0; i < parts.length; i++) {
+        const tid = n27(parts[i].id);
+        const tis = toPlain21(await c.execute({ sql: "SELECT order_id, qty FROM tanker_invoices WHERE tanker_id = ?", args: [tid] }));
+        const got = perInv[String(tid)];
+        const typed = tis.length > 1 && got && tis.every((t) => got[String(t.order_id)] != null && String(got[String(t.order_id)]) !== "");
+        if (typed) {
+          const vals = tis.map((t) => Math.round(n27(got[String(t.order_id)]) * 1e3) / 1e3);
+          const sum = Math.round(vals.reduce((t, x) => t + x, 0) * 1e3) / 1e3;
+          if (Math.abs(sum - shares[i]) > 5e-4) throw new Error(`A part's invoices add up to ${sum.toFixed(3)}, not its ${shares[i].toFixed(3)} received`);
+          tis.forEach((t, j) => {
+            if (vals[j] < 0 || vals[j] > n27(t.qty) + 5e-4) throw new Error("An invoice cannot receive more than it was billed for, or less than nothing");
+            invRows.push({ tid, oid: n27(t.order_id), rec: vals[j] });
+          });
+        } else tis.forEach((t) => invRows.push({ tid, oid: n27(t.order_id), rec: null }));
+      }
+      for (const r of invRows) await c.execute({ sql: "UPDATE tanker_invoices SET received_qty = ? WHERE tanker_id = ? AND order_id = ?", args: [r.rec, r.tid, r.oid] });
     }
     for (let i = 0; i < parts.length; i++) {
       await advancePurchaseTanker(n27(parts[i].id), toStatus, { ...data, received_qty: shares[i], _part: true });
@@ -36442,7 +36469,7 @@ async function stockFifoMap(v) {
   const oph = oids.map(() => "?").join(", ");
   const tankerRows = oids.length ? (await c.execute({
     sql: `SELECT a.order_id, pt.id, pt.tanker_no,
-                         COALESCE(NULLIF(pt.received_qty, 0), pt.loaded_qty) * CASE WHEN pt.loaded_qty > 0 THEN MIN(1.0, a.qty / pt.loaded_qty) ELSE 1.0 END AS q,
+                         CASE WHEN pt.received_qty > 0 THEN ${REC_SHARE} ELSE pt.loaded_qty * CASE WHEN pt.loaded_qty > 0 THEN MIN(1.0, a.qty / pt.loaded_qty) ELSE 1.0 END END AS q,
                          COALESCE(pt.empty_date, '') AS td, 'pt' AS src
                     FROM ${ALLOC} a JOIN purchase_tankers pt ON pt.id = a.tanker_id WHERE a.order_id IN (${oph})
                   UNION ALL
