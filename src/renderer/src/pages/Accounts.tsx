@@ -3653,6 +3653,37 @@ export function Accounts({
   const [tfSideCounts, setTfSideCounts] = useState<Record<string, number>>({})
 
   const tfSide: 'purchase' | 'sales' = screen === 'tfsal' ? 'sales' : 'purchase'
+  // FREIGHT OUTWARD, ONE ROW PER INVOICE: an invoice of two oil lines is one
+  // lorry, so its freight lines (same transporter, same bill state) show as one
+  // row. The row carries every line's id (ids) — a bill books them all.
+  const mergeSaleFreight = (rows: Row[]): Row[] => {
+    const out: Row[] = []
+    const at = new Map<string, number>()
+    for (const r of rows) {
+      if (String(r.entry_type) !== 'freight' || !r.doc_no) {
+        out.push(r)
+        continue
+      }
+      const key = [r.transporter_id, r.doc_no, r.bill_id, r.note_id, r.waived_at, r.accrued, r.provisional].map((x) => String(x ?? '')).join('|')
+      const i = at.get(key)
+      if (i == null) {
+        at.set(key, out.length)
+        out.push({ ...r, ids: [Number(r.id)] })
+        continue
+      }
+      const m = out[i]
+      const sum = (a: unknown, b: unknown): number => Math.round(((Number(a) || 0) + (Number(b) || 0)) * 1000) / 1000
+      out[i] = {
+        ...m,
+        ids: [...((m.ids as number[]) || [Number(m.id)]), Number(r.id)],
+        amount: Math.round(((Number(m.amount) || 0) + (Number(r.amount) || 0)) * 100) / 100,
+        dispatch_qty: sum(m.dispatch_qty, r.dispatch_qty),
+        received_qty: m.received_qty == null || r.received_qty == null ? null : sum(m.received_qty, r.received_qty),
+        product_name: [...new Set([m.product_name, r.product_name].map((x) => String(x || '')).join(', ').split(', ').filter(Boolean))].join(', ')
+      }
+    }
+    return out
+  }
   const loadTFreight = useCallback(async () => {
     if (!cid || (screen !== 'tfpur' && screen !== 'tfsal')) return
     const side: 'purchase' | 'sales' = screen === 'tfsal' ? 'sales' : 'purchase'
@@ -3667,7 +3698,7 @@ export function Accounts({
         window.api.transporterFreight.orphanBills(cid).catch(() => [] as Row[]),
         __WEB__ ? window.api.transporterFreight.list(other, { ...opts, state: 'unbilled' }).catch(() => [] as Row[]) : Promise.resolve([] as Row[])
       ])
-      setTfRows(rows)
+      setTfRows(side === 'sales' ? mergeSaleFreight(rows) : rows)
       setTfKpi(kpi)
       setTfOrphans(orphans)
       if (__WEB__) {
@@ -8837,7 +8868,8 @@ Delete ${doc}?`)) return
   // ---- Transporter freight register (both sides share this) ----
   const tfLabel = tfSide === 'purchase' ? 'Fr. Inward Working' : 'Fr. Outward Working'
   const tfPickedRows = useMemo(() => {
-    const seen = new Set(tfRows.map((r) => Number(r.id)))
+    // A merged invoice row stands for every line in it.
+    const seen = new Set(tfRows.flatMap((r) => (Array.isArray(r.ids) ? (r.ids as number[]) : [Number(r.id)])))
     return [...tfRows, ...tfEditRows.filter((r) => !seen.has(Number(r.id)))].filter((r) => tfPicked.includes(Number(r.id)))
   }, [tfRows, tfEditRows, tfPicked])
   const tfPickedTotal = useMemo(() => tfPickedRows.reduce((t, r) => t + (Number(r.amount) || 0), 0), [tfPickedRows])
@@ -9024,7 +9056,7 @@ Delete ${doc}?`)) return
           .map((d) => ({ amount: Number(d.amount) || 0, ledger: d.ledger.trim() || null, note: d.note.trim() || null })),
         note: tfBill.note || null,
         rcm_pct: tfBillCalc.rcmPct,
-        line_ids: tfPickedRows.map((r) => Number(r.id))
+        line_ids: tfPickedRows.flatMap((r) => (Array.isArray(r.ids) ? (r.ids as number[]) : [Number(r.id)]))
       })
       toast.success(`${tfEditBill ? 'Saved' : 'Booked'} ${formatINR(tfBillCalc.total)} to ${tfPickedRows[0].transporter_name}`)
       setTfBillOpen(false)
