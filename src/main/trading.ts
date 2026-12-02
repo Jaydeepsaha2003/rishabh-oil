@@ -191,7 +191,9 @@ function groupSaleParties(sLines: Row[], receiptsByKey: Map<string, number>): Ro
   })
 }
 
-export async function listTradingDeals(forModule?: string): Promise<Row[]> {
+export async function listTradingDeals(forModule?: string, companyIds?: number[]): Promise<Row[]> {
+  // "All companies" on the page: every company named, ids checked as numbers.
+  const cos = (companyIds || []).map((x) => Number(x)).filter((x) => Number.isInteger(x) && x > 0)
   // Bounded to what this user may see. The bound goes in the SQL so the older
   // rows are never fetched; `forModule` lets a page that only borrows this
   // register (Accounts, Treasury) keep its own window instead of this one.
@@ -199,14 +201,15 @@ export async function listTradingDeals(forModule?: string): Promise<Row[]> {
   const cid = getActiveCompanyId()
   const res = await getClient().execute({
     sql: `SELECT td.*, p.code AS product_code, p.name AS product_name,
+                 (SELECT name FROM companies WHERE id = td.company_id) AS company_name,
                  l.lc_no AS lc_no, l.stage AS lc_stage, l.preclosed_date AS lc_preclosed_date,
                  l.expiry_date AS lc_expiry_date, l.amount AS lc_amount
           FROM trading_deals td
           LEFT JOIN products p ON p.id = td.product_id
           LEFT JOIN letters_of_credit l ON l.id = td.lc_id
-          WHERE td.company_id = ?${from ? ' AND td.deal_date >= ?' : ''}
+          WHERE ${cos.length ? `td.company_id IN (${cos.join(',')})` : 'td.company_id = ?'}${from ? ' AND td.deal_date >= ?' : ''}
           ORDER BY td.deal_date DESC, td.id DESC`,
-    args: from ? [cid, from] : [cid]
+    args: [...(cos.length ? [] : [cid]), ...(from ? [from] : [])]
   })
   const deals = toPlain(res)
   const dealIds = deals.map((d) => n(d.id)).filter(Boolean)

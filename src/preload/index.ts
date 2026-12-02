@@ -1256,7 +1256,7 @@ const api = {
     fixLegacySplit: (): Promise<{ moved: number; redirects: number }> => ipcRenderer.invoke('repairs:legacySplitFix')
   },
   trading: {
-    list: (forModule?: string): Promise<Row[]> => ipcRenderer.invoke('trading:list', { forModule }),
+    list: (forModule?: string, companyIds?: number[]): Promise<Row[]> => ipcRenderer.invoke('trading:list', { forModule, companyIds }),
     create: (values: Row): Promise<{ id: number }> => ipcRenderer.invoke('trading:create', { values }),
     update: (id: number, values: Row): Promise<{ id: number }> => ipcRenderer.invoke('trading:update', { id, values }),
     remove: (id: number): Promise<{ id: number }> => ipcRenderer.invoke('trading:delete', { id }),

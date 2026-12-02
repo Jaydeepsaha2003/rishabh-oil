@@ -22,6 +22,7 @@ import { PageHeader } from '@/components/PageHeader'
 import { formatDate, formatINR, formatNum, todayISO } from '@/lib/format'
 import { colFilter, useColFilterStore } from '@/lib/colFilters'
 import { cn } from '@/lib/utils'
+import { useCompany } from '@/lib/companyContext'
 import { useLiveRefresh } from '@/lib/useLiveRefresh'
 import { useGlobalDateRange, globalRangeAppliesTo } from '@/lib/globalDateRange'
 import { computeMoney } from '@/lib/orderCalc'
@@ -1375,13 +1376,25 @@ export function Trading({
     [customers, namedCustomerIds]
   )
 
+  // ALL COMPANIES (header switch): the deals register lists every company.
+  const coCtx = useCompany()
+  const allCoIds = coCtx.companies.filter((c) => c.active).map((c) => Number(c.id))
+  const allCos = !!coCtx.allCompanies && allCoIds.length > 1
+  const allCoKey = allCos ? allCoIds.join(',') : ''
+  // Another company's deal is worked on in its own company: switch, then open.
+  const otherCoClick = (e: React.MouseEvent, d: Row): void => {
+    if (!allCos || Number(d.company_id) === Number(coCtx.companyId)) return
+    e.stopPropagation()
+    e.preventDefault()
+    coCtx.openInCompany?.('trading', Number(d.id), Number(d.company_id))
+  }
   const load = useCallback(async (background = false) => {
     // Skipped on a live refresh: raising the spinner here is what made the
     // page blink every few seconds. The rows already on screen stay until the
     // new ones arrive. See useLiveRefresh.
     if (!background) setLoading(true)
     const [d, p, s, c] = await Promise.all([
-      window.api.trading.list(),
+      window.api.trading.list(undefined, allCoKey ? allCoKey.split(',').map(Number) : undefined),
       window.api.data.list('products'),
       window.api.data.list('suppliers'),
       window.api.data.list('customers')
@@ -1391,7 +1404,7 @@ export function Trading({
     setSuppliers(s)
     setCustomers(c)
     setLoading(false)
-  }, [])
+  }, [allCoKey])
 
   useEffect(() => {
     void load()
@@ -3140,6 +3153,7 @@ export function Trading({
     // which also gives the table back the width p-6 was taking.
     <div className="flex flex-col gap-4 p-4">
       {!(__WEB__ && view === 'chains' && chainForm) && <PageHeader
+        allowAllCompanies
         title="Purchase & Sales Trading"
         hint="No bargain, no tanker movement, no stock entries, no interest — the purchase and sale book straight through in one step, same as ticking 'Trading' inside Purchases/Sales, just from one dedicated screen with full GST/TDS/round-off control. One deal buys from a single supplier across as many purchase invoices as it needs, and sells on to ONE OR SEVERAL buyers — each buyer with its own invoices, its own GST type, its own TDS slab and its own round off, because those belong to the party and not to the trade. GST/TDS auto-load from the supplier/customer master (highlighted amber) and can be overridden. Deleting a deal removes every purchase and sale invoice on it."
         actions={
@@ -3485,6 +3499,8 @@ export function Trading({
                     __WEB__ && (open ? '!bg-white hover:!bg-white' : '!bg-white hover:!bg-[#F7FAF6]')
                   )}
                   onClick={() => (__WEB__ ? setDetailDeal(d) : toggleExpanded(Number(d.id)))}
+                  onClickCapture={(e) => otherCoClick(e, d)}
+                  title={allCos && Number(d.company_id) !== Number(coCtx.companyId) ? `${d.company_name} — click to open it in that company` : undefined}
                 >
                   <TableCell className={cn('py-1.5 text-[13px] tabular-nums text-[#1a2c56]', __WEB__ && '!text-[13px] !font-bold !text-[#0A1F17]')}>
                     <span className="inline-flex items-center gap-1.5">
@@ -3494,6 +3510,9 @@ export function Trading({
                           it stays where it is. */}
                       {open && !__WEB__ ? <ChevronDown className="h-3.5 w-3.5 shrink-0" /> : <ChevronRight className={cn('h-3.5 w-3.5 shrink-0 text-muted-foreground', __WEB__ && '!h-[18px] !w-[18px] !text-[#5A6B62]')} />}
                       {formatDate(d.deal_date)}
+                      {allCos && (
+                        <span className="whitespace-nowrap rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-900">{String(d.company_name || '')}</span>
+                      )}
                     </span>
                     {/* A DEAL'S DATE IS ALL IT HAS FOR A NAME.
                         There is no deal number — the date, the product and the

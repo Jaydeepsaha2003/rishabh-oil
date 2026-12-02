@@ -2513,7 +2513,7 @@ export function registerIpc(): void {
     ) => entityHistory(entity, { id, key, detail, limit })
   )
 
-  handle('trading:list', (_e, args?: { forModule?: string }) => listTradingDeals(args?.forModule))
+  handle('trading:list', (_e, args?: { forModule?: string; companyIds?: number[] }) => listTradingDeals(args?.forModule, args?.companyIds))
   // Named for the read pattern (…:list), so it skips the write gate and the
   // revision bump like every other register read.
   handle('tradingPayments:list', () => listTradingPayments())

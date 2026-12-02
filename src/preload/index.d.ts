@@ -886,7 +886,7 @@ export interface Api {
     fixLcCharges: (ids: number[]) => Promise<{ fixed: number; charges: number }>
   }
   trading: {
-    list: (forModule?: string) => Promise<Row[]>
+    list: (forModule?: string, companyIds?: number[]) => Promise<Row[]>
     create: (values: Row) => Promise<{ id: number }>
     update: (id: number, values: Row) => Promise<{ id: number }>
     remove: (id: number) => Promise<{ id: number }>
