@@ -1,7 +1,7 @@
 import { withDbTransaction } from './dbTransaction'
 import { sameSupplierFamily } from './partyFamily'
 import { splitShare } from '../renderer/src/lib/tankerShare'
-import { ALLOC, ensureTankerInvoices } from './tankerAlloc'
+import { ALLOC, ensureTankerInvoices, SHORT_SHARE, REC_SHARE } from './tankerAlloc'
 import type { InValue, ResultSet } from '@libsql/client'
 import { getClient, todayISO } from './db'
 import { getSetting } from './repos'
@@ -467,12 +467,12 @@ export async function listOrders(forModule?: string, companyId?: number): Promis
            -- actual_shortage_qty columns are only written on the tanker-less
            -- receipt path, so a tanker purchase showed nothing at all.
            -- A shared tanker gives each invoice its share (see tankerAlloc.ts).
-           (SELECT COALESCE(SUM(MAX(0, pt.loaded_qty - pt.received_qty) * CASE WHEN pt.loaded_qty > 0 THEN MIN(1.0, a.qty / pt.loaded_qty) ELSE 1.0 END), 0)
+           (SELECT COALESCE(SUM(MAX(0, pt.loaded_qty - pt.received_qty) * ${SHORT_SHARE}), 0)
               FROM ${ALLOC} a JOIN purchase_tankers pt ON pt.id = a.tanker_id
              WHERE a.order_id = o.id AND pt.status = 'empty' AND pt.received_qty IS NOT NULL) AS tanker_shortage_qty,
            -- Already recovered by docking the transporter's freight, so the part
            -- still open is what a debit note would be raised for.
-           (SELECT COALESCE(SUM(pt.shortage_charge_amount * CASE WHEN pt.loaded_qty > 0 THEN MIN(1.0, a.qty / pt.loaded_qty) ELSE 1.0 END), 0)
+           (SELECT COALESCE(SUM(pt.shortage_charge_amount * ${SHORT_SHARE}), 0)
               FROM ${ALLOC} a JOIN purchase_tankers pt ON pt.id = a.tanker_id WHERE a.order_id = o.id) AS tanker_shortage_charged,
            -- Freight earned on this invoice, before the shortage deduction.
            (SELECT COALESCE(SUM(pt.transport_amount * CASE WHEN pt.loaded_qty > 0 THEN MIN(1.0, a.qty / pt.loaded_qty) ELSE 1.0 END), 0)
@@ -2496,9 +2496,9 @@ async function syncPurchaseFromTankers(orderId: number): Promise<void> {
   const res = await c.execute({
     sql: `SELECT COUNT(*) AS total,
                  SUM(CASE WHEN pt.status = 'empty' THEN 1 ELSE 0 END) AS empty_count,
-                 SUM(COALESCE(pt.received_qty, 0) * ${f}) AS received_qty,
+                 SUM(COALESCE(${REC_SHARE}, 0)) AS received_qty,
                  SUM(COALESCE(pt.transport_amount, 0) * ${f}) AS transport_amount,
-                 SUM(COALESCE(pt.shortage_charge_amount, 0) * ${f}) AS shortage_amount
+                 SUM(COALESCE(pt.shortage_charge_amount, 0) * ${SHORT_SHARE}) AS shortage_amount
           FROM ${ALLOC} a JOIN purchase_tankers pt ON pt.id = a.tanker_id WHERE a.order_id = ?`,
     args: [orderId]
   })
@@ -3184,6 +3184,29 @@ export async function advancePurchaseTanker(id: number, toStatus: string, data: 
           return s
         })
       }
+    }
+    // THE SHORTAGE ON CHOSEN INVOICES: a part on two invoices takes each one's
+    // received qty as typed (they add up to the part's). Else NULL = in proportion.
+    const perInv = toStatus === 'empty' && data.invoice_received && typeof data.invoice_received === 'object' ? (data.invoice_received as Record<string, Record<string, unknown>>) : {}
+    const invRows: { tid: number; oid: number; rec: number | null }[] = []
+    if (toStatus === 'empty') {
+      for (let i = 0; i < parts.length; i++) {
+        const tid = n(parts[i].id)
+        const tis = toPlain(await c.execute({ sql: 'SELECT order_id, qty FROM tanker_invoices WHERE tanker_id = ?', args: [tid] }))
+        const got = perInv[String(tid)]
+        const typed = tis.length > 1 && got && tis.every((t) => got[String(t.order_id)] != null && String(got[String(t.order_id)]) !== '')
+        if (typed) {
+          const vals = tis.map((t) => Math.round(n(got[String(t.order_id)]) * 1000) / 1000)
+          const sum = Math.round(vals.reduce((t, x) => t + x, 0) * 1000) / 1000
+          if (Math.abs(sum - shares[i]) > 0.0005) throw new Error(`A part's invoices add up to ${sum.toFixed(3)}, not its ${shares[i].toFixed(3)} received`)
+          tis.forEach((t, j) => {
+            if (vals[j] < 0 || vals[j] > n(t.qty) + 0.0005) throw new Error('An invoice cannot receive more than it was billed for, or less than nothing')
+            invRows.push({ tid, oid: n(t.order_id), rec: vals[j] })
+          })
+        } else tis.forEach((t) => invRows.push({ tid, oid: n(t.order_id), rec: null }))
+      }
+      // Written before the parts move, so the invoices' totals read them.
+      for (const r of invRows) await c.execute({ sql: 'UPDATE tanker_invoices SET received_qty = ? WHERE tanker_id = ? AND order_id = ?', args: [r.rec, r.tid, r.oid] })
     }
     for (let i = 0; i < parts.length; i++) {
       await advancePurchaseTanker(n(parts[i].id), toStatus, { ...data, received_qty: shares[i], _part: true })

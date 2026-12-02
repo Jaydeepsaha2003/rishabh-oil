@@ -1,5 +1,5 @@
 import { syncPpLots, lotKey, ppFinishedDetails, roundAdjustmentDetails } from './ppTrace'
-import { ALLOC } from './tankerAlloc'
+import { ALLOC, REC_SHARE } from './tankerAlloc'
 import type { ResultSet } from '@libsql/client'
 import { getClient } from './db'
 import {
@@ -1417,7 +1417,7 @@ export async function stockRegisters(
                  -- This invoice's share of the tanker, when it is shared.
                  a.qty AS dispatch_qty,
                  CASE WHEN pt.status = 'empty'
-                      THEN pt.received_qty * CASE WHEN pt.loaded_qty > 0 THEN MIN(1.0, a.qty / pt.loaded_qty) ELSE 1.0 END
+                      THEN ${REC_SHARE}
                       ELSE NULL END AS received_qty,
                  pt.condition AS tanker_condition,
                  b.bargain_type AS bargain_type,

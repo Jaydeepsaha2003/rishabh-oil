@@ -973,6 +973,31 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
     })
     return out
   }
+  // Each part's received qty per INVOICE: as typed, else its part's in proportion to what each invoice took.
+  const invShares = (row: Row | null): Record<string, Record<string, string>> => {
+    const parts = partShares(row)
+    const typed = (actionForm.invoice_received || {}) as Record<string, Record<string, string>>
+    const out: Record<string, Record<string, string>> = {}
+    for (const p of (row?.group_parts as Row[]) || []) {
+      const pid = String(p.id)
+      const invs = tankerInvoices(p)
+      if (invs.length < 2) continue
+      if (typed[pid]) {
+        out[pid] = typed[pid]
+        continue
+      }
+      const share = Number(parts[pid]) || 0
+      const loaded = invs.reduce((t, i) => t + i.qty, 0) || 1
+      let left = share
+      out[pid] = {}
+      invs.forEach((i, k) => {
+        const v = k === invs.length - 1 ? Math.round(left * 1000) / 1000 : Math.round(((share * i.qty) / loaded) * 1000) / 1000
+        left -= v
+        out[pid][String(i.order_id)] = String(v)
+      })
+    }
+    return out
+  }
   // THE PART OF A TANKER THAT IS SOLD ON AT EMPTY: the tanker itself when it is
   // a trading company's, else the shared lorry's part that is (one part in
   // KR FINMARK on a lorry otherwise KR FOODS').
@@ -1583,13 +1608,17 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
     }
     return out.map((x) => {
       if (typeof x !== 'number') return x
-      const parts = heads.get(x)!.slice().sort((a, b) => Number(a.id) - Number(b.id))
+      // Every part, whichever company it is booked in (KR FINMARK's on a KR FOODS lorry).
+      const everyCo = allTankers.filter((t) => Number(t.split_group) === x)
+      const parts = (everyCo.length > heads.get(x)!.length ? everyCo : heads.get(x)!).slice().sort((a, b) => Number(a.id) - Number(b.id))
       const main = parts.find((p) => Number(p.id) === x) || parts[0]
       return { ...main, group_parts: parts }
     })
   }
-  const tankerPaged = usePaged(useMemo(() => collapseLorries(inLoadedRangeTankers), [inLoadedRangeTankers]))
-  const outOfRangePaged = usePaged(useMemo(() => collapseLorries(outOfRangeTankers), [outOfRangeTankers]))
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const tankerPaged = usePaged(useMemo(() => collapseLorries(inLoadedRangeTankers), [inLoadedRangeTankers, allTankers]))
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const outOfRangePaged = usePaged(useMemo(() => collapseLorries(outOfRangeTankers), [outOfRangeTankers, allTankers]))
 
   // What to call the second band.
   //
@@ -3111,6 +3140,8 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
         received_qty: Number(actionForm.received_qty) || 0,
         // A shared lorry: each part's received qty as set (where its shortage goes).
         part_received: target === 'empty' && Array.isArray(actionRow.group_parts) && actionForm.part_received ? partShares(actionRow) : undefined,
+        // ...and per invoice, on a part billed on two or more.
+        invoice_received: target === 'empty' && Array.isArray(actionRow.group_parts) && actionForm.invoice_received ? invShares(actionRow) : undefined,
         transport_rate_per_ton: Number(actionForm.transport_rate_per_ton) || 0,
         krfl_weighment_doc_no: actionForm.krfl_weighment_doc_no || null,
         krfl_weighment_photo: actionForm.krfl_weighment_photo || null,
@@ -10287,55 +10318,98 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
               </div>
               <div className="flex flex-col gap-1.5"><Label>Received quantity</Label><Input type="number" value={actionForm.received_qty || ''} onChange={(e) => setActionForm((p) => ({ ...p, received_qty: e.target.value, part_received: null }))} /></div>
             </div>
-            {/* A SHARED LORRY: where its shortage goes — split in proportion, or
-                typed per bargain (all on one invoice's bargain with one click). */}
+            {/* A SHARED LORRY: where its shortage goes — one row per INVOICE, every
+                company's (a part billed on two invoices shows both). Split in
+                proportion, typed per invoice, or all on one with "Shortage here". */}
             {Array.isArray(actionRow.group_parts) && (actionRow.group_parts as Row[]).length > 1 && Number(actionForm.received_qty) > 0 && (() => {
               const gp = actionRow.group_parts as Row[]
               const shares = partShares(actionRow)
+              const inv = invShares(actionRow)
               const total = Number(actionForm.received_qty) || 0
               const loaded = gp.reduce((t, p) => t + (Number(p.loaded_qty) || 0), 0)
               const short = Math.round((loaded - total) * 1000) / 1000
               const sum = Math.round(gp.reduce((t, p) => t + (Number(shares[String(p.id)]) || 0), 0) * 1000) / 1000
-              const setShare = (id: string, v: string): void => setActionForm((p) => ({ ...p, part_received: { ...partShares(actionRow), [id]: v } }))
+              const r3 = (v: number): string => String(Math.round(v * 1000) / 1000)
+              // One invoice's received qty typed: its part's total follows.
+              const setInv = (pid: string, oid: string | null, v: string): void =>
+                setActionForm((f) => {
+                  const ps = { ...partShares(actionRow) }
+                  const is = { ...invShares(actionRow) }
+                  if (oid == null) {
+                    ps[pid] = v
+                    delete is[pid]
+                  } else {
+                    is[pid] = { ...(is[pid] || {}), [oid]: v }
+                    ps[pid] = r3(Object.values(is[pid]).reduce((t, x) => t + (Number(x) || 0), 0))
+                  }
+                  return { ...f, part_received: ps, invoice_received: is }
+                })
+              // The lorry's whole shortage on this one invoice; every other in full.
+              const allHere = (pid: string, oid: string | null): void =>
+                setActionForm((f) => {
+                  const ps: Record<string, string> = {}
+                  const is: Record<string, Record<string, string>> = {}
+                  for (const p of gp) {
+                    const id = String(p.id)
+                    const invs = tankerInvoices(p)
+                    if (invs.length > 1) {
+                      is[id] = {}
+                      for (const i of invs) is[id][String(i.order_id)] = r3(id === pid && String(i.order_id) === oid ? i.qty - short : i.qty)
+                      ps[id] = r3(Object.values(is[id]).reduce((t, x) => t + Number(x), 0))
+                    } else ps[id] = r3(id === pid ? Number(p.loaded_qty) - short : Number(p.loaded_qty))
+                  }
+                  return { ...f, part_received: ps, invoice_received: is }
+                })
+              const rows = gp.flatMap((p) => {
+                const invs = tankerInvoices(p)
+                const co = companies.find((c) => Number(c.id) === Number(p.company_id))
+                const head = `${String(p.supplier_name || '')} · ${String(p.bargain_no || '')}`
+                if (invs.length > 1)
+                  return invs.map((i) => ({ pid: String(p.id), oid: String(i.order_id) as string | null, head, inv: i.invoice_no, co: String(co?.name || ''), qty: i.qty, v: inv[String(p.id)]?.[String(i.order_id)] ?? '' }))
+                return [{ pid: String(p.id), oid: null as string | null, head, inv: invs[0]?.invoice_no || String(p.invoice_no || '') || 'Not invoiced', co: String(co?.name || ''), qty: Number(p.loaded_qty) || 0, v: shares[String(p.id)] ?? '' }]
+              })
               return (
                 <div className="overflow-hidden rounded-[6px] border border-[#C6DAF0] bg-white">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4ECE3] bg-[#F3F7FC] px-3 py-2">
-                    <span className="text-[11px] font-extrabold uppercase tracking-[.1em] text-[#1B4E82]">Received per bargain · shortage {formatNum(short)} {String(actionRow.uom || 'MT')}</span>
-                    <button type="button" onClick={() => setActionForm((p) => ({ ...p, part_received: null }))} className="text-[11px] font-bold text-[#1B4E82] hover:underline">
+                    <span className="text-[11px] font-extrabold uppercase tracking-[.1em] text-[#1B4E82]">
+                      Received per invoice · {rows.length} invoices · loaded {formatNum(loaded)} · shortage {formatNum(short)} {String(actionRow.uom || 'MT')}
+                    </span>
+                    <button type="button" onClick={() => setActionForm((p) => ({ ...p, part_received: null, invoice_received: null }))} className="text-[11px] font-bold text-[#1B4E82] hover:underline">
                       Split in proportion
                     </button>
                   </div>
-                  {gp.map((p) => {
-                    const id = String(p.id)
-                    const invs = tankerInvoices(p).length ? tankerInvoices(p).map((i) => i.invoice_no).filter(Boolean) : p.invoice_no ? [String(p.invoice_no)] : []
-                    const co = companies.find((c) => Number(c.id) === Number(p.company_id))
+                  {rows.map((r) => {
+                    const got = Number(r.v)
+                    const sh = String(r.v) === '' ? 0 : Math.round((r.qty - got) * 1000) / 1000
                     return (
-                      <div key={id} className="flex flex-wrap items-center gap-2 border-b border-[#EFF3EE] px-3 py-2 last:border-b-0">
+                      <div key={`${r.pid}-${r.oid}`} className="flex flex-wrap items-center gap-2 border-b border-[#EFF3EE] px-3 py-2 last:border-b-0">
                         <div className="min-w-0 flex-1">
-                          <div className="truncate text-[12px] font-extrabold text-[#0A1F17]">{String(p.supplier_name || '')} · {String(p.bargain_no || '')}</div>
+                          <div className="truncate text-[12px] font-extrabold text-[#0A1F17]">
+                            <span className="mr-1.5 rounded-[3px] bg-[#0B3D2E] px-1.5 text-[11px] text-[#C7F03F]">{r.inv}</span>
+                            {r.head}
+                          </div>
                           <div className="text-[10.5px] font-semibold text-[#5A6B62]">
-                            {invs.length ? invs.join(', ') : 'Not invoiced'} · {String(co?.name || '')} · loaded {formatNum(p.loaded_qty)}
+                            {r.co} · billed {formatNum(r.qty)}
+                            {sh > 0.0005 && <span className="ml-1 font-bold text-[#B3261E]">· short {formatNum(sh)}</span>}
                           </div>
                         </div>
                         <button
                           type="button"
-                          title="Put the lorry's whole shortage on this bargain"
-                          onClick={() =>
-                            setActionForm((f) => ({
-                              ...f,
-                              part_received: Object.fromEntries(gp.map((x) => [String(x.id), String(String(x.id) === id ? Math.round((Number(x.loaded_qty) - short) * 1000) / 1000 : Number(x.loaded_qty))]))
-                            }))
-                          }
+                          title="Put the lorry's whole shortage on this invoice"
+                          onClick={() => allHere(r.pid, r.oid)}
                           className="rounded-[5px] border border-[#E3B66B] bg-[#FFF8EA] px-2 py-1 text-[10.5px] font-extrabold text-[#8A5300] hover:bg-[#FFF1D6]"
                         >
                           Shortage here
                         </button>
-                        <Input type="number" className="h-8 w-28 text-right" value={String(shares[id] ?? '')} onChange={(e) => setShare(id, e.target.value)} />
+                        <Input type="number" className="h-8 w-28 text-right" value={String(r.v)} onChange={(e) => setInv(r.pid, r.oid, e.target.value)} />
                       </div>
                     )
                   })}
+                  {short < -0.0005 && (
+                    <div className="bg-[#FDF3F2] px-3 py-1.5 text-[11px] font-bold text-[#B3261E]">More received than the lorry loaded ({formatNum(loaded)}) — check the received qty.</div>
+                  )}
                   {Math.abs(sum - total) > 0.0005 && (
-                    <div className="bg-[#FDF3F2] px-3 py-1.5 text-[11px] font-bold text-[#B3261E]">The parts add up to {formatNum(sum)}, not {formatNum(total)}.</div>
+                    <div className="bg-[#FDF3F2] px-3 py-1.5 text-[11px] font-bold text-[#B3261E]">The invoices add up to {formatNum(sum)}, not {formatNum(total)}.</div>
                   )}
                 </div>
               )

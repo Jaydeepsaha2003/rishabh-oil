@@ -1,5 +1,5 @@
 import { getClient } from './db'
-import { ALLOC } from './tankerAlloc'
+import { ALLOC, REC_SHARE } from './tankerAlloc'
 import { companiesOfFactory } from './company'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -99,7 +99,7 @@ export async function stockFifoMap(v: { productId: number; companyIds?: number[]
         await c
           .execute({
             sql: `SELECT a.order_id, pt.id, pt.tanker_no,
-                         COALESCE(NULLIF(pt.received_qty, 0), pt.loaded_qty) * CASE WHEN pt.loaded_qty > 0 THEN MIN(1.0, a.qty / pt.loaded_qty) ELSE 1.0 END AS q,
+                         CASE WHEN pt.received_qty > 0 THEN ${REC_SHARE} ELSE pt.loaded_qty * CASE WHEN pt.loaded_qty > 0 THEN MIN(1.0, a.qty / pt.loaded_qty) ELSE 1.0 END END AS q,
                          COALESCE(pt.empty_date, '') AS td, 'pt' AS src
                     FROM ${ALLOC} a JOIN purchase_tankers pt ON pt.id = a.tanker_id WHERE a.order_id IN (${oph})
                   UNION ALL
