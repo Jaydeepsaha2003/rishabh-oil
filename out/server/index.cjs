@@ -12336,19 +12336,21 @@ function groupSaleParties(sLines, receiptsByKey) {
     };
   });
 }
-async function listTradingDeals(forModule) {
+async function listTradingDeals(forModule, companyIds) {
+  const cos = (companyIds || []).map((x) => Number(x)).filter((x) => Number.isInteger(x) && x > 0);
   const from = await visibleFromFor("trading", forModule);
   const cid = getActiveCompanyId();
   const res = await getClient().execute({
     sql: `SELECT td.*, p.code AS product_code, p.name AS product_name,
+                 (SELECT name FROM companies WHERE id = td.company_id) AS company_name,
                  l.lc_no AS lc_no, l.stage AS lc_stage, l.preclosed_date AS lc_preclosed_date,
                  l.expiry_date AS lc_expiry_date, l.amount AS lc_amount
           FROM trading_deals td
           LEFT JOIN products p ON p.id = td.product_id
           LEFT JOIN letters_of_credit l ON l.id = td.lc_id
-          WHERE td.company_id = ?${from ? " AND td.deal_date >= ?" : ""}
+          WHERE ${cos.length ? `td.company_id IN (${cos.join(",")})` : "td.company_id = ?"}${from ? " AND td.deal_date >= ?" : ""}
           ORDER BY td.deal_date DESC, td.id DESC`,
-    args: from ? [cid, from] : [cid]
+    args: [...cos.length ? [] : [cid], ...from ? [from] : []]
   });
   const deals = toPlain11(res);
   const dealIds = deals.map((d) => n14(d.id)).filter(Boolean);
@@ -13348,11 +13350,15 @@ function netAvailable(lc, issued) {
   const charges = lc.interest_upfront ? 0 : round29(n16(lc.charges));
   return round29(n16(lc.amount) - interest - charges - issued);
 }
-async function listLCs(companyId) {
+async function listLCs(companyId, companyIds) {
+  const cos = (companyIds || []).map((x) => Number(x)).filter((x) => Number.isInteger(x) && x > 0);
+  const coWhere = (col) => cos.length ? `${col} IN (${cos.join(",")})` : `${col} = ?`;
+  const coArgs = cos.length ? [] : [Number(companyId) || getActiveCompanyId()];
   const res = await getClient().execute({
-    args: [Number(companyId) || getActiveCompanyId()],
+    args: coArgs,
     sql: `
     SELECT l.*,
+      (SELECT name FROM companies WHERE id = l.company_id) AS company_name,
       s.name AS supplier_name,
       l.bank AS bank_name,
       ob.name AS our_bank_name,
@@ -13413,14 +13419,14 @@ async function listLCs(companyId) {
     LEFT JOIN banks ob ON ob.id = l.our_bank_id
     LEFT JOIN bank_facilities f ON f.id = l.facility_id
     LEFT JOIN customers rp ON rp.id = l.receivable_party_id
-    WHERE l.company_id = ?
+    WHERE ${coWhere("l.company_id")}
     ORDER BY l.id DESC
   `
   });
   const lienRows = await getClient().execute({
     sql: `SELECT f.lc_id, f.amount, d.fd_no, d.bank FROM fd_liens f JOIN fixed_deposits d ON d.id = f.fd_id
-             WHERE d.company_id = ? AND d.active = 1 ORDER BY f.id`,
-    args: [Number(companyId) || getActiveCompanyId()]
+             WHERE ${coWhere("d.company_id")} AND d.active = 1 ORDER BY f.id`,
+    args: coArgs
   }).catch(() => null);
   const liensOf = /* @__PURE__ */ new Map();
   for (const r of lienRows ? toPlain13(lienRows) : []) liensOf.set(n16(r.lc_id), [...liensOf.get(n16(r.lc_id)) || [], { fd_no: String(r.fd_no || ""), bank: String(r.bank || ""), amount: n16(r.amount) }]);
@@ -15934,8 +15940,11 @@ function earlyRefund(bd, calc, reps, received = 0, closed = null) {
 async function listBd(filter) {
   await ensureBdPostingFields();
   await ensureBdAdjust();
-  const where = ["bd.company_id = ?"];
-  const args = [getActiveCompanyId()];
+  const cos = (Array.isArray(filter?.company_ids) ? filter.company_ids : []).map((x) => Number(x)).filter((x) => Number.isInteger(x) && x > 0);
+  const coWhere = (col) => cos.length ? `${col} IN (${cos.join(",")})` : `${col} = ?`;
+  const coArgs = cos.length ? [] : [getActiveCompanyId()];
+  const where = [coWhere("bd.company_id")];
+  const args = [...coArgs];
   if (filter?.status) {
     const statuses = (Array.isArray(filter.status) ? filter.status : [filter.status]).map(String).filter(Boolean);
     if (statuses.length) {
@@ -15953,6 +15962,7 @@ async function listBd(filter) {
   }
   const res = await getClient().execute({
     sql: `SELECT bd.*, nb.name AS nbfc_name, nb.finance_type AS nbfc_finance_type,
+                 (SELECT name FROM companies WHERE id = bd.company_id) AS company_name,
                  s.name AS supplier_name, cu.name AS customer_name,
                  COALESCE(rp.paid, 0) AS parts_paid, COALESCE(rp.parts, 0) AS repay_parts,
                  rc.name AS receivable_party_name,
@@ -16036,8 +16046,8 @@ async function listBd(filter) {
   });
   const legRows = toPlain14(
     await getClient().execute({
-      sql: `SELECT rp.* FROM bd_receipt_parts rp JOIN bill_discountings b ON b.id = rp.bd_id WHERE b.company_id = ? ORDER BY rp.bd_id, rp.part_no`,
-      args: [getActiveCompanyId()]
+      sql: `SELECT rp.* FROM bd_receipt_parts rp JOIN bill_discountings b ON b.id = rp.bd_id WHERE ${coWhere("b.company_id")} ORDER BY rp.bd_id, rp.part_no`,
+      args: coArgs
     }).catch(() => ({ rows: [], columns: [] }))
   );
   const legsOf = /* @__PURE__ */ new Map();
@@ -16048,8 +16058,8 @@ async function listBd(filter) {
   }
   const repRows = toPlain14(
     await getClient().execute({
-      sql: `SELECT r.bd_id, r.repay_date, r.amount FROM bd_repayments r JOIN bill_discountings b ON b.id = r.bd_id WHERE b.company_id = ? ORDER BY r.bd_id, r.repay_date, r.id`,
-      args: [getActiveCompanyId()]
+      sql: `SELECT r.bd_id, r.repay_date, r.amount FROM bd_repayments r JOIN bill_discountings b ON b.id = r.bd_id WHERE ${coWhere("b.company_id")} ORDER BY r.bd_id, r.repay_date, r.id`,
+      args: coArgs
     }).catch(() => ({ rows: [], columns: [] }))
   );
   await ensureBdRefunds();
@@ -16057,15 +16067,15 @@ async function listBd(filter) {
     await getClient().execute({
       sql: `SELECT f.bd_id, ROUND(SUM(f.amount), 2) AS got FROM bd_interest_refunds f
                JOIN bill_discountings b ON b.id = f.bd_id JOIN journal_entries je ON je.id = f.journal_entry_id
-              WHERE b.company_id = ? GROUP BY f.bd_id`,
-      args: [getActiveCompanyId()]
+              WHERE ${coWhere("b.company_id")} GROUP BY f.bd_id`,
+      args: coArgs
     }).catch(() => ({ rows: [], columns: [] }))
   );
   const gotOf = new Map(gotRows.map((r) => [n17(r.bd_id), n17(r.got)]));
   const closedRows = toPlain14(
     await getClient().execute({
-      sql: `SELECT c.* FROM bd_refund_closures c JOIN bill_discountings b ON b.id = c.bd_id WHERE b.company_id = ?`,
-      args: [getActiveCompanyId()]
+      sql: `SELECT c.* FROM bd_refund_closures c JOIN bill_discountings b ON b.id = c.bd_id WHERE ${coWhere("b.company_id")}`,
+      args: coArgs
     }).catch(() => ({ rows: [], columns: [] }))
   );
   const closedOf = new Map(closedRows.map((r) => [n17(r.bd_id), r]));
@@ -24470,6 +24480,8 @@ async function listOrders(forModule, companyId, companyIds) {
            (SELECT ROUND(COALESCE(SUM(l.amount), 0), 2) FROM transporter_ledger l
              WHERE l.order_id = o.id AND l.entry_type = 'freight' AND l.bill_id IS NULL) AS freight_unbilled,
            (SELECT GROUP_CONCAT(pt.tanker_no, ', ') FROM ${ALLOC} a JOIN purchase_tankers pt ON pt.id = a.tanker_id WHERE a.order_id = o.id) AS tanker_nos,
+           -- The tankers' ids: a lorry on two invoices is ONE tanker in a total.
+           (SELECT GROUP_CONCAT(a.tanker_id) FROM ${ALLOC} a WHERE a.order_id = o.id) AS tanker_ids_csv,
            -- A tanker split over several invoices: where ELSE each of this
            -- invoice's tankers is billed \u2014 "tanker|invoice|qty|this qty" per
            -- other invoice, ';;' between them \u2014 for the Tankers chip's hover.
@@ -49034,7 +49046,7 @@ function registerIpc() {
   });
   handle("gate:reject", async (_e, { id, reason }) => mncSync(id, await rejectGateEntry(id, reason)));
   handle("gate:unreject", async (_e, { id }) => mncSync(id, await unrejectGateEntry(id)));
-  handle("lc:list", (_e, args) => listLCs(args?.companyId));
+  handle("lc:list", (_e, args) => listLCs(args?.companyId, args?.companyIds));
   handle("treasury:alerts", (_e, a) => treasuryAlerts({ all: !!a?.all }));
   handle("treasury:paymentTracker", () => listPaymentTracker());
   handle("treasury:trackerReject", (_e, { key: key3, reason }) => rejectTrackerItem(key3, reason));
@@ -49595,7 +49607,7 @@ function registerIpc() {
       limit
     }) => entityHistory(entity, { id, key: key3, detail, limit })
   );
-  handle("trading:list", (_e, args) => listTradingDeals(args?.forModule));
+  handle("trading:list", (_e, args) => listTradingDeals(args?.forModule, args?.companyIds));
   handle("tradingPayments:list", () => listTradingPayments());
   handle("trading:create", (_e, { values }) => createTradingDeal(values));
   handle("trading:update", (_e, { id, values }) => updateTradingDeal(id, values));
