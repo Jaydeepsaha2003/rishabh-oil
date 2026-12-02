@@ -61,6 +61,7 @@ import { RowActions } from '@/components/ui/row-actions'
 import { LedgerPostings, type PostingTarget } from '@/components/LedgerPostings'
 import { formatDate, formatDateShort, formatINR, todayISO } from '@/lib/format'
 import { cn } from '@/lib/utils'
+import { globalRangeAppliesTo, useGlobalDateRange } from '@/lib/globalDateRange'
 import { TagPicker, useTagMap } from '@/components/Tags'
 import { PayInDue, payInDueDate } from '@/components/PayInDue'
 import { readView, writeView } from '@/lib/viewstate'
@@ -209,6 +210,26 @@ function daysTo(date: unknown): number | null {
 // An application the bank turned down: listed, counted nowhere, changed never.
 function isLcRejected(l: Row): boolean {
   return String(l?.workflow_status || '') === 'rejected' || String(l?.display_status || '') === 'rejected'
+}
+
+// THE DATE AN LC IS PLACED IN A PERIOD BY, which depends on its state: a
+// repaid / preclosed LC by the day it was wound up (Repaid for November = the
+// LCs closed in November, wherever they opened), a rejected application by
+// when it was entered, every other by its open date — or, still an
+// application with no open date, by when it was entered.
+function lcPeriodDate(l: Row): string {
+  if (l.preclosed_date && !isLcRejected(l)) return String(l.preclosed_date).slice(0, 10)
+  return String((isLcRejected(l) ? '' : l.open_date) || l.created_at || '').slice(0, 10)
+}
+
+// In the period: a wound-up or rejected LC when its date falls inside it; one
+// still owed (running or matured) when it was opened by the period's end — the
+// same rule as the BD register, so live exposure is never hidden by a period.
+function inLcPeriod(l: Row, from: string, to: string): boolean {
+  const d = lcPeriodDate(l)
+  if (!d) return true
+  const closed = (!!l.preclosed_date && !isLcRejected(l)) || isLcRejected(l)
+  return (!to || d <= to) && (!closed || !from || d >= from)
 }
 
 function isLcPastMaturity(l: Row): boolean {
@@ -1483,6 +1504,13 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
   // this window — empty means every currently-outstanding LC, unfiltered.
   const [lcKpiFrom, setLcKpiFrom] = useState('')
   const [lcKpiTo, setLcKpiTo] = useState('')
+  // The period picked with Alt+F2 (everywhere, or Treasury only) lands here too.
+  const globalRange = useGlobalDateRange()
+  useEffect(() => {
+    if (!globalRangeAppliesTo(globalRange, 'treasury') || (!globalRange.from && !globalRange.to)) return
+    setLcKpiFrom(globalRange.from)
+    setLcKpiTo(globalRange.to)
+  }, [globalRange.version]) // eslint-disable-line react-hooks/exhaustive-deps
   // Admin-only Settings toggle (General tab) — mirrors the backend's default
   // when off (require a linked invoice); '0' relaxes it everywhere.
   const [relaxedInvoiceRule, setRelaxedInvoiceRule] = useState(false)
@@ -2642,8 +2670,7 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
     else rows = rows.filter((l) => !l.preclosed_date && !isLcPastMaturity(l) && !isLcRejected(l))
     // Same window the LC Facility Limit KPI above is scoped to — the register
     // and the KPI it summarises always show the same cohort of LCs.
-    if (lcKpiFrom) rows = rows.filter((l) => String(l.open_date || '').slice(0, 10) >= lcKpiFrom)
-    if (lcKpiTo) rows = rows.filter((l) => String(l.open_date || '').slice(0, 10) <= lcKpiTo)
+    if (lcKpiFrom || lcKpiTo) rows = rows.filter((l) => inLcPeriod(l, lcKpiFrom, lcKpiTo))
     if (lcDuePeriod === 'all') return rows
     const maxDays = DUE_PERIODS.find((p) => p.key === lcDuePeriod)?.maxDays
     if (maxDays == null) return rows
@@ -2661,8 +2688,7 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
       let r = rows
       if (lcStageFilter) r = r.filter((l) => String(l.stage || 'application') === lcStageFilter)
       if (activeBanks.length) r = r.filter((l) => activeBanks.includes(String(l.our_bank_id || '')))
-      if (lcKpiFrom) r = r.filter((l) => String(l.open_date || '').slice(0, 10) >= lcKpiFrom)
-      if (lcKpiTo) r = r.filter((l) => String(l.open_date || '').slice(0, 10) <= lcKpiTo)
+      if (lcKpiFrom || lcKpiTo) r = r.filter((l) => inLcPeriod(l, lcKpiFrom, lcKpiTo))
       if (!withDue || lcDuePeriod === 'all') return r
       const maxDays = DUE_PERIODS.find((x) => x.key === lcDuePeriod)?.maxDays
       if (maxDays == null) return r
