@@ -6847,6 +6847,28 @@ function MncStock(): React.JSX.Element {
   const [mncOuts, setMncOuts] = useState<Row[]>([])
   const [outForm, setOutForm] = useState<{ key: string; date: string; qty: string; note: string } | null>(null)
   const [outSaving, setOutSaving] = useState(false)
+  // Linking a hand-typed stock out to the gate out it left on.
+  const [linkOut, setLinkOut] = useState<number | null>(null)
+  const [gateChoices, setGateChoices] = useState<Record<string, unknown>[] | null>(null)
+  const [gateQ, setGateQ] = useState('')
+  const openLink = async (id: number): Promise<void> => {
+    setLinkOut((cur) => (cur === id ? null : id))
+    setGateQ('')
+    try {
+      setGateChoices(await window.api.consignment.outGateChoices())
+    } catch (e) {
+      toast.error((e as Error).message)
+    }
+  }
+  const doLink = async (id: number, gateId: number | null): Promise<void> => {
+    try {
+      await window.api.consignment.outLink(id, gateId)
+      setLinkOut(null)
+      await load(true)
+    } catch (e) {
+      toast.error((e as Error).message)
+    }
+  }
   const [loading, setLoading] = useState(true)
   const [open, setOpen] = useState<Set<string>>(new Set())
   // Opening stock: what the MNC already held with us when the books started.
@@ -7572,14 +7594,26 @@ function MncStock(): React.JSX.Element {
                 ) : (
                   <div className="overflow-hidden rounded-[10px] bg-white" style={{ border: `1px solid ${V.edge}` }}>
                     {outs.map((o, i) => (
-                      <div key={String(o.id)} className="flex items-center gap-3 px-3 py-2 text-[12px]" style={{ borderBottom: '1px solid #F1EFF7' }}>
+                      <div key={String(o.id)} style={{ borderBottom: '1px solid #F1EFF7' }}>
+                      <div className="flex items-center gap-3 px-3 py-2 text-[12px]">
                         <span className="doc-ref w-6 text-[11px] font-semibold" style={{ color: V.faint }}>{i + 1}</span>
                         <span className="doc-ref w-24 font-semibold">{formatDate(String(o.out_date))}</span>
                         <span className="doc-ref w-32 text-right font-bold text-[#3D3179]">{q3(Number(o.qty) || 0)} {String(o.uom || uom)}</span>
                         <span className="min-w-0 flex-1 truncate font-semibold" style={{ color: V.muted }} title={String(o.note || '')}>{String(o.note || '—')}</span>
-                        <span className="text-[10.5px] font-bold" style={{ color: o.gate_entry_no ? '#0B6B45' : V.faint }}>
-                          {o.gate_entry_no ? `Gate out ${String(o.gate_entry_no)}` : 'gate out — to link'}
-                        </span>
+                        {o.gate_entry_id ? (
+                          <span className="text-[10.5px] font-bold" style={{ color: '#0B6B45' }}>Gate out {String(o.gate_entry_no || '')}</span>
+                        ) : (
+                          // Typed by hand: link it to (or change / take off) any gate out.
+                          <button
+                            type="button"
+                            onClick={() => void openLink(Number(o.id))}
+                            title={o.gate_link_id ? 'Change or take off the linked gate out' : 'Link this stock out to its gate out entry'}
+                            className="rounded-[5px] border px-2 py-0.5 text-[10.5px] font-bold hover:bg-[#F4F1FB]"
+                            style={{ color: o.gate_link_id ? '#0B6B45' : '#3D3179', borderColor: o.gate_link_id ? '#BFE3CB' : '#D9D2F0' }}
+                          >
+                            {o.gate_link_id ? `Gate out ${String(o.gate_entry_no || '')}${o.link_tanker_no ? ` · ${String(o.link_tanker_no)}` : ''}` : 'Link gate out'}
+                          </button>
+                        )}
                         <button
                           type="button"
                           title="Delete this stock out — the quantity is the party's again"
@@ -7596,6 +7630,58 @@ function MncStock(): React.JSX.Element {
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
+                      </div>
+                      {linkOut === Number(o.id) && (
+                        <div className="mx-3 mb-2 rounded-[8px] border bg-[#FAF9FE] p-2" style={{ borderColor: '#D9D2F0' }}>
+                          <div className="mb-1.5 flex items-center gap-2">
+                            <input
+                              autoFocus
+                              value={gateQ}
+                              onChange={(e) => setGateQ(e.target.value)}
+                              placeholder="Search gate no, tanker, party, product, qty"
+                              className="h-8 flex-1 rounded-[6px] border px-2 text-[12px] font-semibold"
+                            />
+                            {!!o.gate_link_id && (
+                              <button type="button" onClick={() => void doLink(Number(o.id), null)} className="h-8 rounded-[6px] border px-2.5 text-[11px] font-bold text-[#B3261E]">
+                                Take the link off
+                              </button>
+                            )}
+                            <button type="button" onClick={() => setLinkOut(null)} className="h-8 rounded-[6px] border px-2.5 text-[11px] font-bold">
+                              Close
+                            </button>
+                          </div>
+                          <div className="max-h-[260px] overflow-y-auto rounded-[6px] bg-white" style={{ border: '1px solid #EEEAF8' }}>
+                            {gateChoices == null ? (
+                              <div className="px-3 py-3 text-[12px] font-semibold" style={{ color: V.muted }}>Loading gate outs…</div>
+                            ) : (
+                              (() => {
+                                const q = gateQ.trim().toLowerCase()
+                                const list = gateChoices.filter((g) =>
+                                  !q || [g.gate_entry_no, g.tanker_no, g.party, g.product_name, g.received_qty].some((x) => String(x ?? '').toLowerCase().includes(q))
+                                )
+                                if (!list.length) return <div className="px-3 py-3 text-[12px] font-semibold" style={{ color: V.muted }}>No gate out matches.</div>
+                                return list.slice(0, 100).map((g) => (
+                                  <button
+                                    key={String(g.id)}
+                                    type="button"
+                                    onClick={() => void doLink(Number(o.id), Number(g.id))}
+                                    className="flex w-full items-center gap-3 px-3 py-1.5 text-left text-[12px] hover:bg-[#F4F1FB]"
+                                    style={{ borderBottom: '1px solid #F4F2FA' }}
+                                  >
+                                    <span className="doc-ref w-24 font-bold text-[#3D3179]">{String(g.gate_entry_no || '')}</span>
+                                    <span className="doc-ref w-24 font-semibold">{formatDate(String(g.out_date || ''))}</span>
+                                    <span className="w-28 truncate font-semibold">{String(g.tanker_no || '')}</span>
+                                    <span className="doc-ref w-24 text-right font-bold">{g.received_qty != null ? `${q3(Number(g.received_qty) || 0)} ${String(g.uom || 'MT')}` : '—'}</span>
+                                    <span className="min-w-0 flex-1 truncate font-semibold" style={{ color: V.muted }}>
+                                      {[g.party, g.product_name].filter(Boolean).map(String).join(' · ')}
+                                    </span>
+                                  </button>
+                                ))
+                              })()
+                            )}
+                          </div>
+                        </div>
+                      )}
                       </div>
                     ))}
                     <div className="flex items-center gap-3 bg-[#F3F0FC] px-3 py-2 text-[11.5px] font-extrabold text-[#3D3179]">

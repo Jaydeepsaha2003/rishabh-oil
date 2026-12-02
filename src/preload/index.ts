@@ -203,6 +203,8 @@ const api = {
     outs: (range?: { from?: string; to?: string }): Promise<Row[]> => ipcRenderer.invoke('consignment:outs:list', { range }),
     outCreate: (values: Row): Promise<{ id: number }> => ipcRenderer.invoke('consignment:outCreate', { values }),
     outDelete: (id: number): Promise<{ id: number }> => ipcRenderer.invoke('consignment:outDelete', { id }),
+    outGateChoices: (): Promise<Row[]> => ipcRenderer.invoke('consignment:outGateChoices'),
+    outLink: (id: number, gateId: number | null): Promise<{ id: number }> => ipcRenderer.invoke('consignment:outLink', { id, gateId }),
     pending: (): Promise<Row[]> => ipcRenderer.invoke('consignment:pending'),
     lots: (supplierId?: number, productId?: number): Promise<Row[]> =>
       ipcRenderer.invoke('consignment:lots', { supplierId, productId }),

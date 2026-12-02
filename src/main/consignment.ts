@@ -250,6 +250,13 @@ async function ensureOuts(): Promise<void> {
     gate_entry_id INTEGER,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
   )`)
+  // A stock out typed by hand, linked afterwards to the gate out it left on.
+  // Kept apart from gate_entry_id, which the MNC gate-out sync owns (and
+  // deletes the out of when the entry is not an MNC stock out).
+  const cols = await getClient().execute('PRAGMA table_info(consignment_outs)')
+  if (!cols.rows.some((r) => String(r.name) === 'gate_link_id')) {
+    await getClient().execute('ALTER TABLE consignment_outs ADD COLUMN gate_link_id INTEGER')
+  }
   outsReady = true
 }
 
@@ -266,11 +273,49 @@ export async function listConsignmentOuts(range?: { from?: string; to?: string }
     args.push(String(range.to))
   }
   const res = await getClient().execute({
-    sql: `SELECT co.*, ge.gate_entry_no FROM consignment_outs co LEFT JOIN gate_entries ge ON ge.id = co.gate_entry_id
+    sql: `SELECT co.*, COALESCE(ge.gate_entry_no, gl.gate_entry_no) AS gate_entry_no, gl.tanker_no AS link_tanker_no
+            FROM consignment_outs co
+            LEFT JOIN gate_entries ge ON ge.id = co.gate_entry_id
+            LEFT JOIN gate_entries gl ON gl.id = co.gate_link_id
            WHERE ${where.join(' AND ')} ORDER BY co.out_date DESC, co.id DESC`,
     args
   })
   return toPlain(res)
+}
+
+/** Gate outs a hand-typed stock out can be linked to — any completed one not already linked. */
+export async function gateOutsForLink(): Promise<Row[]> {
+  await ensureOuts()
+  return toPlain(
+    await getClient().execute(`
+      SELECT ge.id, ge.gate_entry_no, COALESCE(ge.out_date, ge.entry_date) AS out_date, ge.tanker_no, ge.received_qty, ge.uom,
+             COALESCE(cu.name, s.name, ge.person, '') AS party, p.name AS product_name
+        FROM gate_entries ge
+        LEFT JOIN customers cu ON cu.id = ge.customer_id
+        LEFT JOIN suppliers s ON s.id = ge.supplier_id
+        LEFT JOIN products p ON p.id = ge.oil_type_id
+       WHERE ge.direction = 'out' AND ge.rejected_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM consignment_outs x WHERE x.gate_entry_id = ge.id OR x.gate_link_id = ge.id)
+       ORDER BY COALESCE(ge.out_date, ge.entry_date) DESC, ge.id DESC
+       LIMIT 500`)
+  )
+}
+
+/** Link a hand-typed stock out to a gate out (null takes the link off). The quantity stays as typed. */
+export async function linkConsignmentOut(id: number, gateId: number | null): Promise<{ id: number }> {
+  await ensureOuts()
+  const c = getClient()
+  const o = toPlain(await c.execute({ sql: 'SELECT * FROM consignment_outs WHERE id = ? AND company_id = ?', args: [n(id), getActiveCompanyId()] }))[0]
+  if (!o) throw new Error('Stock out not found')
+  if (o.gate_entry_id) throw new Error('This stock out came from its own Gate Out — it is linked already')
+  if (gateId) {
+    const g = toPlain(await c.execute({ sql: "SELECT id FROM gate_entries WHERE id = ? AND direction = 'out' AND rejected_at IS NULL", args: [n(gateId)] }))[0]
+    if (!g) throw new Error('That gate out was not found')
+    const taken = (await c.execute({ sql: 'SELECT id FROM consignment_outs WHERE (gate_entry_id = ? OR gate_link_id = ?) AND id <> ?', args: [n(gateId), n(gateId), n(id)] })).rows[0]
+    if (taken) throw new Error('That gate out is already linked to another stock out')
+  }
+  await c.execute({ sql: 'UPDATE consignment_outs SET gate_link_id = ? WHERE id = ?', args: [gateId ? n(gateId) : null, n(id)] })
+  return { id: n(id) }
 }
 
 export async function createConsignmentOut(v: Row): Promise<{ id: number }> {

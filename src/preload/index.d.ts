@@ -148,6 +148,8 @@ export interface Api {
     outs: (range?: { from?: string; to?: string }) => Promise<Row[]>
     outCreate: (values: Row) => Promise<{ id: number }>
     outDelete: (id: number) => Promise<{ id: number }>
+    outGateChoices: () => Promise<Row[]>
+    outLink: (id: number, gateId: number | null) => Promise<{ id: number }>
     pending: () => Promise<Row[]>
     lots: (supplierId?: number, productId?: number) => Promise<Row[]>
     create: (values: Row) => Promise<{ id: number }>
