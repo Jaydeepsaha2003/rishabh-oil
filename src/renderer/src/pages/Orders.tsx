@@ -10329,12 +10329,27 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
               const loaded = gp.reduce((t, p) => t + (Number(p.loaded_qty) || 0), 0)
               const short = Math.round((loaded - total) * 1000) / 1000
               const sum = Math.round(gp.reduce((t, p) => t + (Number(shares[String(p.id)]) || 0), 0) * 1000) / 1000
+              // Not chosen yet: the boxes stay empty (the shortage is shared in
+              // proportion only if it is saved that way).
+              const chosen = !!actionForm.part_received
               const r3 = (v: number): string => String(Math.round(v * 1000) / 1000)
               // One invoice's received qty typed: its part's total follows.
+              // Every invoice received in full — where typing starts from.
+              const full = (): { ps: Record<string, string>; is: Record<string, Record<string, string>> } => {
+                const ps: Record<string, string> = {}
+                const is: Record<string, Record<string, string>> = {}
+                for (const p of gp) {
+                  const invs = tankerInvoices(p)
+                  ps[String(p.id)] = r3(Number(p.loaded_qty) || 0)
+                  if (invs.length > 1) is[String(p.id)] = Object.fromEntries(invs.map((i) => [String(i.order_id), r3(i.qty)]))
+                }
+                return { ps, is }
+              }
               const setInv = (pid: string, oid: string | null, v: string): void =>
                 setActionForm((f) => {
-                  const ps = { ...partShares(actionRow) }
-                  const is = { ...invShares(actionRow) }
+                  const base = f.part_received ? { ps: partShares(actionRow), is: invShares(actionRow) } : full()
+                  const ps = { ...base.ps }
+                  const is = { ...base.is }
                   if (oid == null) {
                     ps[pid] = v
                     delete is[pid]
@@ -10365,8 +10380,8 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
                 const co = companies.find((c) => Number(c.id) === Number(p.company_id))
                 const head = `${String(p.supplier_name || '')} · ${String(p.bargain_no || '')}`
                 if (invs.length > 1)
-                  return invs.map((i) => ({ pid: String(p.id), oid: String(i.order_id) as string | null, head, inv: i.invoice_no, co: String(co?.name || ''), qty: i.qty, v: inv[String(p.id)]?.[String(i.order_id)] ?? '' }))
-                return [{ pid: String(p.id), oid: null as string | null, head, inv: invs[0]?.invoice_no || String(p.invoice_no || '') || 'Not invoiced', co: String(co?.name || ''), qty: Number(p.loaded_qty) || 0, v: shares[String(p.id)] ?? '' }]
+                  return invs.map((i) => ({ pid: String(p.id), oid: String(i.order_id) as string | null, head, inv: i.invoice_no, co: String(co?.name || ''), qty: i.qty, v: chosen ? (inv[String(p.id)]?.[String(i.order_id)] ?? '') : '' }))
+                return [{ pid: String(p.id), oid: null as string | null, head, inv: invs[0]?.invoice_no || String(p.invoice_no || '') || 'Not invoiced', co: String(co?.name || ''), qty: Number(p.loaded_qty) || 0, v: chosen ? (shares[String(p.id)] ?? '') : '' }]
               })
               return (
                 <div className="overflow-hidden rounded-[6px] border border-[#C6DAF0] bg-white">
@@ -10375,9 +10390,14 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
                       Received per invoice · {rows.length} invoices · loaded {formatNum(loaded)} · shortage {formatNum(short)} {String(actionRow.uom || 'MT')}
                     </span>
                     <button type="button" onClick={() => setActionForm((p) => ({ ...p, part_received: null, invoice_received: null }))} className="text-[11px] font-bold text-[#1B4E82] hover:underline">
-                      Split in proportion
+                      {chosen ? 'Clear' : ''}
                     </button>
                   </div>
+                  {!chosen && short > 0.0005 && (
+                    <div className="border-b border-[#EFF3EE] bg-[#FFF8EA] px-3 py-1.5 text-[11px] font-bold text-[#8A5300]">
+                      Pick the invoice the {formatNum(short)} {String(actionRow.uom || 'MT')} shortage goes on (Shortage here), or type each invoice's received qty. Left as it is, it is shared in proportion.
+                    </div>
+                  )}
                   {rows.map((r) => {
                     const got = Number(r.v)
                     const sh = String(r.v) === '' ? 0 : Math.round((r.qty - got) * 1000) / 1000
@@ -10401,14 +10421,14 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
                         >
                           Shortage here
                         </button>
-                        <Input type="number" className="h-8 w-28 text-right" value={String(r.v)} onChange={(e) => setInv(r.pid, r.oid, e.target.value)} />
+                        <Input type="number" className="h-8 w-28 text-right" placeholder={formatNum(r.qty)} value={String(r.v)} onChange={(e) => setInv(r.pid, r.oid, e.target.value)} />
                       </div>
                     )
                   })}
                   {short < -0.0005 && (
                     <div className="bg-[#FDF3F2] px-3 py-1.5 text-[11px] font-bold text-[#B3261E]">More received than the lorry loaded ({formatNum(loaded)}) — check the received qty.</div>
                   )}
-                  {Math.abs(sum - total) > 0.0005 && (
+                  {chosen && Math.abs(sum - total) > 0.0005 && (
                     <div className="bg-[#FDF3F2] px-3 py-1.5 text-[11px] font-bold text-[#B3261E]">The invoices add up to {formatNum(sum)}, not {formatNum(total)}.</div>
                   )}
                 </div>
