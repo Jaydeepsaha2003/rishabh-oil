@@ -1677,12 +1677,70 @@ function shortagePct(v: Row): number | null {
 // Negative, because it is money coming BACK off what the transporter is owed:
 // their freight line and this debit note sit under the same bill, and the bill
 // nets to what is actually payable.
-export async function postSaleShortageDebit(saleId: number): Promise<number> {
+// THE ALLOWANCE IS THE WHOLE INVOICE'S (one lorry, one tolerance): every line
+// of the invoice is judged together and the shortage beyond goes on as ONE line,
+// on the invoice's first line that carries the transporter. A line over-received
+// nets a line under. renderer lib/saleShortage.ts invoiceShortages is the same rule.
+export async function postSaleShortageDebit(saleId: number, dry = false): Promise<number> {
   const c = getClient()
+  const me = (await c.execute({ sql: 'SELECT invoice_group, company_id FROM sales WHERE id = ?', args: [saleId] })).rows[0] as unknown as Row | undefined
+  if (!me) return 0
+  const lines = me.invoice_group
+    ? ((await c.execute({
+        sql: `SELECT s.*, sb.allowed_shortage_pct AS bargain_allowed_shortage_pct
+                FROM sales s LEFT JOIN sales_bargains sb ON sb.id = s.sales_bargain_id
+               WHERE s.invoice_group = ? AND s.company_id = ? ORDER BY s.id`,
+        args: [String(me.invoice_group), n(me.company_id)]
+      })).rows as unknown as Row[])
+    : []
+  if (lines.length < 2) return postLineShortageDebit(saleId, dry)
+  const ids = lines.map((l) => n(l.id))
+  const ph = ids.map(() => '?').join(',')
+  // A shortage already claimed (debit note, bill, write-off) stays as it is.
+  const claimed = (await c.execute({
+    sql: `SELECT 1 FROM transporter_ledger WHERE sale_id IN (${ph}) AND entry_type = 'shortage_penalty'
+            AND (note_id IS NOT NULL OR bill_id IS NOT NULL OR waived_at IS NOT NULL) LIMIT 1`,
+    args: ids
+  })).rows.length
+  if (claimed) return 0
+  if (!dry) await c.execute({ sql: `DELETE FROM transporter_ledger WHERE sale_id IN (${ph}) AND entry_type = 'shortage_penalty'`, args: ids })
+  const judged = lines.filter(
+    (l) => String(l.freight_term) === 'DLD' && l.received_qty != null && n(l.is_trading) !== 1 && n(l.qty) > 0 && l.transporter_id && n(l.deduct_freight) !== 1
+  )
+  if (!judged.length) return 0
+  let pool = 0
+  for (const l of judged) pool += (n(l.qty) * (await allowedShortagePct(l))) / 100
+  const shortage = Math.max(0, judged.reduce((t, l) => t + n(l.qty) - n(l.received_qty), 0))
+  const excess = Math.max(0, shortage - pool)
+  const pos = judged.reduce((t, l) => t + Math.max(0, n(l.qty) - n(l.received_qty)), 0)
+  // Each short line's share of the excess at its own rate.
+  const charge = round2(pos > 0 ? judged.reduce((t, l) => t + (excess * Math.max(0, n(l.qty) - n(l.received_qty))) / pos * n(l.rate), 0) : 0)
+  if (charge <= 0.004 || dry) return charge > 0.004 ? charge : 0
+  const anchor = judged[0]
+  const pct = await allowedShortagePct(anchor)
   await c.execute({
-    sql: "DELETE FROM transporter_ledger WHERE sale_id = ? AND entry_type = 'shortage_penalty'",
-    args: [saleId]
+    sql: `INSERT INTO transporter_ledger (transporter_id, sale_id, entry_date, entry_type, amount, note, company_id)
+          VALUES (?, ?, ?, 'shortage_penalty', ?, ?, ?)`,
+    args: [
+      n(anchor.transporter_id),
+      n(anchor.id),
+      anchor.unloaded_date || anchor.sale_date || null,
+      -charge,
+      `Oil shortage ${excess.toFixed(3)} ${String(anchor.uom || '')} beyond ${pct}% tolerance (whole invoice)`,
+      n(anchor.company_id) || getActiveCompanyId()
+    ]
   })
+  return charge
+}
+
+// A one-line invoice: judged on its own.
+async function postLineShortageDebit(saleId: number, dry = false): Promise<number> {
+  const c = getClient()
+  if (!dry)
+    await c.execute({
+      sql: "DELETE FROM transporter_ledger WHERE sale_id = ? AND entry_type = 'shortage_penalty'",
+      args: [saleId]
+    })
   const r = await c.execute({
     sql: `SELECT s.*, sb.allowed_shortage_pct AS bargain_allowed_shortage_pct
             FROM sales s LEFT JOIN sales_bargains sb ON sb.id = s.sales_bargain_id
@@ -1710,6 +1768,7 @@ export async function postSaleShortageDebit(saleId: number): Promise<number> {
   const excess = Math.max(0, shortage - (dispatched * pct) / 100)
   const charge = round2(excess * n(row.rate))
   if (charge <= 0.004) return 0
+  if (dry) return charge
 
   await c.execute({
     sql: `INSERT INTO transporter_ledger (transporter_id, sale_id, entry_date, entry_type, amount, note, company_id)

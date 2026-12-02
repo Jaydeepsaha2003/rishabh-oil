@@ -422,16 +422,16 @@ export function AccountingChecks(): React.JSX.Element {
     const ids = ssFindings.map((x) => Number(x.sale_id))
     if (!ids.length) return
     const ok = window.confirm(
-      `Put the oil-shortage line back on ${ids.length} FOR invoice${ids.length === 1 ? '' : 's'}?
+      `Re-work the oil-shortage line on ${ids.length} FOR invoice${ids.length === 1 ? '' : 's'}?
 
 ` +
-        'Each goes on the transporter at the shortage beyond the allowed transit loss x the sale rate, as the unload books it today. A registered transporter’s is claimed on a debit note; an unregistered one’s only while its freight is unbilled. No voucher changes. Each is logged first.'
+        'Each invoice gets ONE line: the shortage beyond 0.2% of the whole invoice, at the sale rate, as the unload books it today (its old line-by-line lines are replaced). A registered transporter’s is claimed on a debit note; an unregistered one’s only while its freight is unbilled. No voucher changes. Each is logged first.'
     )
     if (!ok) return
     setFixingSaleShort(true)
     try {
       const r = await window.api.repairs.fixSaleShortageLost(ids)
-      toast.success(`Shortage line put back on ${r.fixed} invoice${r.fixed === 1 ? '' : 's'}`)
+      toast.success(`Shortage line put right on ${r.fixed} invoice${r.fixed === 1 ? '' : 's'}`)
       await load()
     } catch (e) {
       toast.error((e as Error).message)
@@ -1318,13 +1318,13 @@ export function AccountingChecks(): React.JSX.Element {
       </Section>
 
       <Section
-        title="Sale shortage lines missing (freight outward)"
+        title="Sale shortage lines to put right (freight outward)"
         count={ssFindings.length}
         tone={ssFindings.length ? 'warn' : 'ok'}
         note={
           ssFindings.length
-            ? 'Recording a FOR delivery’s received qty wrote its oil-shortage line, then re-posting the freight cleared it — so freight outward showed no shortage where freight inward does. Put each back as the unload books it now: the shortage beyond the allowed transit loss, at the sale rate. Registered transporters claim it on a debit note; an unregistered one’s only while its freight is not on a bill.'
-            : 'Every FOR delivery received short has its shortage line.'
+            ? 'The allowance (0.2%) is the whole invoice’s: one lorry, one tolerance, a line over-received netting a line under. Invoices whose oil-shortage line is missing (a freight re-post cleared it) or was worked out line by line (KRFL/575 read 8.702 MT short) are re-worked as the unload books them now. One already on a debit note, bill or write-off is left alone.'
+            : 'Every FOR delivery’s shortage line agrees with its whole-invoice allowance.'
         }
       >
         <table className="w-full border-collapse">
@@ -1336,6 +1336,7 @@ export function AccountingChecks(): React.JSX.Element {
               <th className={cn(th, 'text-right')}>Received</th>
               <th className={cn(th, 'text-right')}>Allowed %</th>
               <th className={cn(th, 'text-right')}>Deductible</th>
+              <th className={cn(th, 'text-right')}>Now</th>
               <th className={cn(th, 'text-right')}>Shortage line</th>
             </tr>
           </thead>
@@ -1348,7 +1349,8 @@ export function AccountingChecks(): React.JSX.Element {
                 <td className={cn(td, 'text-right tabular-nums')}>{Number(x.received).toFixed(3)}</td>
                 <td className={cn(td, 'text-right tabular-nums')}>{Number(x.pct)}%</td>
                 <td className={cn(td, 'text-right tabular-nums')}>{Number(x.excess).toFixed(3)}</td>
-                <td className={cn(td, 'text-right tabular-nums text-red-700')}>−{formatINR(Number(x.charge))}</td>
+                <td className={cn(td, 'text-right tabular-nums text-muted-foreground')}>{Number(x.current) > 0 ? `−${formatINR(Number(x.current))}` : 'none'}</td>
+                <td className={cn(td, 'text-right tabular-nums text-red-700')}>{Number(x.charge) > 0 ? `−${formatINR(Number(x.charge))}` : 'none'}</td>
               </tr>
             ))}
           </tbody>
@@ -1357,7 +1359,7 @@ export function AccountingChecks(): React.JSX.Element {
           <span className="text-[12.5px] text-muted-foreground">{ssFindings.length} invoice{ssFindings.length === 1 ? '' : 's'}</span>
           <Button className="ml-auto gap-1.5" disabled={!ssFindings.length || fixingSaleShort} onClick={() => void fixSaleShort()}>
             {fixingSaleShort && <Loader2 className="h-4 w-4 animate-spin" />}
-            Put back {ssFindings.length}
+            Put right {ssFindings.length}
           </Button>
         </div>
       </Section>

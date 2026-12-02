@@ -1718,35 +1718,52 @@ export async function fixNettedFreight(lineIds: number[]): Promise<{ fixed: numb
   })
 }
 
-// ── SALE SHORTAGE LINES LOST ON A FREIGHT RE-POST ──────────────────────────
+// ── SALE SHORTAGE LINES LOST ON A FREIGHT RE-POST, OR WORKED OUT LINE BY LINE ──
+// Also: an invoice of several lines was judged line by line, so a line
+// over-received next to one under read as a huge shortage (KRFL/575). Re-worked
+// on the whole invoice's allowance; one already claimed is left alone.────────────────────────
 // Recording a FOR delivery's received qty wrote its shortage line and then
 // re-posted the freight, which cleared every transporter line of the sale —
 // the shortage with it. Put back by the same rule the unload uses (unregistered
 // transporters: only while the freight is not on a bill yet).
 async function scanSaleShortageLost(): Promise<Row[]> {
+  // One row per INVOICE (its first line): the allowance is the whole invoice's.
   const r = await getClient().execute(`
-    SELECT s.id AS sale_id, s.invoice_no, s.qty, s.received_qty, s.rate, s.uom, t.name AS transporter,
+    SELECT s.id AS sale_id, s.invoice_no, s.uom, t.name AS transporter,
+           (SELECT COALESCE(-SUM(l.amount), 0) FROM transporter_ledger l JOIN sales y ON y.id = l.sale_id
+             WHERE l.entry_type = 'shortage_penalty' AND y.company_id = s.company_id
+               AND (y.invoice_group = s.invoice_group OR y.id = s.id)) AS current_charge,
+           (SELECT SUM(x.qty) FROM sales x WHERE x.invoice_group = s.invoice_group AND x.company_id = s.company_id) AS qty,
+           (SELECT SUM(x.received_qty) FROM sales x WHERE x.invoice_group = s.invoice_group AND x.company_id = s.company_id) AS received_qty,
            COALESCE(s.allowed_shortage_pct, sb.allowed_shortage_pct) AS pct
       FROM sales s
       LEFT JOIN sales_bargains sb ON sb.id = s.sales_bargain_id
       LEFT JOIN transporters t ON t.id = s.transporter_id
-     WHERE s.freight_term = 'DLD' AND s.received_qty IS NOT NULL AND s.received_qty < s.qty - 0.0005
+     WHERE s.freight_term = 'DLD' AND s.received_qty IS NOT NULL
+       AND s.id = (SELECT MIN(x.id) FROM sales x WHERE x.company_id = s.company_id AND (x.invoice_group = s.invoice_group OR (s.invoice_group IS NULL AND x.id = s.id)))
        AND s.transporter_id IS NOT NULL AND COALESCE(s.deduct_freight, 0) = 0 AND COALESCE(s.is_trading, 0) = 0
-       AND NOT EXISTS (SELECT 1 FROM transporter_ledger l WHERE l.sale_id = s.id AND l.entry_type = 'shortage_penalty')
+       -- One already claimed (debit note, bill, write-off) is left alone.
+       AND NOT EXISTS (SELECT 1 FROM transporter_ledger l JOIN sales y ON y.id = l.sale_id
+                        WHERE l.entry_type = 'shortage_penalty' AND y.company_id = s.company_id
+                          AND (y.invoice_group = s.invoice_group OR y.id = s.id)
+                          AND (l.note_id IS NOT NULL OR l.bill_id IS NOT NULL OR l.waived_at IS NOT NULL))
        -- An unregistered transporter's shortage comes off their bill, so not once it is booked;
        -- a registered one's goes on a debit note, bill or no bill.
        AND (COALESCE(t.gst_registration, 'registered') <> 'unregistered'
             OR NOT EXISTS (SELECT 1 FROM transporter_ledger l WHERE l.sale_id = s.id AND l.bill_id IS NOT NULL))
      ORDER BY s.sale_date, s.id`)
   const def = Number((await (await import('./repos')).getSetting('allowed_shortage_pct')) ?? '0') || 0
+  const { postSaleShortageDebit } = await import('./sales')
   const out: Row[] = []
   for (const x of r.rows) {
     const qty = Number(x.qty)
     const pct = x.pct == null || x.pct === '' ? def : Number(x.pct)
+    // Worked out exactly as the unload books it, without writing.
+    const charge = await postSaleShortageDebit(Number(x.sale_id), true)
+    // Missing, or not what the whole invoice's allowance gives.
+    if (Math.abs(charge - Number(x.current_charge || 0)) <= 0.5) continue
     const excess = Math.max(0, qty - Number(x.received_qty) - (qty * pct) / 100)
-    const charge = Math.round(excess * Number(x.rate) * 100) / 100
-    if (charge <= 0.004) continue
-    out.push({ sale_id: Number(x.sale_id), invoice_no: x.invoice_no, transporter: x.transporter, qty, received: Number(x.received_qty), pct, excess: Math.round(excess * 1000) / 1000, charge })
+    out.push({ sale_id: Number(x.sale_id), invoice_no: x.invoice_no, transporter: x.transporter, qty, received: Number(x.received_qty), pct, excess: Math.round(excess * 1000) / 1000, charge, current: Number(x.current_charge || 0) })
   }
   return out
 }
@@ -1767,7 +1784,19 @@ export async function fixSaleShortageLost(saleIds: number[]): Promise<{ fixed: n
     for (const id of wanted) {
       await getClient().execute({
         sql: 'INSERT OR IGNORE INTO accounting_repair_log(repair_key, entry_id, before_json) VALUES (?, ?, ?)',
-        args: [`sale-shortage-lost-v1:${id}`, id, JSON.stringify(allowed.get(id))]
+        args: [
+          `sale-shortage-v2:${id}`,
+          id,
+          JSON.stringify({
+            ...allowed.get(id),
+            // The shortage lines it had, before.
+            lines: (await getClient().execute({
+              sql: `SELECT l.* FROM transporter_ledger l JOIN sales y ON y.id = l.sale_id JOIN sales s ON s.id = ?
+                     WHERE l.entry_type = 'shortage_penalty' AND y.company_id = s.company_id AND (y.invoice_group = s.invoice_group OR y.id = s.id)`,
+              args: [id]
+            })).rows
+          })
+        ]
       })
       await postSaleShortageDebit(id)
     }

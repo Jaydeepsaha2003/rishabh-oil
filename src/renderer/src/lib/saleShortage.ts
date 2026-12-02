@@ -89,6 +89,37 @@ export function saleShortage(line: Record<string, any>, defaultPct: unknown): Sa
   }
 }
 
+// THE ALLOWANCE IS THE WHOLE INVOICE'S — one lorry, one tolerance (the user's
+// rule): 0.2% of everything dispatched on it against everything that did not
+// arrive, a line over-received netting a line under. The part beyond is shared
+// over the lines that came in short, in proportion to their shortfall, so each
+// is charged at its own rate. Same as sales.ts postSaleShortageDebit.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function invoiceShortages(lines: Record<string, any>[], defaultPct: unknown): SaleShortage[] {
+  const each = lines.map((l) => saleShortage(l, defaultPct))
+  const ap = each.filter((s) => s.applies)
+  if (!ap.length) return each
+  const shortage = Math.max(0, ap.reduce((t, s) => t + s.dispatched - s.received, 0))
+  const pool = ap.reduce((t, s) => t + (s.dispatched * s.pct) / 100, 0)
+  const excess = Math.max(0, shortage - pool)
+  const pos = ap.reduce((t, s) => t + Math.max(0, s.dispatched - s.received), 0)
+  return each.map((s) => {
+    if (!s.applies) return s
+    const share = pos > 0 ? Math.max(0, s.dispatched - s.received) / pos : 0
+    const lineShort = shortage * share
+    const lineExcess = excess * share
+    return {
+      ...s,
+      shortage: lineShort,
+      allowedQty: lineShort - lineExcess,
+      excessQty: lineExcess,
+      deductible: lineExcess * s.rate,
+      freightForgone: lineShort * s.freightRate,
+      within: excess <= 0.0000005
+    }
+  })
+}
+
 export const BASIS_LABEL: Record<ShortageBasis, string> = {
   invoice: 'agreed on this invoice',
   bargain: 'from the sales bargain',

@@ -97,7 +97,7 @@ import { DatePicker } from '@/components/ui/date-picker'
 import { convertQty, errText, formatDate, formatINR, formatNum, todayISO, utcStampLocal, activityStamp } from '@/lib/format'
 import { ExcelButton } from '@/components/ExcelButton'
 import { downloadSkuRateExcel, parseSkuRateExcel, caseMT } from '@/lib/skuRateExcel'
-import { BASIS_LABEL, saleShortage } from '@/lib/saleShortage'
+import { BASIS_LABEL, invoiceShortages, saleShortage } from '@/lib/saleShortage'
 import { ShortageWorkings, type ShortageLine } from '@/components/ShortageWorkings'
 import type { ShortageAsk } from '@/components/ShortageNoteDialog'
 import { useLiveRefresh } from '@/lib/useLiveRefresh'
@@ -2519,11 +2519,12 @@ function SalesTab({
                 // say about its delivery. It hangs off the FOR tag — one place
                 // to look, rather than a figure on the invoice row repeated on
                 // each line beneath it.
+                const invSh = invoiceShortages(inv.lines, defaultShortagePct)
                 const shortLines: ShortageLine[] = inv.lines
-                  .map((r) => ({
+                  .map((r, ri) => ({
                     product: String(r.product_name || 'Item'),
                     uom: String(r.uom || ''),
-                    s: saleShortage(r, defaultShortagePct)
+                    s: invSh[ri]
                   }))
                   .filter((l) => l.s.applies && l.s.shortage > 0.0000005)
                 const invDue = shortLines.reduce((t, l) => t + (l.s.within ? 0 : l.s.deductible), 0)
@@ -3135,9 +3136,9 @@ function SalesTab({
                       )
                     })()}
 
-                    {!__WEB__ && !unloadOnly && !tdsOnly && isOpen && inv.lines.map((r) => {
+                    {!__WEB__ && !unloadOnly && !tdsOnly && isOpen && inv.lines.map((r, ri) => {
                       const inStock = stock[r.product_id as number]?.stock ?? 0
-                      const sh = saleShortage(r, defaultShortagePct)
+                      const sh = invoiceShortages(inv.lines, defaultShortagePct)[ri]
                       return (
                         <TableRow key={r.id as number} className="bg-muted/30">
                           <TableCell />
@@ -5106,7 +5107,14 @@ function SalesTab({
               // the delivery it is recording is a normal one or one somebody
               // will have to make a claim about. Quantities only — this desk is
               // shown no rates and no values, and that does not change here.
-              const sh = saleShortage({ ...l, received_qty: raw === '' || raw == null ? null : Number(raw) }, defaultShortagePct)
+              // The allowance is the whole invoice's, judged on every line as typed.
+              const sh = invoiceShortages(
+                (unloadInv?.lines || []).map((x) => {
+                  const v = unloadQty[String(x.id)]
+                  return { ...x, received_qty: v === '' || v == null ? null : Number(v) }
+                }),
+                defaultShortagePct
+              )[li]
               return (
                 <div key={String(l.id)} className="grid grid-cols-[minmax(0,1fr)_78px_92px_72px_72px] items-center gap-2 border-b px-3 py-1.5 last:border-0">
                   <span className="min-w-0 truncate text-[13px]">{l.product_name}</span>
@@ -5362,10 +5370,11 @@ function SalesTab({
                 // THE SHORTAGE IN QTY AND RUPEES — total, allowed transit loss, deductible;
                 // each at the line's rate, without and with its GST.
                 const sum = { short: [0, 0, 0], allowed: [0, 0, 0], ded: [0, 0, 0] }
-                for (const l of recLines) {
-                  const sh = saleShortage(l, defaultShortagePct)
+                const pooled = invoiceShortages(recLines, defaultShortagePct)
+                for (const [li, l] of recLines.entries()) {
+                  const sh = pooled[li]
                   const g = 1 + (Number(l.gst_pct) || 0) / 100
-                  const allowed = Math.min(sh.shortage, sh.allowedQty)
+                  const allowed = Math.max(0, sh.shortage - sh.excessQty)
                   const add = (k: keyof typeof sum, q: number): void => {
                     sum[k][0] += q
                     sum[k][1] += q * sh.rate
