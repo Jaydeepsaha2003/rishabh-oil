@@ -5760,12 +5760,14 @@ function SalesBargainsTab({ onOpenSale, onOpenVoucher }: { onOpenSale?: (id: num
   const [mobileParty, setMobileParty] = useState<string | null>(null)
   // Period register range — defaults to the current month. Opening / Addition /
   // Dispatch / Balance are computed relative to this range.
-  const [dateFrom, setDateFrom] = useState(monthStartISO())
-  const [dateTo, setDateTo] = useState(todayISO())
+  // Alt+F2 broadcasts a period from anywhere — started on, not switched to
+  // after a first load on this month (which loaded the page twice).
+  const globalRange = useGlobalDateRange()
+  const startRange = globalRangeAppliesTo(globalRange, 'salesBargains')
+  const [dateFrom, setDateFrom] = useState(startRange ? globalRange.from : monthStartISO())
+  const [dateTo, setDateTo] = useState(startRange ? globalRange.to : todayISO())
   const F = dateFrom || '0000-01-01'
   const T = dateTo || todayISO()
-  // Alt+F2 broadcasts a period from anywhere.
-  const globalRange = useGlobalDateRange()
   useEffect(() => {
     if (globalRangeAppliesTo(globalRange, 'salesBargains')) { setDateFrom(globalRange.from); setDateTo(globalRange.to) }
   }, [globalRange.version]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -5847,17 +5849,25 @@ function SalesBargainsTab({ onOpenSale, onOpenVoucher }: { onOpenSale?: (id: num
     [companyKey]
   )
 
+  // Only the newest load's answer is shown — an older one landing late would
+  // put the previous period / companies back on screen.
+  const loadSeq = useRef(0)
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current
     const sel = coIds.length ? coIds : undefined
-    const [b, s, pr, cu, pk, cos, ret] = await Promise.all([
+    // Every company's id is needed for "all" — fetched first, so the page loads
+    // once instead of again when the company list arrives.
+    const cos = await window.api.company.list().catch(() => [] as Row[])
+    const all = cos.map((c) => Number(c.id))
+    const [b, s, pr, cu, pk, ret] = await Promise.all([
       window.api.salesBargains.list(F, T, sel),
-      window.api.sales.list(sel ?? companyAll),
+      window.api.sales.list(sel ?? (all.length ? all : companyAll)),
       window.api.data.list('products'),
       window.api.data.list('customers'),
       window.api.data.list('packagings'),
-      window.api.company.list().catch(() => [] as Row[]),
       window.api.salesBargains.returns(sel).catch(() => [] as Row[])
     ])
+    if (seq !== loadSeq.current) return
     setRows(b)
     setSales(s)
     setCompanies(cos)
@@ -5868,7 +5878,7 @@ function SalesBargainsTab({ onOpenSale, onOpenVoucher }: { onOpenSale?: (id: num
     setCustomers(cu.filter((x) => x.active))
     setPackagings(pk.filter((x) => x.active))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [F, T, coIds, companyKey])
+  }, [F, T, coIds])
 
   // Same rule as the Sales invoice form: a bargain is a manufacturing rate
   // contract, so Trading customers are left out — but the bargain's own
