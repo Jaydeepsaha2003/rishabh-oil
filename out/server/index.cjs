@@ -10975,12 +10975,60 @@ async function resolveFreightQty(v, qty) {
 function shortagePct(v) {
   return v.allowed_shortage_pct != null && v.allowed_shortage_pct !== "" ? Number(v.allowed_shortage_pct) : null;
 }
-async function postSaleShortageDebit(saleId) {
+async function postSaleShortageDebit(saleId, dry = false) {
   const c = getClient();
+  const me = (await c.execute({ sql: "SELECT invoice_group, company_id FROM sales WHERE id = ?", args: [saleId] })).rows[0];
+  if (!me) return 0;
+  const lines = me.invoice_group ? (await c.execute({
+    sql: `SELECT s.*, sb.allowed_shortage_pct AS bargain_allowed_shortage_pct
+                FROM sales s LEFT JOIN sales_bargains sb ON sb.id = s.sales_bargain_id
+               WHERE s.invoice_group = ? AND s.company_id = ? ORDER BY s.id`,
+    args: [String(me.invoice_group), n13(me.company_id)]
+  })).rows : [];
+  if (lines.length < 2) return postLineShortageDebit(saleId, dry);
+  const ids = lines.map((l) => n13(l.id));
+  const ph = ids.map(() => "?").join(",");
+  const claimed = (await c.execute({
+    sql: `SELECT 1 FROM transporter_ledger WHERE sale_id IN (${ph}) AND entry_type = 'shortage_penalty'
+            AND (note_id IS NOT NULL OR bill_id IS NOT NULL OR waived_at IS NOT NULL) LIMIT 1`,
+    args: ids
+  })).rows.length;
+  if (claimed) return 0;
+  if (!dry) await c.execute({ sql: `DELETE FROM transporter_ledger WHERE sale_id IN (${ph}) AND entry_type = 'shortage_penalty'`, args: ids });
+  const judged = lines.filter(
+    (l) => String(l.freight_term) === "DLD" && l.received_qty != null && n13(l.is_trading) !== 1 && n13(l.qty) > 0 && l.transporter_id && n13(l.deduct_freight) !== 1
+  );
+  if (!judged.length) return 0;
+  let pool = 0;
+  for (const l of judged) pool += n13(l.qty) * await allowedShortagePct(l) / 100;
+  const shortage = Math.max(0, judged.reduce((t, l) => t + n13(l.qty) - n13(l.received_qty), 0));
+  const excess = Math.max(0, shortage - pool);
+  const pos = judged.reduce((t, l) => t + Math.max(0, n13(l.qty) - n13(l.received_qty)), 0);
+  const charge = round26(pos > 0 ? judged.reduce((t, l) => t + excess * Math.max(0, n13(l.qty) - n13(l.received_qty)) / pos * n13(l.rate), 0) : 0);
+  if (charge <= 4e-3 || dry) return charge > 4e-3 ? charge : 0;
+  const anchor = judged[0];
+  const pct = await allowedShortagePct(anchor);
   await c.execute({
-    sql: "DELETE FROM transporter_ledger WHERE sale_id = ? AND entry_type = 'shortage_penalty'",
-    args: [saleId]
+    sql: `INSERT INTO transporter_ledger (transporter_id, sale_id, entry_date, entry_type, amount, note, company_id)
+          VALUES (?, ?, ?, 'shortage_penalty', ?, ?, ?)`,
+    args: [
+      n13(anchor.transporter_id),
+      n13(anchor.id),
+      anchor.unloaded_date || anchor.sale_date || null,
+      -charge,
+      `Oil shortage ${excess.toFixed(3)} ${String(anchor.uom || "")} beyond ${pct}% tolerance (whole invoice)`,
+      n13(anchor.company_id) || getActiveCompanyId()
+    ]
   });
+  return charge;
+}
+async function postLineShortageDebit(saleId, dry = false) {
+  const c = getClient();
+  if (!dry)
+    await c.execute({
+      sql: "DELETE FROM transporter_ledger WHERE sale_id = ? AND entry_type = 'shortage_penalty'",
+      args: [saleId]
+    });
   const r = await c.execute({
     sql: `SELECT s.*, sb.allowed_shortage_pct AS bargain_allowed_shortage_pct
             FROM sales s LEFT JOIN sales_bargains sb ON sb.id = s.sales_bargain_id
@@ -11002,6 +11050,7 @@ async function postSaleShortageDebit(saleId) {
   const excess = Math.max(0, shortage - dispatched * pct / 100);
   const charge = round26(excess * n13(row.rate));
   if (charge <= 4e-3) return 0;
+  if (dry) return charge;
   await c.execute({
     sql: `INSERT INTO transporter_ledger (transporter_id, sale_id, entry_date, entry_type, amount, note, company_id)
           VALUES (?, ?, ?, 'shortage_penalty', ?, ?, ?)`,
@@ -21273,6 +21322,7 @@ var init_access_gate = __esm({
       "returns",
       "unattributedReturns",
       "mncHoldings",
+      "outGateChoices",
       "repayInterestPreview",
       "activity",
       "partyGsts",
@@ -22622,6 +22672,8 @@ __export(consignment_exports, {
   createConsignmentOut: () => createConsignmentOut,
   deleteConsignment: () => deleteConsignment,
   deleteConsignmentOut: () => deleteConsignmentOut,
+  gateOutsForLink: () => gateOutsForLink,
+  linkConsignmentOut: () => linkConsignmentOut,
   listConsignment: () => listConsignment,
   listConsignmentInvoices: () => listConsignmentInvoices,
   listConsignmentOuts: () => listConsignmentOuts,
@@ -22805,6 +22857,10 @@ async function ensureOuts() {
     gate_entry_id INTEGER,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
   )`);
+  const cols = await getClient().execute("PRAGMA table_info(consignment_outs)");
+  if (!cols.rows.some((r) => String(r.name) === "gate_link_id")) {
+    await getClient().execute("ALTER TABLE consignment_outs ADD COLUMN gate_link_id INTEGER");
+  }
   outsReady = true;
 }
 async function listConsignmentOuts(range) {
@@ -22820,11 +22876,45 @@ async function listConsignmentOuts(range) {
     args.push(String(range.to));
   }
   const res = await getClient().execute({
-    sql: `SELECT co.*, ge.gate_entry_no FROM consignment_outs co LEFT JOIN gate_entries ge ON ge.id = co.gate_entry_id
+    sql: `SELECT co.*, COALESCE(ge.gate_entry_no, gl.gate_entry_no) AS gate_entry_no, gl.tanker_no AS link_tanker_no
+            FROM consignment_outs co
+            LEFT JOIN gate_entries ge ON ge.id = co.gate_entry_id
+            LEFT JOIN gate_entries gl ON gl.id = co.gate_link_id
            WHERE ${where.join(" AND ")} ORDER BY co.out_date DESC, co.id DESC`,
     args
   });
   return toPlain19(res);
+}
+async function gateOutsForLink() {
+  await ensureOuts();
+  return toPlain19(
+    await getClient().execute(`
+      SELECT ge.id, ge.gate_entry_no, COALESCE(ge.out_date, ge.entry_date) AS out_date, ge.tanker_no, ge.received_qty, ge.uom,
+             COALESCE(cu.name, s.name, ge.person, '') AS party, p.name AS product_name
+        FROM gate_entries ge
+        LEFT JOIN customers cu ON cu.id = ge.customer_id
+        LEFT JOIN suppliers s ON s.id = ge.supplier_id
+        LEFT JOIN products p ON p.id = ge.oil_type_id
+       WHERE ge.direction = 'out' AND ge.rejected_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM consignment_outs x WHERE x.gate_entry_id = ge.id OR x.gate_link_id = ge.id)
+       ORDER BY COALESCE(ge.out_date, ge.entry_date) DESC, ge.id DESC
+       LIMIT 500`)
+  );
+}
+async function linkConsignmentOut(id, gateId) {
+  await ensureOuts();
+  const c = getClient();
+  const o = toPlain19(await c.execute({ sql: "SELECT * FROM consignment_outs WHERE id = ? AND company_id = ?", args: [n24(id), getActiveCompanyId()] }))[0];
+  if (!o) throw new Error("Stock out not found");
+  if (o.gate_entry_id) throw new Error("This stock out came from its own Gate Out \u2014 it is linked already");
+  if (gateId) {
+    const g = toPlain19(await c.execute({ sql: "SELECT id FROM gate_entries WHERE id = ? AND direction = 'out' AND rejected_at IS NULL", args: [n24(gateId)] }))[0];
+    if (!g) throw new Error("That gate out was not found");
+    const taken = (await c.execute({ sql: "SELECT id FROM consignment_outs WHERE (gate_entry_id = ? OR gate_link_id = ?) AND id <> ?", args: [n24(gateId), n24(gateId), n24(id)] })).rows[0];
+    if (taken) throw new Error("That gate out is already linked to another stock out");
+  }
+  await c.execute({ sql: "UPDATE consignment_outs SET gate_link_id = ? WHERE id = ?", args: [gateId ? n24(gateId) : null, n24(id)] });
+  return { id: n24(id) };
 }
 async function createConsignmentOut(v) {
   await ensureOuts();
@@ -24341,14 +24431,16 @@ async function setSupplierPayable(orderId, supplierId, amount2, date) {
     args: [supplierId, orderId, date, amount2, orderId]
   });
 }
-async function listOrders(forModule, companyId) {
+async function listOrders(forModule, companyId, companyIds) {
+  const cos = (companyIds || []).map((x) => Number(x)).filter((x) => Number.isInteger(x) && x > 0);
   const from = await visibleFromFor("orders", forModule);
   const intercoOnly = await currentScope("orders") === "intercompany";
   const res = await getClient().execute({
     // Accounting names its own book (F3), which is not always the session's.
-    args: from ? [Number(companyId) || getActiveCompanyId(), from] : [Number(companyId) || getActiveCompanyId()],
+    args: [...cos.length ? [] : [Number(companyId) || getActiveCompanyId()], ...from ? [from] : []],
     sql: `
     SELECT o.*,
+           (SELECT name FROM companies WHERE id = o.company_id) AS company_name,
            s.name AS supplier_name,
            -- Read the product master first; oil_types is only a legacy mirror kept
            -- for the FK, and a product missing from it left the label blank.
@@ -24440,7 +24532,7 @@ async function listOrders(forModule, companyId) {
     LEFT JOIN products ot ON ot.id = o.oil_type_id
     LEFT JOIN sources src ON src.id = o.source_id
     LEFT JOIN transporters t ON t.id = o.transporter_id
-    WHERE o.company_id = ?${from ? " AND (o.order_date >= ? OR COALESCE(o.status, '') <> 'received')" : ""}${intercoOnly ? " AND o.intercompany_sale_id IS NOT NULL" : ""}
+    WHERE ${cos.length ? `o.company_id IN (${cos.join(",")})` : "o.company_id = ?"}${from ? " AND (o.order_date >= ? OR COALESCE(o.status, '') <> 'received')" : ""}${intercoOnly ? " AND o.intercompany_sale_id IS NOT NULL" : ""}
     ORDER BY o.id DESC
   `
   });
@@ -30547,28 +30639,39 @@ async function fixNettedFreight(lineIds) {
 }
 async function scanSaleShortageLost() {
   const r = await getClient().execute(`
-    SELECT s.id AS sale_id, s.invoice_no, s.qty, s.received_qty, s.rate, s.uom, t.name AS transporter,
+    SELECT s.id AS sale_id, s.invoice_no, s.uom, t.name AS transporter,
+           (SELECT COALESCE(-SUM(l.amount), 0) FROM transporter_ledger l JOIN sales y ON y.id = l.sale_id
+             WHERE l.entry_type = 'shortage_penalty' AND y.company_id = s.company_id
+               AND (y.invoice_group = s.invoice_group OR y.id = s.id)) AS current_charge,
+           (SELECT SUM(x.qty) FROM sales x WHERE x.invoice_group = s.invoice_group AND x.company_id = s.company_id) AS qty,
+           (SELECT SUM(x.received_qty) FROM sales x WHERE x.invoice_group = s.invoice_group AND x.company_id = s.company_id) AS received_qty,
            COALESCE(s.allowed_shortage_pct, sb.allowed_shortage_pct) AS pct
       FROM sales s
       LEFT JOIN sales_bargains sb ON sb.id = s.sales_bargain_id
       LEFT JOIN transporters t ON t.id = s.transporter_id
-     WHERE s.freight_term = 'DLD' AND s.received_qty IS NOT NULL AND s.received_qty < s.qty - 0.0005
+     WHERE s.freight_term = 'DLD' AND s.received_qty IS NOT NULL
+       AND s.id = (SELECT MIN(x.id) FROM sales x WHERE x.company_id = s.company_id AND (x.invoice_group = s.invoice_group OR (s.invoice_group IS NULL AND x.id = s.id)))
        AND s.transporter_id IS NOT NULL AND COALESCE(s.deduct_freight, 0) = 0 AND COALESCE(s.is_trading, 0) = 0
-       AND NOT EXISTS (SELECT 1 FROM transporter_ledger l WHERE l.sale_id = s.id AND l.entry_type = 'shortage_penalty')
+       -- One already claimed (debit note, bill, write-off) is left alone.
+       AND NOT EXISTS (SELECT 1 FROM transporter_ledger l JOIN sales y ON y.id = l.sale_id
+                        WHERE l.entry_type = 'shortage_penalty' AND y.company_id = s.company_id
+                          AND (y.invoice_group = s.invoice_group OR y.id = s.id)
+                          AND (l.note_id IS NOT NULL OR l.bill_id IS NOT NULL OR l.waived_at IS NOT NULL))
        -- An unregistered transporter's shortage comes off their bill, so not once it is booked;
        -- a registered one's goes on a debit note, bill or no bill.
        AND (COALESCE(t.gst_registration, 'registered') <> 'unregistered'
             OR NOT EXISTS (SELECT 1 FROM transporter_ledger l WHERE l.sale_id = s.id AND l.bill_id IS NOT NULL))
      ORDER BY s.sale_date, s.id`);
   const def = Number(await (await Promise.resolve().then(() => (init_repos(), repos_exports))).getSetting("allowed_shortage_pct") ?? "0") || 0;
+  const { postSaleShortageDebit: postSaleShortageDebit2 } = await Promise.resolve().then(() => (init_sales(), sales_exports));
   const out = [];
   for (const x of r.rows) {
     const qty = Number(x.qty);
     const pct = x.pct == null || x.pct === "" ? def : Number(x.pct);
+    const charge = await postSaleShortageDebit2(Number(x.sale_id), true);
+    if (Math.abs(charge - Number(x.current_charge || 0)) <= 0.5) continue;
     const excess = Math.max(0, qty - Number(x.received_qty) - qty * pct / 100);
-    const charge = Math.round(excess * Number(x.rate) * 100) / 100;
-    if (charge <= 4e-3) continue;
-    out.push({ sale_id: Number(x.sale_id), invoice_no: x.invoice_no, transporter: x.transporter, qty, received: Number(x.received_qty), pct, excess: Math.round(excess * 1e3) / 1e3, charge });
+    out.push({ sale_id: Number(x.sale_id), invoice_no: x.invoice_no, transporter: x.transporter, qty, received: Number(x.received_qty), pct, excess: Math.round(excess * 1e3) / 1e3, charge, current: Number(x.current_charge || 0) });
   }
   return out;
 }
@@ -30587,7 +30690,19 @@ async function fixSaleShortageLost(saleIds) {
     for (const id of wanted) {
       await getClient().execute({
         sql: "INSERT OR IGNORE INTO accounting_repair_log(repair_key, entry_id, before_json) VALUES (?, ?, ?)",
-        args: [`sale-shortage-lost-v1:${id}`, id, JSON.stringify(allowed.get(id))]
+        args: [
+          `sale-shortage-v2:${id}`,
+          id,
+          JSON.stringify({
+            ...allowed.get(id),
+            // The shortage lines it had, before.
+            lines: (await getClient().execute({
+              sql: `SELECT l.* FROM transporter_ledger l JOIN sales y ON y.id = l.sale_id JOIN sales s ON s.id = ?
+                     WHERE l.entry_type = 'shortage_penalty' AND y.company_id = s.company_id AND (y.invoice_group = s.invoice_group OR y.id = s.id)`,
+              args: [id]
+            })).rows
+          })
+        ]
       });
       await postSaleShortageDebit2(id);
     }
@@ -35275,8 +35390,17 @@ function toPlain37(res) {
     return o;
   });
 }
+async function ensureAmountWorked() {
+  if (amountWorkedReady) return;
+  const cols = await getClient().execute("PRAGMA table_info(transporter_ledger)");
+  if (!cols.rows.some((r) => String(r.name) === "amount_worked")) {
+    await getClient().execute("ALTER TABLE transporter_ledger ADD COLUMN amount_worked REAL");
+  }
+  amountWorkedReady = true;
+}
 async function listTransporterFreight(side, opts = {}) {
   const c = getClient();
+  await ensureAmountWorked();
   const cid = opts.companyId ? n54(opts.companyId) : getActiveCompanyId();
   const args = [cid];
   const where = ["l.company_id = ?", "l.entry_type IN ('freight', 'shortage_penalty')"];
@@ -35355,7 +35479,7 @@ async function listTransporterFreight(side, opts = {}) {
                      GROUP BY ge.invoice_group) go2 ON go2.grp = sa.invoice_group
          LEFT JOIN gate_entries gv ON gv.id = go2.ge_id`;
   const res = await c.execute({
-    sql: `SELECT l.id, l.transporter_id, l.order_id, l.sale_id, l.entry_date, l.entry_type, l.amount, l.note,
+    sql: `SELECT l.id, l.transporter_id, l.order_id, l.sale_id, l.entry_date, l.entry_type, l.amount, l.amount_worked, l.note,
                  l.accrued, l.bill_id, l.note_id, l.waived_at, l.waived_by, l.waived_reason,
                  nt.note_no, nt.note_date,
                  t.name AS transporter_name, COALESCE(t.gst_registration, 'registered') AS gst_registration,
@@ -35440,6 +35564,31 @@ async function createTransporterBill(v, existingId) {
   const lineIds = (Array.isArray(v.line_ids) ? v.line_ids : []).map(n54).filter((x) => x > 0);
   if (!lineIds.length) throw new Error("Tick at least one freight line for this bill");
   const ph = lineIds.map(() => "?").join(", ");
+  await ensureAmountWorked();
+  if (v.shortage_edit != null && String(v.shortage_edit).trim() !== "") {
+    const want = round224(Math.abs(n54(v.shortage_edit)));
+    const sh = toPlain37(
+      await c.execute({
+        sql: `SELECT id, amount, amount_worked FROM transporter_ledger WHERE id IN (${ph}) AND company_id = ? AND entry_type = 'shortage_penalty'
+                AND note_id IS NULL AND waived_at IS NULL`,
+        args: [...lineIds, cid]
+      })
+    );
+    const worked = sh.map((l) => Math.abs(n54(l.amount_worked ?? l.amount)));
+    const total2 = round224(worked.reduce((t, x) => t + x, 0));
+    if (sh.length && total2 > 0) {
+      const back = Math.abs(want - total2) < 5e-3;
+      let left = want;
+      for (let i = 0; i < sh.length; i++) {
+        const part = i === sh.length - 1 ? round224(left) : round224(want * worked[i] / total2);
+        left = round224(left - part);
+        await c.execute({
+          sql: "UPDATE transporter_ledger SET amount = ?, amount_worked = ? WHERE id = ?",
+          args: [back ? -worked[i] : -part, back ? null : -worked[i], n54(sh[i].id)]
+        });
+      }
+    }
+  }
   const linesRes = await c.execute({
     sql: `SELECT l.id, l.transporter_id, l.amount, l.accrued, l.bill_id, l.note_id, l.waived_at, l.entry_type,
                  COALESCE(o.gst_pct, sa.gst_pct, 0) AS oil_gst_pct
@@ -35849,7 +35998,7 @@ async function freightBillsOf(kind, ids) {
   );
   return toPlain37(res);
 }
-var n54, round224, RCM_DEFAULT_PCT;
+var n54, round224, amountWorkedReady, RCM_DEFAULT_PCT;
 var init_transporterBilling = __esm({
   "src/main/transporterBilling.ts"() {
     init_tankerAlloc();
@@ -35861,6 +36010,7 @@ var init_transporterBilling = __esm({
     init_currentUser();
     n54 = (v) => Number(v) || 0;
     round224 = (v) => Math.round(v * 100) / 100;
+    amountWorkedReady = false;
     RCM_DEFAULT_PCT = 5;
   }
 });
@@ -47802,7 +47952,7 @@ async function recordAudit(channel, args, result) {
   );
 }
 function registerIpc() {
-  const READONLY = /:list$|:get$|:items$|:issuances$|:sheet$|:outstanding$|:all$|:summary$|:transfers$|:fyTaxable$|:needs$|:breakdown$|:nextNo$|:liveUsers$|:ips$|:logs$|:dispatchableSales$|:mine$|:pendingCount$|:pending$|:lots$|:unmapped$|:unmappedCount$|:bargainLines$|:bargainNotes$|:bargainInterest$|:consignmentDraws$|^access:heartbeat$|^db:ping$|^db:snapshot$|^app:revision$|^auth:login$|^journal:booksFrom$|^tally:map$|^journal:openings$|^journal:opening$|^journal:accounts$|^journal:statement$|^journal:partyGsts$|^journal:splitNames$|^journal:mergePreview$|^bd:splits$|^notes:relinkCandidates$|^hostinger:status$|^hostinger:plans$|^hostinger:alert$|^journal:releasePreview$|^journal:provisional$|^journal:trialBalance$|^journal:groups$|^journal:groupNames$|^journal:groupTree$|^journal:ledgerMap$|^journal:pendingRefs$|^journal:billsOutstanding$|^journal:tradingAccount$|^dashboard:stats$|^vouchers:nextCode$|^vouchers:forDocument$|^vouchers:subtypes$|^vouchers:alterInfo$|^tfreight:kpis$|^dashboard:position$|^dashboard:layout$|^dashboard:saveLayout$|^productMerge:preview$|^skuRates:parties$|^skuRates:partyCounts$|^consignment:openingLog$|^tags:list$|^tags:for$|^tags:contents$|^consignment:openingLots$|^consignment:invoices$|^tankers:quality$|^tankers:qualityMany$|^tankers:ffaHistory$|^orders:quality$|^gate:partyCategories$|^gate:mncHoldings$|^gate:waivedOuts$|^gate:forRecord$|^notify:rules$|^notify:list$|^notify:run$|^notify:preview$|^notify:people$|^notify:mutes$|^treasury:alerts$|^treasury:paymentTracker$|^facility:exposures$|^facility:headroom$|^company:setActive$|^company:getActive$|^factory:active$|^factory:companies$|^session:setUser$|^lc:repayments$|^lc:parts$|^lc:parts$|^lc:allRepayments$|^lc:getLimit$|^lc:bankLimits$|^lc:commission$|^lc:commissionCandidates$|^lc:refund$|^lc:refundCandidates$|^journal:accountNames$|^lc:paymentIns$|^lc:openTradingInvoices$|^files:pickDocument$|^files:openDocument$|^bankRecon:imports$|^bankRecon:list$|^bankRecon:suggest$|^bd:kpis$|^bd:limits$|^skuStock:adjustments$|^skuOpening:list$|^skuOpening:date$|^stockCount:previous$|^orders:intercompanySource$|^stockOpening:list$|^stockOpening:date$|^stockOpening:sets$|^stockOpening:setLines$|^stockOpening:ppStages$|^stockOpening:ppFreeTotals$|^production:ppDraws$|^bargains:linkedInvoices$|^bargains:linkedVouchers$|^bargains:voucherChoices$|^salesBargains:linkedVouchers$|^salesBargains:voucherChoices$|^bargains:adjustments$|^history:list$|^stockOpening:ppVessels$|^stockOpening:ppReceivers$|^stockOpening:ppWriteoffs$|^work:board$|^work:cutoff$|^work:processes$|^formulationSubcategory:list$|^formulations:versions$|^facility:limitHistory$|^bd:limitReductions$|^bd:allRepayments$|^bd:interestSchedule$|^bd:interestWindow$|^bd:interestPayments$|^bd:linkedOrders$|^bd:salesInvoices$|^bd:parties$|^bd:allParties$|^bd:openTradingInvoices$|^bd:paymentIns$|^bd:partyPayments$|^bd:receiptParts$|^access:entryWindows$|^access:entityHistory$|^trading:list$|^sales:series$|^sales:invoiceGaps$|^salesBargains:returns$|^salesBargains:linkedInvoices$|^salesBargains:unattributedReturns$|^tbill:orphans$|^tbill:rcmRegister$|^production:report$|^production:mix$|^repairs:splitTanker:list$|^vouchers:cashflow$|^repairs:paisa:list$|^tallyNotes:(preview|salesCheck|salesPreview|registerCheck|registerPreview|health|batches|companyBanks|bankSuggest|bankCheck|bankPreview|drafts|bankBooks|bankBook|lineNotes)$|^sales:(tdsPreview|tdsMap|cancelledNos|shortageNotes|shortageNoteMap)$|^orders:(dnNotes|dnNoteMap)$|^suppliers:tdsRecalc$|^(bd|lc):refund(Dues|Totals)$/;
+  const READONLY = /:list$|:get$|:items$|:issuances$|:sheet$|:outstanding$|:all$|:summary$|:transfers$|:fyTaxable$|:needs$|:breakdown$|:nextNo$|:liveUsers$|:ips$|:logs$|:dispatchableSales$|:mine$|:pendingCount$|:pending$|:lots$|:unmapped$|:unmappedCount$|:bargainLines$|:bargainNotes$|:bargainInterest$|:consignmentDraws$|^access:heartbeat$|^db:ping$|^db:snapshot$|^app:revision$|^auth:login$|^journal:booksFrom$|^tally:map$|^journal:openings$|^journal:opening$|^journal:accounts$|^journal:statement$|^journal:partyGsts$|^journal:splitNames$|^journal:mergePreview$|^bd:splits$|^notes:relinkCandidates$|^hostinger:status$|^hostinger:plans$|^hostinger:alert$|^journal:releasePreview$|^journal:provisional$|^journal:trialBalance$|^journal:groups$|^journal:groupNames$|^journal:groupTree$|^journal:ledgerMap$|^journal:pendingRefs$|^journal:billsOutstanding$|^journal:tradingAccount$|^dashboard:stats$|^vouchers:nextCode$|^vouchers:forDocument$|^vouchers:subtypes$|^vouchers:alterInfo$|^tfreight:kpis$|^dashboard:position$|^dashboard:layout$|^dashboard:saveLayout$|^productMerge:preview$|^skuRates:parties$|^skuRates:partyCounts$|^consignment:openingLog$|^tags:list$|^tags:for$|^tags:contents$|^consignment:openingLots$|^consignment:invoices$|^tankers:quality$|^tankers:qualityMany$|^tankers:ffaHistory$|^orders:quality$|^gate:partyCategories$|^gate:mncHoldings$|^consignment:outGateChoices$|^gate:waivedOuts$|^gate:forRecord$|^notify:rules$|^notify:list$|^notify:run$|^notify:preview$|^notify:people$|^notify:mutes$|^treasury:alerts$|^treasury:paymentTracker$|^facility:exposures$|^facility:headroom$|^company:setActive$|^company:getActive$|^factory:active$|^factory:companies$|^session:setUser$|^lc:repayments$|^lc:parts$|^lc:parts$|^lc:allRepayments$|^lc:getLimit$|^lc:bankLimits$|^lc:commission$|^lc:commissionCandidates$|^lc:refund$|^lc:refundCandidates$|^journal:accountNames$|^lc:paymentIns$|^lc:openTradingInvoices$|^files:pickDocument$|^files:openDocument$|^bankRecon:imports$|^bankRecon:list$|^bankRecon:suggest$|^bd:kpis$|^bd:limits$|^skuStock:adjustments$|^skuOpening:list$|^skuOpening:date$|^stockCount:previous$|^orders:intercompanySource$|^stockOpening:list$|^stockOpening:date$|^stockOpening:sets$|^stockOpening:setLines$|^stockOpening:ppStages$|^stockOpening:ppFreeTotals$|^production:ppDraws$|^bargains:linkedInvoices$|^bargains:linkedVouchers$|^bargains:voucherChoices$|^salesBargains:linkedVouchers$|^salesBargains:voucherChoices$|^bargains:adjustments$|^history:list$|^stockOpening:ppVessels$|^stockOpening:ppReceivers$|^stockOpening:ppWriteoffs$|^work:board$|^work:cutoff$|^work:processes$|^formulationSubcategory:list$|^formulations:versions$|^facility:limitHistory$|^bd:limitReductions$|^bd:allRepayments$|^bd:interestSchedule$|^bd:interestWindow$|^bd:interestPayments$|^bd:linkedOrders$|^bd:salesInvoices$|^bd:parties$|^bd:allParties$|^bd:openTradingInvoices$|^bd:paymentIns$|^bd:partyPayments$|^bd:receiptParts$|^access:entryWindows$|^access:entityHistory$|^trading:list$|^sales:series$|^sales:invoiceGaps$|^salesBargains:returns$|^salesBargains:linkedInvoices$|^salesBargains:unattributedReturns$|^tbill:orphans$|^tbill:rcmRegister$|^production:report$|^production:mix$|^repairs:splitTanker:list$|^vouchers:cashflow$|^repairs:paisa:list$|^tallyNotes:(preview|salesCheck|salesPreview|registerCheck|registerPreview|health|batches|companyBanks|bankSuggest|bankCheck|bankPreview|drafts|bankBooks|bankBook|lineNotes)$|^sales:(tdsPreview|tdsMap|cancelledNos|shortageNotes|shortageNoteMap)$|^orders:(dnNotes|dnNoteMap)$|^suppliers:tdsRecalc$|^(bd|lc):refund(Dues|Totals)$/;
   const AUDIT_SKIP = /* @__PURE__ */ new Set(["config:get", "config:save", "session:setUser", "hostinger:setToken"]);
   const handle = (channel, fn) => {
     ipcMain.handle(channel, async (e, args) => {
@@ -47964,7 +48114,10 @@ function registerIpc() {
     (_e, { id, values }) => moveBargainBalance(id, values)
   );
   handle("orders:bargainNotes", (_e, { id }) => purchaseBargainNotes(id));
-  handle("orders:list", (_e, args) => listOrders(args?.forModule, args?.companyId));
+  handle(
+    "orders:list",
+    (_e, args) => listOrders(args?.forModule, args?.companyId, args?.companyIds)
+  );
   handle("orders:intercompanySource", (_e, { id }) => intercompanySource(Number(id)));
   handle("skuRates:list", (_e, { id }) => listSkuRates(id));
   handle("skuRates:partyCounts", () => packagingPartyCounts());
@@ -48050,6 +48203,8 @@ function registerIpc() {
   handle("consignment:outs:list", async (_e, args) => (await Promise.resolve().then(() => (init_consignment(), consignment_exports))).listConsignmentOuts(args?.range));
   handle("consignment:outCreate", async (_e, { values }) => (await Promise.resolve().then(() => (init_consignment(), consignment_exports))).createConsignmentOut(values));
   handle("consignment:outDelete", async (_e, { id }) => (await Promise.resolve().then(() => (init_consignment(), consignment_exports))).deleteConsignmentOut(id));
+  handle("consignment:outGateChoices", async () => (await Promise.resolve().then(() => (init_consignment(), consignment_exports))).gateOutsForLink());
+  handle("consignment:outLink", async (_e, { id, gateId }) => (await Promise.resolve().then(() => (init_consignment(), consignment_exports))).linkConsignmentOut(id, gateId));
   handle("consignment:pending", () => listPendingGateArrivals());
   handle(
     "consignment:invoices",
@@ -48609,7 +48764,7 @@ function registerIpc() {
     return (await Promise.resolve().then(() => (init_bankVerify(), bankVerify_exports))).setBankVerified(a.id, a.done, a.note);
   });
   handle("tbill:of", async (_e, a) => (await Promise.resolve().then(() => (init_transporterBilling(), transporterBilling_exports))).freightBillsOf(a.kind, a.ids));
-  handle("tbill:create", (_e, { values }) => createTransporterBill(values));
+  handle("tbill:create", (_e, { values }) => withDbTransaction(() => createTransporterBill(values)));
   handle("tbill:rcmRegister", (_e, a = {}) => rcmRegister(a));
   handle("tbill:postRcm", (_e, a) => postBillRcm(a.id, a.pct, a.companyId));
   handle(
@@ -48628,7 +48783,7 @@ function registerIpc() {
     "tfreight:unwaive",
     (_e, { lineId, companyId }) => unwaiveFreightShortage(lineId, companyId)
   );
-  handle("tbill:update", (_e, { id, values }) => updateTransporterBill(id, values));
+  handle("tbill:update", (_e, { id, values }) => withDbTransaction(() => updateTransporterBill(id, values)));
   handle(
     "tbill:delete",
     (_e, { id, companyId }) => deleteTransporterBill(id, companyId)
