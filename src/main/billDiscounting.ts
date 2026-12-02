@@ -3243,6 +3243,12 @@ export async function listBdCumulativePayments(nbfcId?: number | null): Promise<
         args: [id]
       })
     )
+    // Interest SET OVER from another bill's repayment counts on the days it was
+    // set against, as the pay window counts it (B9's ₹11,985.30 from B8, B6's
+    // from B7) — else the balance paid later read as a shortfall of that much.
+    for (const s of await bdPaidStretches(id, bd)) {
+      if (s.via_adjust) paid.push({ id: null, adjust: true, from_date: s.from_date, to_date: s.to_date, gross: s.gross, paid_date: s.paid_date, vch_no: `set over from ${s.adjusted_from}` })
+    }
     worker.set(id, {
       A: received ? accrualStart(bd, received) : '',
       paid,
@@ -3260,13 +3266,16 @@ export async function listBdCumulativePayments(nbfcId?: number | null): Promise<
     const t = String(r.to_date || '').slice(0, 10)
     const due = f <= t ? w.worked(f, t) : 0
     const onSpan = w.paid.filter((p) => clamp(p.from_date) === f && String(p.to_date).slice(0, 10) === t)
-    const before = round2(onSpan.filter((p) => n(p.id) < n(r.id)).reduce((s, p) => s + n(p.gross), 0))
+    const rDate = String(r.paid_date || '').slice(0, 10)
+    // A set-over has no payment id: it came before this payment when it is dated earlier.
+    const isBefore = (p: Row): boolean => (p.adjust ? String(p.paid_date || '').slice(0, 10) < rDate : n(p.id) < n(r.id))
+    const before = round2(onSpan.filter(isBefore).reduce((s, p) => s + n(p.gross), 0))
     const expected = round2(Math.max(0, due - before))
     // AT THE TIME: this payment against what was still due then.
     const paidDiff = round2(n(r.gross) - expected)
     // NOW: everything paid on these days against what they work out to. Only the
     // latest payment on the days carries it; an earlier one is adjusted by the later.
-    const later = onSpan.filter((p) => n(p.id) > n(r.id)).sort((a, b) => n(a.id) - n(b.id))
+    const later = onSpan.filter((p) => !p.adjust && n(p.id) > n(r.id)).sort((a, b) => n(a.id) - n(b.id))
     const spanPaid = round2(onSpan.reduce((s, p) => s + n(p.gross), 0))
     const latest = later.length === 0
     const diff = latest ? round2(spanPaid - due) : 0
@@ -3338,19 +3347,26 @@ export async function listBdCumulativePayments(nbfcId?: number | null): Promise<
     g.reps = []
     g.rep_gross = 0
     g.rep_net = 0
+    g.rep_counted = 0
   }
   for (const r of reps) {
     const d = String(r.repay_date || '').slice(0, 10)
-    const g = [...groups.values()].find((x) =>
-      (x.bills as Row[]).some((b) => n(b.bd_id) === n(r.bd_id) && b.latest && String(b.from_date) <= d && d <= String(b.to_date))
-    )
+    // The payment that covered those days FIRST (PAY/1643 for B8's 27-11
+    // repayment) — not whichever came last: a balance paid later on the same
+    // days (PAY/1696) used to take the repayment over.
+    const g = [...groups.values()]
+      .filter((x) => (x.bills as Row[]).some((b) => n(b.bd_id) === n(r.bd_id) && String(b.from_date) <= d && d <= String(b.to_date)))
+      .sort((a, b) => String(a.paid_date).localeCompare(String(b.paid_date)) || n(a.journal_entry_id) - n(b.journal_entry_id))[0]
     if (!g) {
       loose.push(r)
       continue
     }
+    // What was set over to other bills is theirs now (counted there as a set-over).
+    const moved = round2((await bdAdjustmentsOutOf(n(r.bd_id))).filter((m) => n(m.repayment_id) === n(r.id)).reduce((t, m) => t + n(m.gross), 0))
     const gross = round2(n(r.interest) + n(r.tds_amount))
-    ;(g.reps as Row[]).push({ id: n(r.id), bd_no: r.bd_no, repay_date: d, gross, tds: n(r.tds_amount), net: n(r.interest), pay_code: r.pay_code || '' })
+    ;(g.reps as Row[]).push({ id: n(r.id), bd_no: r.bd_no, repay_date: d, gross, tds: n(r.tds_amount), net: n(r.interest), moved, pay_code: r.pay_code || '' })
     g.rep_gross = round2(n(g.rep_gross) + gross)
+    g.rep_counted = round2(n(g.rep_counted) + gross - moved)
     g.rep_net = round2(n(g.rep_net) + n(r.interest))
   }
   // The payment's standing with that money counted: shortfall first, then excess.
@@ -3358,7 +3374,7 @@ export async function listBdCumulativePayments(nbfcId?: number | null): Promise<
     const bills = g.bills as Row[]
     const short0 = bills.reduce((t, b) => t + Math.min(0, n(b.diff)), 0)
     const over0 = bills.reduce((t, b) => t + Math.max(0, n(b.diff)), 0)
-    const left = short0 + n(g.rep_gross)
+    const left = short0 + n(g.rep_counted)
     g.short = round2(Math.min(0, left))
     g.over = round2(over0 + Math.max(0, left))
     g.diff = round2(n(g.short) + n(g.over))
