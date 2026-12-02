@@ -10337,7 +10337,7 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
                 />
                 <StageDateNote row={actionRow} dateKey="empty_date" />
               </div>
-              <div className="flex flex-col gap-1.5"><Label>Received quantity</Label><Input type="number" value={actionForm.received_qty || ''} onChange={(e) => setActionForm((p) => ({ ...p, received_qty: e.target.value, part_received: null }))} /></div>
+              <div className="flex flex-col gap-1.5"><Label>Received quantity</Label><Input type="number" value={actionForm.received_qty || ''} onChange={(e) => setActionForm((p) => ({ ...p, received_qty: e.target.value, part_received: null, invoice_received: null, short_on: null, typed_received: false }))} /></div>
             </div>
             {/* A SHARED LORRY: where its shortage goes — one row per INVOICE, every
                 company's (a part billed on two invoices shows both). Split in
@@ -10378,23 +10378,42 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
                     is[pid] = { ...(is[pid] || {}), [oid]: v }
                     ps[pid] = r3(Object.values(is[pid]).reduce((t, x) => t + (Number(x) || 0), 0))
                   }
-                  return { ...f, part_received: ps, invoice_received: is }
+                  // Typed by hand: the ticks no longer describe it.
+                  return { ...f, short_on: null, typed_received: true, part_received: ps, invoice_received: is }
                 })
-              // The lorry's whole shortage on this one invoice; every other in full.
-              const allHere = (pid: string, oid: string | null): void =>
+              // WHICH INVOICES TAKE THE SHORTAGE: the ticked ones share it in
+              // proportion to what each was billed; every other is received in
+              // full. null = all invoices.
+              const keyOf = (pid: string, oid: string | null): string => `${pid}|${oid ?? ''}`
+              const picked: string[] | null = Array.isArray(actionForm.short_on) ? (actionForm.short_on as string[]) : null
+              const shareOn = (keys: string[] | null): void =>
                 setActionForm((f) => {
-                  const ps: Record<string, string> = {}
-                  const is: Record<string, Record<string, string>> = {}
-                  for (const p of gp) {
+                  const on = (pid: string, oid: string | null): boolean => !keys || keys.includes(keyOf(pid, oid))
+                  const lines = gp.flatMap((p) => {
                     const id = String(p.id)
                     const invs = tankerInvoices(p)
-                    if (invs.length > 1) {
-                      is[id] = {}
-                      for (const i of invs) is[id][String(i.order_id)] = r3(id === pid && String(i.order_id) === oid ? i.qty - short : i.qty)
-                      ps[id] = r3(Object.values(is[id]).reduce((t, x) => t + Number(x), 0))
-                    } else ps[id] = r3(id === pid ? Number(p.loaded_qty) - short : Number(p.loaded_qty))
+                    return invs.length > 1
+                      ? invs.map((i) => ({ pid: id, oid: String(i.order_id) as string | null, qty: i.qty }))
+                      : [{ pid: id, oid: null as string | null, qty: Number(p.loaded_qty) || 0 }]
+                  })
+                  const ticked = lines.filter((l) => on(l.pid, l.oid))
+                  const base = ticked.reduce((t, l) => t + l.qty, 0) || 1
+                  let left = short
+                  const got = new Map<string, number>()
+                  ticked.forEach((l, k) => {
+                    const cut = k === ticked.length - 1 ? left : Math.round(((short * l.qty) / base) * 1000) / 1000
+                    left = Math.round((left - cut) * 1000) / 1000
+                    got.set(keyOf(l.pid, l.oid), l.qty - cut)
+                  })
+                  const ps: Record<string, string> = {}
+                  const is: Record<string, Record<string, string>> = {}
+                  for (const l of lines) {
+                    const v = got.get(keyOf(l.pid, l.oid)) ?? l.qty
+                    if (l.oid == null) ps[l.pid] = r3(v)
+                    else (is[l.pid] ||= {})[l.oid] = r3(v)
                   }
-                  return { ...f, part_received: ps, invoice_received: is }
+                  for (const pid of Object.keys(is)) ps[pid] = r3(Object.values(is[pid]).reduce((t, x) => t + Number(x), 0))
+                  return { ...f, short_on: keys, typed_received: false, part_received: ps, invoice_received: is }
                 })
               const rows = gp.flatMap((p) => {
                 const invs = tankerInvoices(p)
@@ -10404,19 +10423,36 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
                   return invs.map((i) => ({ pid: String(p.id), oid: String(i.order_id) as string | null, head, inv: i.invoice_no, co: String(co?.name || ''), qty: i.qty, v: chosen ? (inv[String(p.id)]?.[String(i.order_id)] ?? '') : '' }))
                 return [{ pid: String(p.id), oid: null as string | null, head, inv: invs[0]?.invoice_no || String(p.invoice_no || '') || 'Not invoiced', co: String(co?.name || ''), qty: Number(p.loaded_qty) || 0, v: chosen ? (shares[String(p.id)] ?? '') : '' }]
               })
+              const allKeys = rows.map((r) => keyOf(r.pid, r.oid))
+              const isOn = (k: string): boolean => (picked ? picked.includes(k) : chosen && !actionForm.typed_received)
+              const allOn = chosen && !picked && !actionForm.typed_received
+              const toggle = (k: string): void => {
+                const cur = picked ?? (allOn ? allKeys : [])
+                const next = cur.includes(k) ? cur.filter((x) => x !== k) : [...cur, k]
+                if (next.length === 0) setActionForm((p) => ({ ...p, short_on: null, part_received: null, invoice_received: null, typed_received: false }))
+                else shareOn(next.length === allKeys.length ? null : next)
+              }
               return (
                 <div className="overflow-hidden rounded-[6px] border border-[#C6DAF0] bg-white">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4ECE3] bg-[#F3F7FC] px-3 py-2">
                     <span className="text-[11px] font-extrabold uppercase tracking-[.1em] text-[#1B4E82]">
                       Received per invoice · {rows.length} invoices · loaded {formatNum(loaded)} · shortage {formatNum(short)} {String(actionRow.uom || 'MT')}
                     </span>
-                    <button type="button" onClick={() => setActionForm((p) => ({ ...p, part_received: null, invoice_received: null }))} className="text-[11px] font-bold text-[#1B4E82] hover:underline">
-                      {chosen ? 'Clear' : ''}
-                    </button>
+                    <span className="flex items-center gap-3">
+                      {short > 0.0005 && (
+                        <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-extrabold text-[#8A5300]" title="Share the shortage over every invoice in proportion to what each was billed">
+                          <input type="checkbox" className="h-3.5 w-3.5 accent-[#8A5300]" checked={allOn} onChange={() => (allOn ? setActionForm((p) => ({ ...p, short_on: null, part_received: null, invoice_received: null, typed_received: false })) : shareOn(null))} />
+                          All invoices
+                        </label>
+                      )}
+                      <button type="button" onClick={() => setActionForm((p) => ({ ...p, part_received: null, invoice_received: null, short_on: null, typed_received: false }))} className="text-[11px] font-bold text-[#1B4E82] hover:underline">
+                        {chosen ? 'Clear' : ''}
+                      </button>
+                    </span>
                   </div>
                   {!chosen && short > 0.0005 && (
                     <div className="border-b border-[#EFF3EE] bg-[#FFF8EA] px-3 py-1.5 text-[11px] font-bold text-[#8A5300]">
-                      Pick the invoice the {formatNum(short)} {String(actionRow.uom || 'MT')} shortage goes on (Shortage here), or type each invoice's received qty. Left as it is, it is shared in proportion.
+                      Which invoices take the {formatNum(short)} {String(actionRow.uom || 'MT')} shortage? Tick them (or All invoices) — ticked ones share it by billed qty, the rest are received in full. Or type each invoice's received qty.
                     </div>
                   )}
                   {rows.map((r) => {
@@ -10434,14 +10470,15 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
                             {sh > 0.0005 && <span className="ml-1 font-bold text-[#B3261E]">· short {formatNum(sh)}</span>}
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          title="Put the lorry's whole shortage on this invoice"
-                          onClick={() => allHere(r.pid, r.oid)}
-                          className="rounded-[5px] border border-[#E3B66B] bg-[#FFF8EA] px-2 py-1 text-[10.5px] font-extrabold text-[#8A5300] hover:bg-[#FFF1D6]"
-                        >
-                          Shortage here
-                        </button>
+                        {short > 0.0005 && (
+                          <label
+                            title="Book the shortage on this invoice (shared with the other ticked ones by billed qty)"
+                            className="flex cursor-pointer items-center gap-1.5 rounded-[5px] border border-[#E3B66B] bg-[#FFF8EA] px-2 py-1 text-[10.5px] font-extrabold text-[#8A5300] hover:bg-[#FFF1D6]"
+                          >
+                            <input type="checkbox" className="h-3.5 w-3.5 accent-[#8A5300]" checked={isOn(keyOf(r.pid, r.oid))} onChange={() => toggle(keyOf(r.pid, r.oid))} />
+                            Shortage
+                          </label>
+                        )}
                         <Input type="number" className="h-8 w-28 text-right" placeholder={formatNum(r.qty)} value={String(r.v)} onChange={(e) => setInv(r.pid, r.oid, e.target.value)} />
                       </div>
                     )
