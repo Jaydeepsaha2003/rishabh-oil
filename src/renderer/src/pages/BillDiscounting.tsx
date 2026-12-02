@@ -67,6 +67,7 @@ import { formatDate, formatDateShort, formatINR, formatNum, todayISO } from '@/l
 import { orderVoucherLines, TAX_NAME } from '@/lib/voucherOrder'
 import { isTradingParty } from '@/lib/constants'
 import { cn } from '@/lib/utils'
+import { globalRangeAppliesTo, useGlobalDateRange } from '@/lib/globalDateRange'
 import { TagPicker, useTagMap } from '@/components/Tags'
 import { PayInDue, payInDueDate } from '@/components/PayInDue'
 import { loadUser } from '@/lib/session'
@@ -1127,6 +1128,15 @@ export function BillDiscounting({
   // Type-to-find over the register. Website only — the desktop has its own
   // filtering habits and no room on that row for a field.
   const [bdQuery, setBdQuery] = useState('')
+  // THE PERIOD (Alt+F2 date range): a repaid bill shows when it was repaid in
+  // it; one still open shows when it was received by the period's end — live
+  // work is never hidden by a period.
+  const globalRange = useGlobalDateRange()
+  const [period, setPeriod] = useState<{ from: string; to: string } | null>(null)
+  useEffect(() => {
+    if (globalRangeAppliesTo(globalRange, 'treasury') && (globalRange.from || globalRange.to))
+      setPeriod({ from: globalRange.from, to: globalRange.to })
+  }, [globalRange.version]) // eslint-disable-line react-hooks/exhaustive-deps
   // The party's invoice no.: all bills, only those outside the party's usual
   // series (the red party names), or only those with no invoice no. yet.
   const [invFilter, setInvFilter] = useState<'all' | 'odd' | 'none'>('all')
@@ -1358,8 +1368,20 @@ export function BillDiscounting({
     }
     if (invFilter === 'odd') list = list.filter((r) => r.party_invoice_ok === false)
     if (invFilter === 'none') list = list.filter((r) => !String(r.party_invoice_no ?? '').trim())
+    if (period) {
+      const f = period.from || '0000-01-01'
+      const t = period.to || '9999-12-31'
+      list = list.filter((r) => {
+        if (String(r.status) === 'repaid') {
+          const d = String(r.repaid_date || r.last_repay_date || '').slice(0, 10)
+          return !d || (d >= f && d <= t)
+        }
+        const got = String(r.payment_received_date || r.created_at || '').slice(0, 10)
+        return !got || got <= t
+      })
+    }
     return list
-  }, [rows, nbfcFilter, typeFilter, duePeriod, bdQuery, invFilter])
+  }, [rows, nbfcFilter, typeFilter, duePeriod, bdQuery, invFilter, period])
 
   // The two column funnels, each as a row-predicate that reads as "no filter"
   // when nothing is ticked. A bill can name several parties, so it passes the
@@ -3463,6 +3485,17 @@ Its bank voucher is removed too.`)) return
             )
           })}
         </span>
+        {period && (
+          <span
+            className="flex h-[42px] shrink-0 items-center gap-2 rounded-[4px] border border-[#C6DAF0] bg-[#F3F7FC] px-3 text-[12px] font-bold text-[#1B4E82]"
+            title="Repaid bills: repaid in this period. Open bills: received by its end."
+          >
+            {period.from ? formatDate(period.from) : '…'} – {period.to ? formatDate(period.to) : '…'}
+            <button type="button" onClick={() => setPeriod(null)} className="text-[11px] font-extrabold uppercase text-[#0B6B45] hover:underline">
+              All dates
+            </button>
+          </span>
+        )}
         {__WEB__ && (
           <span className="flex h-[42px] min-w-[170px] flex-1 items-center gap-2.5 rounded-[4px] border border-[#C3D2C6] bg-white px-3">
             <Search className="h-[18px] w-[18px] shrink-0 text-[#5A6B62]" />
