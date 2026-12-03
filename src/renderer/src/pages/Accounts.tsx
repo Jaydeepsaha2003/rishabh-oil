@@ -3585,6 +3585,8 @@ export function Accounts({
   // other line as it was. `bwFlip` holds the bills set the other way from the
   // report's mode, so several can be open at once; a mode change clears it.
   const [bwFlip, setBwFlip] = useState<Set<string>>(() => new Set())
+  // Bills ticked on the Bill-wise view (ref|date), totalled in its bar.
+  const [bwTick, setBwTick] = useState<Set<string>>(() => new Set())
   const [bwSel, setBwSel] = useState(-1)
   const bwNav = useRef<{ on: boolean; keys: string[] }>({ on: false, keys: [] })
   // A Shift Enter pressed while the bills are still loading — kept, and done
@@ -3605,6 +3607,7 @@ export function Accounts({
     }
     setBwSel(-1)
     setBwFlip(new Set())
+    setBwTick(new Set())
     bwPending.current = false
   }, [ledgerId])
   // LANDING ON BILL-WISE PICKS THE FIRST BILL, so the keys have somewhere to
@@ -20199,6 +20202,7 @@ Delete ${doc}?`)) return
           whiteSpace: 'nowrap'
         }
         const cell = (align: 'left' | 'right' | 'center' = 'left'): React.CSSProperties => ({ padding: '0 10px', textAlign: align })
+        const tickKey = (b: Row): string => `${String(b.ref)}|${String(b.bill_date || '').slice(0, 10)}`
         return (
           <div style={{ minWidth: 980 }}>
             <div className="flex items-center gap-2.5" style={{ padding: '8px 14px', background: '#FBFDFA', borderBottom: '1px solid #EAF0E9' }}>
@@ -20207,6 +20211,20 @@ Delete ${doc}?`)) return
                 {lgTo ? `as on ${formatDate(lgTo)}` : 'as on today'}
                 {bills?.credit_days ? ` · ${bills.credit_days} days credit` : ''}
               </span>
+              {(() => {
+                const ticked = allBills.filter((b) => bwTick.has(tickKey(b)))
+                if (!ticked.length) return null
+                const tOpen = ticked.reduce((t, b) => t + Math.abs(n(b.opening)) * sgn(billSide(b)), 0)
+                const tPend = ticked.reduce((t, b) => t + Math.abs(n(b.pending)) * sgn(billSide(b)), 0)
+                return (
+                  <span className="flex items-center gap-2 rounded-[4px] px-2 py-1" style={{ background: '#EAF0FA', border: '1px solid #C6DAF0', fontSize: 11, fontWeight: 700, color: '#1B4E82' }}>
+                    {ticked.length} ticked · Opening <b style={figS(11.5, '#1B4E82', 800)}>{signed(tOpen)}</b> · Pending <b style={figS(11.5, '#1B4E82', 800)}>{signed(tPend)}</b>
+                    <button type="button" onClick={() => setBwTick(new Set())} className="underline" title="Untick every bill">
+                      Clear
+                    </button>
+                  </span>
+                )
+              })()}
               <span className="flex-1" />
               {/* The keys, said where they act — the way Tally prints them on
                   its button bar rather than leaving them to be remembered. */}
@@ -20298,8 +20316,28 @@ Delete ${doc}?`)) return
                     {(() => {
                       const d = billDateOf(b)
                       const plain = d.held || d.fallback
+                      const tk = tickKey(b)
+                      const on = bwTick.has(tk)
                       return (
-                        <span title={billDateTitle(b)} style={{ ...cell(), ...figS(12, plain ? '#8CA396' : A.ink, plain ? 700 : 800), fontStyle: plain ? 'italic' : undefined }}>
+                        <span className="flex items-center gap-1.5" title={billDateTitle(b)} style={{ ...cell(), ...figS(12, plain ? '#8CA396' : A.ink, plain ? 700 : 800), fontStyle: plain ? 'italic' : undefined }}>
+                          <span
+                            role="checkbox"
+                            aria-checked={on}
+                            title={on ? 'Untick this bill' : 'Tick this bill — the ticked bills are totalled above'}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setBwTick((p) => {
+                                const nx = new Set(p)
+                                if (nx.has(tk)) nx.delete(tk)
+                                else nx.add(tk)
+                                return nx
+                              })
+                            }}
+                            className="flex h-[14px] w-[14px] flex-none items-center justify-center rounded-[3px] text-[10px] font-black not-italic leading-none"
+                            style={on ? { background: '#1B4E82', color: '#fff', border: '1px solid #1B4E82' } : { background: '#fff', border: '1px solid #A9BDB0' }}
+                          >
+                            {on ? '✓' : ''}
+                          </span>
                           {formatDate(d.on)}
                         </span>
                       )
@@ -20343,7 +20381,19 @@ Delete ${doc}?`)) return
                     <span />
                     <span style={{ ...cell('right'), ...figS(12, '#33473E', 600) }}>{dc(n(b.opening), side)}</span>
                     {/* Coloured by side — Dr green, Cr red; how late it is reads in Overdue by days. */}
-                    <span style={{ ...cell('right'), ...figS(12.5, pend > 0.004 ? (side === 'dr' ? A.dr : A.cr) : A.muted, 800) }}>{pend > 0.004 ? dc(pend, side) : 'Nil'}</span>
+                    <span
+                      // Hover: what settled this bill, payment by payment.
+                      title={
+                        sett.length
+                          ? `${String(b.ref || 'This bill')} · ${dc(n(b.opening), side)}\nSettled by:\n` +
+                            sett.map((x) => `  ${formatDate(x.entry_date)}  ${vType(x.vch_type)} ${vNo(x)}  ${formatINR(Math.abs(n(x.amount)))}`).join('\n') +
+                            `\nPending: ${pend > 0.004 ? dc(pend, side) : 'Nil'}`
+                          : 'Nothing set against this bill yet'
+                      }
+                      style={{ ...cell('right'), ...figS(12.5, pend > 0.004 ? (side === 'dr' ? A.dr : A.cr) : A.muted, 800), cursor: 'help' }}
+                    >
+                      {pend > 0.004 ? dc(pend, side) : 'Nil'}
+                    </span>
                     {(() => {
                       const d = billDue(b)
                       return (
