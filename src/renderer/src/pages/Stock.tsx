@@ -6845,7 +6845,7 @@ function MncStock(): React.JSX.Element {
   const [invoices, setInvoices] = useState<Row[]>([])
   // STOCK OUT TO THE PARTY — the MNC taking its own stock back; and the open form (by party:product).
   const [mncOuts, setMncOuts] = useState<Row[]>([])
-  const [outForm, setOutForm] = useState<{ key: string; date: string; qty: string; note: string } | null>(null)
+  const [outForm, setOutForm] = useState<{ key: string; date: string; qty: string; note: string; gate?: Record<string, unknown> | null; picking?: boolean } | null>(null)
   const [outSaving, setOutSaving] = useState(false)
   // Linking a hand-typed stock out to the gate out it left on.
   const [linkOut, setLinkOut] = useState<number | null>(null)
@@ -7535,7 +7535,7 @@ function MncStock(): React.JSX.Element {
               if (!open) return
               setOutSaving(true)
               try {
-                await window.api.consignment.outCreate({ supplier_id: r.supplier_id, product_id: r.product_id, out_date: open.date, qty: Number(open.qty), note: open.note, uom })
+                await window.api.consignment.outCreate({ supplier_id: r.supplier_id, product_id: r.product_id, out_date: open.date, qty: Number(open.qty), note: open.note, uom, gate_link_id: open.gate ? Number(open.gate.id) : null })
                 toast.success(`${q3(Number(open.qty))} ${uom} taken out by ${String(r.supplier_name || 'the party')}`)
                 setOutForm(null)
                 await load(true)
@@ -7577,12 +7577,84 @@ function MncStock(): React.JSX.Element {
                       Note
                       <input value={open.note} onChange={(e) => setOutForm({ ...open, note: e.target.value })} placeholder="Tanker, who took it, reason…" className="h-8 rounded-[6px] border px-2 text-[12.5px] font-semibold text-[#0A1F17]" />
                     </label>
+                    {/* The gate out it left on — searchable, like Link gate out on a saved one. */}
+                    <label className="flex flex-col gap-1 text-[10px] font-extrabold uppercase tracking-[.1em]" style={{ color: V.muted }}>
+                      Gate entry
+                      {open.gate ? (
+                        <span className="flex h-8 items-center gap-2 rounded-[6px] border bg-[#F4F1FB] px-2 text-[12px] font-bold normal-case tracking-normal text-[#3D3179]">
+                          {String(open.gate.gate_entry_no || '')} · {String(open.gate.tanker_no || '')}
+                          <button type="button" onClick={() => setOutForm({ ...open, gate: null })} className="text-[#B3261E]" title="Take the gate entry off">
+                            ×
+                          </button>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOutForm({ ...open, picking: !open.picking })
+                            setGateQ('')
+                            if (!gateChoices) void window.api.consignment.outGateChoices().then(setGateChoices).catch((e) => toast.error((e as Error).message))
+                          }}
+                          className="h-8 rounded-[6px] border px-3 text-[11.5px] font-bold normal-case tracking-normal text-[#3D3179]"
+                        >
+                          Link gate out
+                        </button>
+                      )}
+                    </label>
                     <button type="button" onClick={() => setOutForm(null)} disabled={outSaving} className="h-8 rounded-[6px] border px-3 text-[11.5px] font-bold">
                       Cancel
                     </button>
                     <button type="button" onClick={() => void save()} disabled={outSaving || !(Number(open.qty) > 0)} className="h-8 rounded-[6px] px-3 text-[11.5px] font-extrabold text-white disabled:opacity-50" style={{ background: V.deep }}>
                       {outSaving ? 'Saving…' : 'Save stock out'}
                     </button>
+                    {open.picking && !open.gate && (
+                      <div className="w-full rounded-[8px] border bg-[#FAF9FE] p-2" style={{ borderColor: '#D9D2F0' }}>
+                        <input
+                          autoFocus
+                          value={gateQ}
+                          onChange={(e) => setGateQ(e.target.value)}
+                          placeholder="Search gate no, tanker, party, product, qty"
+                          className="mb-1.5 h-8 w-full rounded-[6px] border px-2 text-[12px] font-semibold"
+                        />
+                        <div className="max-h-[220px] overflow-y-auto rounded-[6px] bg-white" style={{ border: '1px solid #EEEAF8' }}>
+                          {gateChoices == null ? (
+                            <div className="px-3 py-3 text-[12px] font-semibold" style={{ color: V.muted }}>Loading gate outs…</div>
+                          ) : (
+                            (() => {
+                              const q = gateQ.trim().toLowerCase()
+                              const list = gateChoices.filter((g) => !q || [g.gate_entry_no, g.tanker_no, g.party, g.product_name, g.received_qty].some((x) => String(x ?? '').toLowerCase().includes(q)))
+                              if (!list.length) return <div className="px-3 py-3 text-[12px] font-semibold" style={{ color: V.muted }}>No gate out matches.</div>
+                              return list.slice(0, 100).map((g) => (
+                                <button
+                                  key={String(g.id)}
+                                  type="button"
+                                  // Picked: its date, and its weight when no qty is typed yet.
+                                  onClick={() =>
+                                    setOutForm({
+                                      ...open,
+                                      gate: g,
+                                      picking: false,
+                                      date: String(g.out_date || '').slice(0, 10) || open.date,
+                                      qty: open.qty || (g.received_qty != null ? String(q3(Number(g.received_qty) || 0)) : '')
+                                    })
+                                  }
+                                  className="flex w-full items-center gap-3 px-3 py-1.5 text-left text-[12px] hover:bg-[#F4F1FB]"
+                                  style={{ borderBottom: '1px solid #F4F2FA' }}
+                                >
+                                  <span className="doc-ref w-24 font-bold text-[#3D3179]">{String(g.gate_entry_no || '')}</span>
+                                  <span className="doc-ref w-24 font-semibold">{formatDate(String(g.out_date || ''))}</span>
+                                  <span className="w-28 truncate font-semibold">{String(g.tanker_no || '')}</span>
+                                  <span className="doc-ref w-24 text-right font-bold">{g.received_qty != null ? `${q3(Number(g.received_qty) || 0)} ${String(g.uom || 'MT')}` : '—'}</span>
+                                  <span className="min-w-0 flex-1 truncate font-semibold" style={{ color: V.muted }}>
+                                    {[g.party, g.product_name].filter(Boolean).map(String).join(' · ')}
+                                  </span>
+                                </button>
+                              ))
+                            })()
+                          )}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
                 {outs.length === 0 ? (

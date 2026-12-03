@@ -330,9 +330,18 @@ export async function createConsignmentOut(v: Row): Promise<{ id: number }> {
   // Never more than the party still holds with us.
   const left = await consignmentAvailable(supplierId, productId)
   if (qty - left > 0.0005) throw new Error(`Only ${left.toFixed(3)} is still the party's — it cannot take out ${qty.toFixed(3)}`)
+  // The gate out it left on, picked on the form (same checks as Link gate out).
+  const gateId = n(v.gate_link_id) || null
+  if (gateId) {
+    const c = getClient()
+    const g = toPlain(await c.execute({ sql: "SELECT id FROM gate_entries WHERE id = ? AND direction = 'out' AND rejected_at IS NULL", args: [gateId] }))[0]
+    if (!g) throw new Error('That gate out was not found')
+    const taken = (await c.execute({ sql: 'SELECT id FROM consignment_outs WHERE gate_entry_id = ? OR gate_link_id = ?', args: [gateId, gateId] })).rows[0]
+    if (taken) throw new Error('That gate out is already linked to another stock out')
+  }
   const res = await getClient().execute({
-    sql: 'INSERT INTO consignment_outs (company_id, supplier_id, product_id, out_date, qty, uom, note) VALUES (?, ?, ?, ?, ?, ?, ?)',
-    args: [getActiveCompanyId(), supplierId, productId, date, qty, String(v.uom || 'MT'), String(v.note || '').trim() || null]
+    sql: 'INSERT INTO consignment_outs (company_id, supplier_id, product_id, out_date, qty, uom, note, gate_link_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    args: [getActiveCompanyId(), supplierId, productId, date, qty, String(v.uom || 'MT'), String(v.note || '').trim() || null, gateId]
   })
   return { id: Number(res.lastInsertRowid) }
 }
