@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react'
+import { inkOn } from '@/lib/utils'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type CompanyRow = Record<string, any>
@@ -29,6 +30,22 @@ export const CompanyProvider = CompanyContext.Provider
 
 export function useCompany(): CompanyContextValue {
   return useContext(CompanyContext)
+}
+
+// The company chip on "All companies" rows, filled with the colour picked for
+// that company on the Companies page (as the bargains' Company column is);
+// sky when none is picked.
+export function CompanyTag({ id, name, className }: { id: unknown; name: unknown; className?: string }): React.JSX.Element {
+  const { companies } = useContext(CompanyContext)
+  const bg = String(companies.find((c) => Number(c.id) === Number(id))?.colour || '')
+  return (
+    <span
+      className={`whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-bold tracking-normal ${bg ? '' : 'bg-sky-100 text-sky-900'} ${className || ''}`}
+      style={bg ? { background: bg, color: inkOn(bg) } : undefined}
+    >
+      {String(name || '')}
+    </span>
+  )
 }
 
 // The notification bell used to float over every page on `position: fixed`,

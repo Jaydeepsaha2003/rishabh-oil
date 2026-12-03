@@ -52,7 +52,7 @@ const rupees = formatINR
 // What the lab sees instead of a value.
 const MONEY_MASK = '*****'
 import { cn } from '@/lib/utils'
-import { useCompany } from '@/lib/companyContext'
+import { useCompany, CompanyTag } from '@/lib/companyContext'
 import { useTableSort } from '@/lib/tableSort'
 import { computeMoney, computeShortage } from '@/lib/orderCalc'
 import { useLiveRefresh } from '@/lib/useLiveRefresh'
@@ -8809,9 +8809,7 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
                               )}
                               {row.invoice_no}
                               {allCos && (
-                                <span className="whitespace-nowrap rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold tracking-normal text-sky-900">
-                                  {String(row.company_name || '')}
-                                </span>
+                                <CompanyTag id={row.company_id} name={row.company_name} />
                               )}
                               {(row.tds_manual != null || ((row.lines as Row[] | undefined) || []).some((l) => l.tds_manual != null)) && (
                                 <span

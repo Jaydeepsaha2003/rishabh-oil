@@ -22,7 +22,7 @@ import { PageHeader } from '@/components/PageHeader'
 import { formatDate, formatINR, formatNum, todayISO } from '@/lib/format'
 import { colFilter, useColFilterStore } from '@/lib/colFilters'
 import { cn } from '@/lib/utils'
-import { useCompany } from '@/lib/companyContext'
+import { useCompany, CompanyTag } from '@/lib/companyContext'
 import { useLiveRefresh } from '@/lib/useLiveRefresh'
 import { useGlobalDateRange, globalRangeAppliesTo } from '@/lib/globalDateRange'
 import { computeMoney } from '@/lib/orderCalc'
@@ -3570,7 +3570,7 @@ export function Trading({
                       {open && !__WEB__ ? <ChevronDown className="h-3.5 w-3.5 shrink-0" /> : <ChevronRight className={cn('h-3.5 w-3.5 shrink-0 text-muted-foreground', __WEB__ && '!h-[18px] !w-[18px] !text-[#5A6B62]')} />}
                       {formatDate(d.deal_date)}
                       {allCos && (
-                        <span className="whitespace-nowrap rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-900">{String(d.company_name || '')}</span>
+                        <CompanyTag id={d.company_id} name={d.company_name} />
                       )}
                     </span>
                     {/* A DEAL'S DATE IS ALL IT HAS FOR A NAME.

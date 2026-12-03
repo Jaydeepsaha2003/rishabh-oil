@@ -75,7 +75,7 @@ import { ColumnFilter } from '@/components/ui/column-filter'
 import { canAccess } from '@/lib/modules'
 import { loadUser } from '@/lib/session'
 import { hasLcCreditAccess, parsePerms } from '@/lib/userRights'
-import { useCompany } from '@/lib/companyContext'
+import { useCompany, CompanyTag } from '@/lib/companyContext'
 import { useIsMobile } from '@/lib/useIsMobile'
 import { TreasuryMobile } from './TreasuryMobile'
 
@@ -3877,7 +3877,7 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
                             <div>
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className={cn('doc-ref text-[15px] font-bold', !l.lc_no && 'italic text-muted-foreground')}>{l.lc_no || 'Pending LC no'}</span>
-                                {allCos && <span className="ml-1 whitespace-nowrap rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-900">{String(l.company_name || '')}</span>}
+                                {allCos && <CompanyTag id={l.company_id} name={l.company_name} className="ml-1" />}
                                 <DuplicateNoBadge lcs={lcs} l={l} />
                                 <PayInDue row={l} />
                                 {currentStageBadge(l)}

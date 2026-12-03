@@ -103,7 +103,7 @@ import type { ShortageAsk } from '@/components/ShortageNoteDialog'
 import { useLiveRefresh } from '@/lib/useLiveRefresh'
 import { useGlobalDateRange, globalRangeAppliesTo } from '@/lib/globalDateRange'
 import { isManufacturingParty } from '@/lib/constants'
-import { useCompany } from '@/lib/companyContext'
+import { useCompany, CompanyTag } from '@/lib/companyContext'
 import { useEntryWindow } from '@/lib/useEntryWindow'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -2568,9 +2568,7 @@ function SalesTab({
                                 {inv.first.invoice_no || '—'}
                               </span>
                               {allCos && (
-                                <span className="ml-1 whitespace-nowrap rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-900">
-                                  {String(inv.first.company_name || '')}
-                                </span>
+                                <CompanyTag id={inv.first.company_id} name={inv.first.company_name} className="ml-1" />
                               )}
                             </div>
                             <div className="mt-1.5 flex flex-wrap items-center gap-1.5" onClick={(e) => e.stopPropagation()}>

@@ -67,7 +67,7 @@ import { formatDate, formatDateShort, formatINR, formatNum, todayISO } from '@/l
 import { orderVoucherLines, TAX_NAME } from '@/lib/voucherOrder'
 import { isTradingParty } from '@/lib/constants'
 import { cn } from '@/lib/utils'
-import { useCompany } from '@/lib/companyContext'
+import { useCompany, CompanyTag } from '@/lib/companyContext'
 import { globalRangeAppliesTo, useGlobalDateRange } from '@/lib/globalDateRange'
 import { TagPicker, useTagMap } from '@/components/Tags'
 import { PayInDue, payInDueDate } from '@/components/PayInDue'
@@ -3565,7 +3565,7 @@ Its bank voucher is removed too.`)) return
                           <span className={cn('text-[15px] font-bold', !r.bd_no && 'italic text-muted-foreground')}>
                             {r.bd_no || 'No BD no'}
                           </span>
-                          {allCos && <span className="ml-1 whitespace-nowrap rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-900">{String(r.company_name || '')}</span>}
+                          {allCos && <CompanyTag id={r.company_id} name={r.company_name} className="ml-1" />}
                           <Badge variant="muted">{r.finance_type}</Badge>
                           {repaid ? (
                             <Badge variant="success">Repaid {formatDate(r.repaid_date)}</Badge>
@@ -3937,7 +3937,7 @@ Its bank voucher is removed too.`)) return
                             <div>
                               <div className={cn('flex items-center gap-1.5', __WEB__ && 'whitespace-nowrap')}>
                                 <span className={cn('font-semibold', !r.bd_no && 'italic text-muted-foreground', __WEB__ && 'doc-ref !text-[12.5px] !font-bold !text-[#0A1F17]')}>{r.bd_no || 'No BD no'}</span>
-                                {allCos && <span className="ml-1 whitespace-nowrap rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-900">{String(r.company_name || '')}</span>}
+                                {allCos && <CompanyTag id={r.company_id} name={r.company_name} className="ml-1" />}
                                 <RefundDueChip tot={bdRefundTot[String(r.id)]} />
                                 <FinChip type={r.finance_type} />
                                 {/* Payment-IN at a glance, beside the side of
