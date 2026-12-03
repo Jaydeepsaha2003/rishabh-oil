@@ -12427,6 +12427,8 @@ async function listTradingDeals(forModule, companyIds) {
       purchase_tds_pct: n14(first.tds_pct),
       // The deal's TDS was rounded to the rupee (every invoice carries a typed TDS).
       purchase_tds_round: pLines.length > 0 && pLines.every((l) => l.tds_manual != null),
+      // What those typed TDS figures add up to (the form tells rounded from typed).
+      purchase_tds_manual_sum: pLines.length > 0 && pLines.every((l) => l.tds_manual != null) ? round27(pLines.reduce((s7, l) => s7 + n14(l.tds_manual), 0)) : null,
       purchase_round_off: pLines.reduce((s7, l) => s7 + n14(l.round_off), 0),
       sale_gst_pct: n14(firstSale.gst_pct),
       sale_gst_type: firstSale.gst_type ?? "CGST_SGST",
@@ -22943,9 +22945,17 @@ async function createConsignmentOut(v) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error("Pick the date it went out");
   const left = await consignmentAvailable(supplierId, productId);
   if (qty - left > 5e-4) throw new Error(`Only ${left.toFixed(3)} is still the party's \u2014 it cannot take out ${qty.toFixed(3)}`);
+  const gateId = n24(v.gate_link_id) || null;
+  if (gateId) {
+    const c = getClient();
+    const g = toPlain19(await c.execute({ sql: "SELECT id FROM gate_entries WHERE id = ? AND direction = 'out' AND rejected_at IS NULL", args: [gateId] }))[0];
+    if (!g) throw new Error("That gate out was not found");
+    const taken = (await c.execute({ sql: "SELECT id FROM consignment_outs WHERE gate_entry_id = ? OR gate_link_id = ?", args: [gateId, gateId] })).rows[0];
+    if (taken) throw new Error("That gate out is already linked to another stock out");
+  }
   const res = await getClient().execute({
-    sql: "INSERT INTO consignment_outs (company_id, supplier_id, product_id, out_date, qty, uom, note) VALUES (?, ?, ?, ?, ?, ?, ?)",
-    args: [getActiveCompanyId(), supplierId, productId, date, qty, String(v.uom || "MT"), String(v.note || "").trim() || null]
+    sql: "INSERT INTO consignment_outs (company_id, supplier_id, product_id, out_date, qty, uom, note, gate_link_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    args: [getActiveCompanyId(), supplierId, productId, date, qty, String(v.uom || "MT"), String(v.note || "").trim() || null, gateId]
   });
   return { id: Number(res.lastInsertRowid) };
 }
