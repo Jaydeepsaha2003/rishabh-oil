@@ -4569,7 +4569,14 @@ function DayCloseSection({
                     <TableCell className={cn('py-1.5 text-right text-[13px] font-semibold tabular-nums', off ? (diff < 0 ? 'text-amber-700' : 'text-red-600') : 'text-muted-foreground', __WEB__ && cn(SK_NUM, SK_BRULE, '!bg-[#FFFBF2] !font-bold', off ? '!text-[#8A5300]' : '!text-[#8FA79B]'))}>
                       {has ? formatNum(diff) : '—'}
                     </TableCell>
-                    <TableCell className={cn('py-1.5 text-right text-[13px] tabular-nums text-muted-foreground', __WEB__ && cn(SK_NUM, SK_BRULE, SK_BOPEN, '!font-medium !text-[#5A6B62]'))}>{rateOf(r) ? formatNum(rateOf(r)) : '—'}</TableCell>
+                    <TableCell className={cn('py-1.5 text-right text-[13px] tabular-nums text-muted-foreground', __WEB__ && cn(SK_NUM, SK_BRULE, SK_BOPEN, '!font-medium !text-[#5A6B62]'))}>{rateOf(r) ? formatNum(rateOf(r)) : <span title="No cost, purchase or sale rate on record for this product, and no opening rate" className="text-[#B3261E]">no rate</span>}
+                      {/* Where the rate came from, when it is not the product's own cost. */}
+                      {rateOf(r) > 0 && (r.rate_basis === 'purchase' || r.rate_basis === 'sale') && (
+                        <span title={r.rate_basis === 'purchase' ? 'No costed stock movement — valued at its latest purchase rate' : 'No cost or purchase — valued at its latest sale rate'} className="ml-1 rounded bg-[#EEF3EC] px-1 text-[9.5px] font-bold uppercase text-[#5A6B62]">
+                          {r.rate_basis === 'purchase' ? 'pur' : 'sale'}
+                        </span>
+                      )}
+                    </TableCell>
                     <TableCell className={cn('py-1.5 text-right text-[13px] font-medium tabular-nums', __WEB__ && cn(SK_NUM, SK_BOPEN, '!font-bold !text-[#0A1F17]'))}>{has ? formatINR(actualValueOf(r)) : '—'}</TableCell>
                     <TableCell className={cn('py-1.5', __WEB__ && SK_BRULE)}>
                       <Input

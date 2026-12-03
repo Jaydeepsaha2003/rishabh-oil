@@ -1,5 +1,5 @@
 import { getClient } from './db'
-import { stockLevels, productValuationRates } from './stock'
+import { stockLevels, productValuationRates, productValuationBasis } from './stock'
 import { getActiveCompanyId } from './company'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -14,7 +14,8 @@ function n(v: unknown): number {
 // actual count already saved for that date.
 export async function stockCountSheet(date: string): Promise<Row[]> {
   const levels = await stockLevels()
-  const rates = await productValuationRates()
+  const basis = await productValuationBasis()
+  const rates = new Map([...basis].map(([k, v]) => [k, v.rate]))
   const saved = await getClient().execute({
     sql: 'SELECT * FROM stock_counts WHERE count_date = ? AND company_id = ?',
     args: [date, getActiveCompanyId()]
@@ -25,8 +26,10 @@ export async function stockCountSheet(date: string): Promise<Row[]> {
     const s = byProduct.get(Number(l.id))
     // Use the snapshot rate saved with a prior count if present, otherwise the
     // current weighted-average cost. Actual value is always rate × actual qty.
-    const rate =
-      s && s.rate != null && Number(s.rate) > 0 ? Number(s.rate) : rates.get(Number(l.id)) || 0
+    const snap = !!s && s.rate != null && Number(s.rate) > 0
+    const rate = snap ? Number(s!.rate) : rates.get(Number(l.id)) || 0
+    // Where the rate came from, for the sheet: saved with the count, or cost / purchase / sale.
+    const rate_basis = snap ? 'saved' : basis.get(Number(l.id))?.basis || null
     const actualQty = s && s.actual_qty != null ? Number(s.actual_qty) : null
     return {
       product_id: l.id,
@@ -37,6 +40,7 @@ export async function stockCountSheet(date: string): Promise<Row[]> {
       uom: l.uom || 'MT',
       book_qty: l.stock,
       rate,
+      rate_basis,
       book_value: (Number(l.stock) || 0) * rate,
       actual_qty: actualQty,
       actual_value: actualQty != null ? actualQty * rate : null,

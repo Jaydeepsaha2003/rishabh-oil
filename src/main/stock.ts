@@ -617,6 +617,43 @@ export async function stockLevels(
 // produced good may itself be made from other produced goods, we resolve the
 // costs iteratively over a few passes so intermediate→finished chains settle.
 export async function productValuationRates(): Promise<Map<number, number>> {
+  return new Map([...(await productValuationBasis())].map(([k, v]) => [k, v.rate]))
+}
+
+// The rate and where it came from: 'cost' (weighted average above), else the
+// latest PURCHASE rate, else the latest SALE rate — so stock with no costed
+// history of its own is still valued, never left at ₹0.
+export async function productValuationBasis(): Promise<Map<number, { rate: number; basis: 'cost' | 'purchase' | 'sale' }>> {
+  const cost = await costRates()
+  const c = getClient()
+  const cid = getActiveCompanyId()
+  const out = new Map<number, { rate: number; basis: 'cost' | 'purchase' | 'sale' }>()
+  for (const [pid, r] of cost) if (r > 0) out.set(pid, { rate: r, basis: 'cost' })
+  // This company's latest first, else the other book's (the stock is one factory's).
+  const latest = async (sql: string, basis: 'purchase' | 'sale'): Promise<void> => {
+    for (const r of (await c.execute({ sql, args: [cid] })).rows) {
+      const pid = Number(r.pid)
+      if (!out.has(pid) && Number(r.rate) > 0) out.set(pid, { rate: Number(r.rate), basis })
+    }
+  }
+  await latest(
+    `SELECT oil_type_id AS pid, COALESCE(NULLIF(adjusted_rate, 0), NULLIF(invoice_rate, 0), bargain_rate) AS rate FROM orders o
+      WHERE COALESCE(NULLIF(adjusted_rate, 0), NULLIF(invoice_rate, 0), bargain_rate) > 0
+      ORDER BY (company_id = ?) DESC, COALESCE(received_date, order_date) DESC, id DESC`,
+    'purchase'
+  )
+  await latest(
+    // An MT line under ₹1,000 is a per-KG figure typed on it (RPS-4C at 134) — skipped, not guessed at.
+    `SELECT product_id AS pid, rate FROM sales
+      WHERE rate > 0 AND qty > 0 AND COALESCE(is_rate_adj, 0) = 0 AND return_supplier_id IS NULL AND COALESCE(sale_type, '') <> 'PACKED'
+        AND NOT (COALESCE(uom, 'MT') = 'MT' AND rate < 1000)
+      ORDER BY (company_id = ?) DESC, sale_date DESC, id DESC`,
+    'sale'
+  )
+  return out
+}
+
+async function costRates(): Promise<Map<number, number>> {
   const c = getClient()
   const cid = getActiveCompanyId()
   const cost = new Map<number, number>()
@@ -663,15 +700,19 @@ export async function productValuationRates(): Promise<Map<number, number>> {
     byOutput.get(pid)!.push({ qty: Number(b.qty) || 0, items: itemsByBatch.get(Number(b.id)) || [] })
   }
   // Iterate so multi-stage (raw→intermediate→finished) costs propagate.
+  // A batch with an input of no known cost is left out: counted, it spread
+  // part of the cost over the whole output (HO-PANGHAT at ₹6,738/MT).
   for (let pass = 0; pass < 5; pass++) {
     for (const [outPid, bs] of byOutput) {
       let inCost = 0
       let outQty = 0
       for (const b of bs) {
+        if (!b.items.length || b.items.some((it) => it.qty > 0 && !((cost.get(it.pid) || 0) > 0))) continue
         for (const it of b.items) inCost += it.qty * (cost.get(it.pid) || 0)
         outQty += b.qty
       }
       if (outQty > 0) cost.set(outPid, inCost / outQty)
+      else if (!raw.rows.some((r) => Number(r.pid) === outPid)) cost.delete(outPid)
     }
   }
   return cost
