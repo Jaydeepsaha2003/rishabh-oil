@@ -20285,6 +20285,14 @@ Delete ${doc}?`)) return
         }
         const cell = (align: 'left' | 'right' | 'center' = 'left'): React.CSSProperties => ({ padding: '0 10px', textAlign: align })
         const tickKey = (b: Row): string => `${String(b.ref)}|${String(b.bill_date || '').slice(0, 10)}`
+        // A bill-wise figure: plain tabular digits (no slashed zeros), the Dr / Cr a small grey tag.
+        const bwFig = (v: number, s2: 'dr' | 'cr', color: string, weight: number): React.ReactNode => (
+          <span style={{ fontVariantNumeric: 'tabular-nums', fontSize: 13, fontWeight: weight, color, letterSpacing: '-0.01em', whiteSpace: 'nowrap' }}>
+            {formatINR(Math.abs(v))}
+            <span style={{ marginLeft: 4, fontSize: 10.5, fontWeight: 600, color: '#8CA396' }}>{s2 === 'dr' ? 'Dr' : 'Cr'}</span>
+          </span>
+        )
+        const bwNil = <span style={{ fontSize: 12, fontWeight: 500, color: '#A8B8AE' }}>Nil</span>
         return (
           <div style={{ minWidth: 980 }}>
             <div className="flex items-center gap-2.5" style={{ padding: '8px 14px', background: '#FBFDFA', borderBottom: '1px solid #EAF0E9' }}>
@@ -20461,7 +20469,7 @@ Delete ${doc}?`)) return
                       )}
                     </span>
                     <span />
-                    <span style={{ ...cell('right'), ...figS(12, '#33473E', 600) }}>{dc(n(b.opening), side)}</span>
+                    <span style={cell('right')}>{bwFig(n(b.opening), side, '#33473E', 500)}</span>
                     {/* Coloured by side — Dr green, Cr red; how late it is reads in Overdue by days. */}
                     <span
                       // Hover: what settled this bill, payment by payment.
@@ -20472,9 +20480,9 @@ Delete ${doc}?`)) return
                             `\nPending: ${pend > 0.004 ? dc(pend, side) : 'Nil'}`
                           : 'Nothing set against this bill yet'
                       }
-                      style={{ ...cell('right'), ...figS(12.5, pend > 0.004 ? (side === 'dr' ? A.dr : A.cr) : A.muted, 800), cursor: 'help' }}
+                      style={{ ...cell('right'), cursor: 'help' }}
                     >
-                      {pend > 0.004 ? dc(pend, side) : 'Nil'}
+                      {pend > 0.004 ? bwFig(pend, side, side === 'dr' ? A.dr : A.cr, 700) : bwNil}
                     </span>
                     {(() => {
                       const d = billDue(b)
@@ -20491,7 +20499,11 @@ Delete ${doc}?`)) return
                           }
                           style={{
                             ...cell(),
-                            ...figS(11.5, d.held || d.fallback ? '#8CA396' : '#33473E', 600),
+                            fontVariantNumeric: 'tabular-nums',
+                            fontSize: 12.5,
+                            fontWeight: 500,
+                            color: d.held || d.fallback ? '#8CA396' : '#33473E',
+                            whiteSpace: 'nowrap',
                             fontStyle: d.held || d.fallback ? 'italic' : undefined
                           }}
                         >
@@ -20499,7 +20511,16 @@ Delete ${doc}?`)) return
                         </span>
                       )
                     })()}
-                    <span style={{ ...cell('center'), ...figS(12, over ? A.bad : A.muted, over ? 800 : 600), fontStyle: 'italic' }}>{pend > 0.004 && !billDue(b).held ? lateBy : ''}</span>
+                    <span style={cell('center')}>
+                      {pend > 0.004 && !billDue(b).held && (
+                        <span
+                          className="inline-block min-w-[34px] rounded-full px-2 py-[1px] text-center"
+                          style={over ? { background: '#FDECEA', color: A.bad, fontSize: 11.5, fontWeight: 700, fontVariantNumeric: 'tabular-nums' } : { color: A.muted, fontSize: 11.5, fontWeight: 500 }}
+                        >
+                          {lateBy}
+                        </span>
+                      )}
+                    </span>
                   </button>
                   {open &&
                     lines.map((x, xi) => (
