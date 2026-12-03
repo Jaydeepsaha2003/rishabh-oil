@@ -8868,10 +8868,11 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
                                 and "which lorries were these?" was otherwise a
                                 trip into the gate entries. */}
                             {__WEB__ ? (() => {
-                              const nos = String(row.tanker_nos || '')
+                              // Each lorry once: one tanker over two bargain lines is still one.
+                              const nos = Array.from(new Set(String(row.tanker_nos || '')
                                 .split(',')
                                 .map((x) => x.trim())
-                                .filter(Boolean)
+                                .filter(Boolean)))
                               // A tanker split over several invoices: the other
                               // invoices it is also billed on, per tanker.
                               const shared = new Map<string, { inv: string; qty: number; mine: number }[]>()
@@ -8892,7 +8893,7 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
                                         : 'border-[#C3D2C6] text-[#8FA79B]'
                                   )}
                                 >
-                                  {billTankers(row)}
+                                  {nos.length || billTankers(row)}
                                 </span>
                               )
                               if (!nos.length) return chip
@@ -8924,7 +8925,9 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
                                     </div>
                                     {split && (
                                       <div className="border-t border-t-white/10 px-3 py-2">
-                                        <div className="mb-1 text-[9.5px] font-extrabold uppercase tracking-[.12em] text-[#F5C451]">Also billed on</div>
+                                        <div className="mb-1 max-w-[280px] whitespace-normal text-[11px] font-semibold leading-snug text-[#F5C451]">
+                                          Yellow: {shared.size === 1 ? 'this tanker is' : 'these tankers are'} shared with another invoice — the load is split, each invoice books its own share. Also billed on:
+                                        </div>
                                         {[...shared.entries()].map(([tno, others]) => (
                                           <div key={tno} className="py-[3px]">
                                             <div className="doc-ref whitespace-nowrap text-[11.5px] font-bold text-white">
