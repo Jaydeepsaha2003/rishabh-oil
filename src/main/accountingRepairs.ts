@@ -1726,6 +1726,21 @@ export async function fixNettedFreight(lineIds: number[]): Promise<{ fixed: numb
 // re-posted the freight, which cleared every transporter line of the sale —
 // the shortage with it. Put back by the same rule the unload uses (unregistered
 // transporters: only while the freight is not on a bill yet).
+// Two lines of one product on one invoice whose received qty sit crossed
+// (KRFL/575: 12.765 billed read 21.45 received, 21.51 read 12.765) — an
+// invoice edit handed them back first-come. Keyed by the invoice's first line.
+async function swappedReceivedPairs(): Promise<Map<number, { a: number; b: number }[]>> {
+  const r = await getClient().execute(`
+    SELECT (SELECT MIN(x.id) FROM sales x WHERE x.invoice_group = a.invoice_group AND x.company_id = a.company_id) AS first_id, a.id AS a, b.id AS b
+      FROM sales a JOIN sales b ON b.invoice_group = a.invoice_group AND b.company_id = a.company_id AND b.id > a.id
+                                AND b.product_id = a.product_id AND COALESCE(b.packaging_id, 0) = COALESCE(a.packaging_id, 0)
+     WHERE a.received_qty IS NOT NULL AND b.received_qty IS NOT NULL
+       AND ABS(a.qty - b.received_qty) + ABS(b.qty - a.received_qty) < ABS(a.qty - a.received_qty) + ABS(b.qty - b.received_qty) - 0.5`)
+  const out = new Map<number, { a: number; b: number }[]>()
+  for (const x of r.rows) out.set(Number(x.first_id), [...(out.get(Number(x.first_id)) || []), { a: Number(x.a), b: Number(x.b) }])
+  return out
+}
+
 async function scanSaleShortageLost(): Promise<Row[]> {
   // One row per INVOICE (its first line): the allowance is the whole invoice's.
   const r = await getClient().execute(`
@@ -1754,16 +1769,18 @@ async function scanSaleShortageLost(): Promise<Row[]> {
      ORDER BY s.sale_date, s.id`)
   const def = Number((await (await import('./repos')).getSetting('allowed_shortage_pct')) ?? '0') || 0
   const { postSaleShortageDebit } = await import('./sales')
+  const swaps = await swappedReceivedPairs()
   const out: Row[] = []
   for (const x of r.rows) {
     const qty = Number(x.qty)
     const pct = x.pct == null || x.pct === '' ? def : Number(x.pct)
     // Worked out exactly as the unload books it, without writing.
     const charge = await postSaleShortageDebit(Number(x.sale_id), true)
-    // Missing, or not what the whole invoice's allowance gives.
-    if (Math.abs(charge - Number(x.current_charge || 0)) <= 0.5) continue
+    const swapped = swaps.has(Number(x.sale_id))
+    // Missing, or not what the whole invoice's allowance gives — or lines crossed.
+    if (!swapped && Math.abs(charge - Number(x.current_charge || 0)) <= 0.5) continue
     const excess = Math.max(0, qty - Number(x.received_qty) - (qty * pct) / 100)
-    out.push({ sale_id: Number(x.sale_id), invoice_no: x.invoice_no, transporter: x.transporter, qty, received: Number(x.received_qty), pct, excess: Math.round(excess * 1000) / 1000, charge, current: Number(x.current_charge || 0) })
+    out.push({ sale_id: Number(x.sale_id), invoice_no: x.invoice_no, transporter: x.transporter, qty, received: Number(x.received_qty), pct, excess: Math.round(excess * 1000) / 1000, charge, current: Number(x.current_charge || 0), swapped })
   }
   return out
 }
@@ -1798,6 +1815,21 @@ export async function fixSaleShortageLost(saleIds: number[]): Promise<{ fixed: n
           })
         ]
       })
+      // Crossed received qty put back on their own lines first, each line's
+      // freight (sale and register row) with it; the invoice's total freight
+      // is unchanged, so no voucher is touched.
+      for (const p of (await swappedReceivedPairs()).get(id) || []) {
+        const rows = (await getClient().execute({ sql: `SELECT id, received_qty, transport_amount FROM sales WHERE id IN (?, ?)`, args: [p.a, p.b] })).rows as unknown as Row[]
+        const A = rows.find((y) => Number(y.id) === p.a) as Row
+        const B = rows.find((y) => Number(y.id) === p.b) as Row
+        for (const [to, from] of [[A, B], [B, A]] as const) {
+          await getClient().execute({ sql: 'UPDATE sales SET received_qty = ?, transport_amount = ? WHERE id = ?', args: [from.received_qty, from.transport_amount, to.id] })
+          await getClient().execute({
+            sql: "UPDATE transporter_ledger SET amount = ? WHERE sale_id = ? AND entry_type = 'freight' AND ABS(amount - ?) < 0.005",
+            args: [from.transport_amount, to.id, to.transport_amount]
+          })
+        }
+      }
       await postSaleShortageDebit(id)
     }
     return { fixed: wanted.size }

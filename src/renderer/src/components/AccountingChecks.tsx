@@ -1343,7 +1343,14 @@ export function AccountingChecks(): React.JSX.Element {
           <tbody>
             {ssFindings.map((x) => (
               <tr key={String(x.sale_id)} className="border-t">
-                <td className={cn(td, 'font-semibold')}>{String(x.invoice_no)}</td>
+                <td className={cn(td, 'font-semibold')}>
+                  {String(x.invoice_no)}
+                  {!!x.swapped && (
+                    <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900" title="Two lines of the same product had each other's received qty — put back on their own lines">
+                      lines crossed
+                    </span>
+                  )}
+                </td>
                 <td className={td}>{String(x.transporter || '')}</td>
                 <td className={cn(td, 'text-right tabular-nums')}>{Number(x.qty).toFixed(3)}</td>
                 <td className={cn(td, 'text-right tabular-nums')}>{Number(x.received).toFixed(3)}</td>

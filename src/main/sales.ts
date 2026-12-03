@@ -2655,7 +2655,7 @@ export async function updateSaleInvoice(group: string, v: Row): Promise<{ group:
   const items: Row[] = Array.isArray(v.items) ? v.items : []
   if (!items.length) throw new Error('Add at least one item to the invoice')
   const existing = await getClient().execute({
-    sql: 'SELECT id, product_id, packaging_id, received_qty, invoice_no, party_gstin FROM sales WHERE invoice_group = ? ORDER BY id',
+    sql: 'SELECT id, product_id, packaging_id, qty, received_qty, invoice_no, party_gstin FROM sales WHERE invoice_group = ? ORDER BY id',
     args: [group]
   })
   // This edit works by deleting every line and building them again, so by the
@@ -2676,7 +2676,7 @@ export async function updateSaleInvoice(group: string, v: Row): Promise<{ group:
   // over. A line that has been removed simply takes its measurement with it.
   const weighed = toPlain(existing)
     .filter((r) => r.received_qty != null)
-    .map((r) => ({ product_id: n(r.product_id), packaging_id: n(r.packaging_id), qty: n(r.received_qty), used: false }))
+    .map((r) => ({ id: n(r.id), product_id: n(r.product_id), packaging_id: n(r.packaging_id), billed: n(r.qty), qty: n(r.received_qty), used: false }))
 
   // NOTE on voucher numbers: this edit deletes every line and builds them
   // again, so the invoice's voucher goes with its last line and the rebuilt
@@ -2711,9 +2711,15 @@ export async function updateSaleInvoice(group: string, v: Row): Promise<{ group:
       invoice_no_grandfathered: keepsItsNumber
     })
     ids.push(res.id)
-    const match = weighed.find(
-      (w) => !w.used && w.product_id === n(items[i].product_id) && w.packaging_id === n(items[i].packaging_id)
-    )
+    // Its own old line first (the form sends line_id). Else the same product
+    // and pack whose billed qty is nearest — first-come swapped the received
+    // qty of two same-product lines (KRFL/575, two rates) on every save.
+    const it = items[i]
+    const match =
+      weighed.find((w) => !w.used && n(it.line_id) > 0 && w.id === n(it.line_id)) ||
+      weighed
+        .filter((w) => !w.used && w.product_id === n(it.product_id) && w.packaging_id === n(it.packaging_id))
+        .sort((a, b) => Math.abs(a.billed - n(it.qty)) - Math.abs(b.billed - n(it.qty)))[0]
     if (match) {
       match.used = true
       await getClient().execute({

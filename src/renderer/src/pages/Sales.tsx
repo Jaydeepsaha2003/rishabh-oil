@@ -1202,6 +1202,8 @@ function SalesTab({
       )
     })
     setItems(inv.lines.map((r) => ({
+      // Its own line, so the server gives it back its own received qty.
+      line_id: Number(r.id) || null,
       product_id: String(r.product_id ?? ''),
       sales_bargain_id: r.sales_bargain_id ? String(r.sales_bargain_id) : '',
       sale_type: r.sale_type ?? 'LOOSE',
@@ -1874,6 +1876,7 @@ function SalesTab({
       // No TDS: a sale carries none — it is posted by hand when the customer
       // deducts it (see SALE_TDS_PCT in sales.ts).
       items: lines.map((it) => ({
+        line_id: it.line_id ? Number(it.line_id) : null,
         product_id: Number(it.product_id),
         sales_bargain_id: it.sales_bargain_id ? Number(it.sales_bargain_id) : null,
         sale_type: it.sale_type,
