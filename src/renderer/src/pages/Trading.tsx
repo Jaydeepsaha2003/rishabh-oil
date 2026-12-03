@@ -1463,6 +1463,9 @@ export function Trading({
       purchase_gstin: d.purchase_gstin || '',
       purchase_tds_pct: d.purchase_tds_pct ?? '',
       purchase_tds_round: !!d.purchase_tds_round,
+      // A typed TDS total, told apart from a rounded one once the lines are worked out.
+      purchase_tds_saved_sum: d.purchase_tds_manual_sum ?? null,
+      purchase_tds_typed: '',
       purchase_round_off: d.purchase_round_off ?? '',
       // A non-zero saved round off was a deliberate override — preserve it as
       // manual rather than letting the auto-effect silently recompute it.
@@ -1744,7 +1747,20 @@ export function Trading({
     [JSON.stringify(purchaseLines), form.purchase_tds_pct, supplierMaster, purchasePrior]
   )
   const purchaseTdsRounded = purchaseTdsLines.reduce((t, x) => t + Math.round(x), 0)
-  const purchaseTdsShown = form.purchase_tds_round ? purchaseTdsRounded : purchaseTds
+  // TDS TYPED ON THE SUMMARY (the TDS row): the deal's TDS as typed, shared over
+  // its invoices in proportion to each one's worked-out TDS. Blank = worked out.
+  const tdsTypedRaw = String(form.purchase_tds_typed ?? '').trim()
+  const purchaseTdsTyped = tdsTypedRaw !== '' && Number.isFinite(Number(tdsTypedRaw)) ? round2(Math.max(0, Number(tdsTypedRaw))) : null
+  const purchaseTdsShown = purchaseTdsTyped != null ? purchaseTdsTyped : form.purchase_tds_round ? purchaseTdsRounded : purchaseTds
+  // Reopened: a saved TDS that is not the rounded one was typed — show it typed.
+  useEffect(() => {
+    const saved = form.purchase_tds_saved_sum
+    if (saved == null || !purchaseLines.length) return
+    if (Math.abs(Number(saved) - purchaseTdsRounded) > 0.005)
+      setForm((p) => ({ ...p, purchase_tds_round: false, purchase_tds_typed: String(saved), purchase_tds_saved_sum: null }))
+    else setForm((p) => ({ ...p, purchase_tds_saved_sum: null }))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [form.purchase_tds_saved_sum, purchaseTdsRounded])
   const purchaseNet = round2(purchaseCalc.roundedTotal - purchaseTdsShown)
 
   // One set of figures per buyer. Each buyer is invoiced separately, so each
@@ -1839,10 +1855,21 @@ export function Trading({
   }, [formPage, JSON.stringify(partyCalcs.map((c) => c.preRoundTotal)), JSON.stringify(form.sale_parties)])
 
   // Each invoice's rounded TDS when the deal's TDS is rounded, else none (worked out).
-  const withTdsRound = (f: Row): Row => ({
-    ...f,
-    purchase_tds_manuals: f.purchase_tds_round ? purchaseTdsLines.map((x) => Math.round(x)) : purchaseLines.map(() => null)
-  })
+  const withTdsRound = (f: Row): Row => {
+    if (purchaseTdsTyped != null) {
+      // Shared by each invoice's worked-out TDS (by value when none works out); the last takes the paise.
+      const w = purchaseTdsLines.some((x) => x > 0) ? purchaseTdsLines : purchaseLines.map((l) => l.qty * l.rate)
+      const tot = w.reduce((t, x) => t + x, 0) || 1
+      let left = purchaseTdsTyped
+      const parts = w.map((x, i) => {
+        const v = i === w.length - 1 ? round2(left) : round2((purchaseTdsTyped * x) / tot)
+        left = round2(left - v)
+        return v
+      })
+      return { ...f, purchase_tds_manuals: parts }
+    }
+    return { ...f, purchase_tds_manuals: f.purchase_tds_round ? purchaseTdsLines.map((x) => Math.round(x)) : purchaseLines.map(() => null) }
+  }
   async function saveDeal(): Promise<void> {
     setSaving(true)
     setError(null)
@@ -2394,11 +2421,11 @@ export function Trading({
                       <Fact label={`GST ${formatNum(form.purchase_gst_pct)}%`} value={formatINR(purchaseCalc.gstAmount)} />
                       <Fact label="Invoice total" value={formatINR(purchaseCalc.roundedTotal)} />
                       <div className="relative">
-                        <Fact label={`TDS ${formatNum(form.purchase_tds_pct)}%${form.purchase_tds_round ? ' · rounded' : ''}`} value={formatINR(purchaseTdsShown)} warn />
-                        {Math.abs(purchaseTdsRounded - purchaseTds) > 0.004 && (
+                        <Fact label={`TDS ${formatNum(form.purchase_tds_pct)}%${purchaseTdsTyped != null ? ' · edited' : form.purchase_tds_round ? ' · rounded' : ''}`} value={formatINR(purchaseTdsShown)} warn />
+                        {purchaseTdsTyped == null && Math.abs(purchaseTdsRounded - purchaseTds) > 0.004 && (
                           <button
                             type="button"
-                            onClick={() => setForm((p) => ({ ...p, purchase_tds_round: !p.purchase_tds_round }))}
+                            onClick={() => setForm((p) => ({ ...p, purchase_tds_round: !p.purchase_tds_round, purchase_tds_typed: '' }))}
                             title={form.purchase_tds_round ? `Back to the worked-out ${formatINR(purchaseTds)}` : `Round each invoice's TDS to the rupee — under 50 paise down, 50 and over up (${formatINR(purchaseTds)} → ${formatINR(purchaseTdsRounded)})`}
                             className="absolute right-2 top-2 inline-flex h-6 items-center gap-1 rounded-[5px] border border-[#C3D2C6] bg-white px-1.5 text-[11px] font-bold text-[#33473E] hover:border-[#0B6B45] hover:bg-[#E9F5EE] hover:text-[#0B6B45]"
                           >
@@ -3040,7 +3067,39 @@ export function Trading({
                 />
                 <div className={cn('my-2 border-t', __WEB__ && '!hidden')} />
                 <MoneyRow label="Total after round off" value={formatINR(purchaseCalc.roundedTotal)} />
-                <MoneyRow label={form.purchase_tds_round ? 'TDS · rounded' : 'TDS'} value={formatINR(purchaseTdsShown)} muted />
+                {/* The TDS as worked out, typed over here when the supplier's
+                    figure differs — marked Edited; cleared, it is worked out again. */}
+                <div className={cn('flex items-center justify-between gap-2 py-1.5 text-sm', __WEB__ && '!border-b !border-b-[#EAF0E9] !py-2 !text-[12.5px]')}>
+                  <span className={cn('text-muted-foreground', __WEB__ && '!flex !flex-wrap !items-center !gap-1.5 !font-semibold !text-[#5A6B62]')}>
+                    TDS
+                    <span
+                      className={cn(
+                        'rounded-[2px] px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-[.08em]',
+                        purchaseTdsTyped != null && Math.abs(purchaseTdsTyped - purchaseTds) > 0.004 ? 'bg-[#FFEDD0] text-[#8A5300]' : 'bg-[#EAF0E9] text-[#5A6B62]'
+                      )}
+                      title={`Worked out at ${formatINR(purchaseTds)}`}
+                    >
+                      {purchaseTdsTyped != null && Math.abs(purchaseTdsTyped - purchaseTds) > 0.004
+                        ? `edited · worked out ${formatINR(purchaseTds)}`
+                        : form.purchase_tds_round
+                          ? 'rounded'
+                          : 'auto'}
+                    </span>
+                  </span>
+                  <Input
+                    type="number"
+                    title="The TDS on this purchase. Type the supplier's figure to change it; clear it to go back to the worked-out TDS."
+                    className={cn(
+                      'h-7 w-32 bg-white text-right text-sm tabular-nums',
+                      purchaseTdsTyped != null && 'border-amber-300 bg-amber-50',
+                      __WEB__ && '!h-9 !w-[130px] !rounded-[4px] !border-[#C3D2C6] !text-[13px] !font-bold',
+                      __WEB__ && purchaseTdsTyped != null && '!border-[#F0D9AE] !bg-[#FFFBF2]'
+                    )}
+                    placeholder={String(round2(purchaseTdsShown))}
+                    value={tdsTypedRaw !== '' ? tdsTypedRaw : String(round2(purchaseTdsShown))}
+                    onChange={(e) => setForm((p) => ({ ...p, purchase_tds_typed: e.target.value, purchase_tds_round: false }))}
+                  />
+                </div>
                 {!!supplierMaster?.tds_above_only && n(supplierMaster?.tds_threshold) > 0 && (
                   <p className={cn('pb-1 text-[11px] text-muted-foreground', __WEB__ && '!mt-2 !rounded-[4px] !border !border-[#F0D9AE] !bg-[#FFFBF2] !px-2.5 !py-2 !text-[11px] !font-semibold !leading-snug !text-[#8A5300]')}>
                     No TDS below ₹{formatNum(supplierMaster.tds_threshold)} a year — {formatINR(purchasePrior)} already

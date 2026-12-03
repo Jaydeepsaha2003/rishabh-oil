@@ -303,6 +303,8 @@ export async function listTradingDeals(forModule?: string, companyIds?: number[]
       purchase_tds_pct: n(first.tds_pct),
       // The deal's TDS was rounded to the rupee (every invoice carries a typed TDS).
       purchase_tds_round: pLines.length > 0 && pLines.every((l) => l.tds_manual != null),
+      // What those typed TDS figures add up to (the form tells rounded from typed).
+      purchase_tds_manual_sum: pLines.length > 0 && pLines.every((l) => l.tds_manual != null) ? round2(pLines.reduce((s, l) => s + n(l.tds_manual), 0)) : null,
       purchase_round_off: pLines.reduce((s, l) => s + n(l.round_off), 0),
       sale_gst_pct: n(firstSale.gst_pct),
       sale_gst_type: firstSale.gst_type ?? 'CGST_SGST',
