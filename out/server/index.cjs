@@ -5919,6 +5919,7 @@ __export(stock_exports, {
   deleteStockTransfer: () => deleteStockTransfer,
   listStockTransfers: () => listStockTransfers,
   productStockAvailable: () => productStockAvailable,
+  productValuationBasis: () => productValuationBasis,
   productValuationRates: () => productValuationRates,
   productionNeeds: () => productionNeeds,
   stockLevels: () => stockLevels,
@@ -6380,6 +6381,37 @@ async function stockLevels(range, companyIds) {
   });
 }
 async function productValuationRates() {
+  return new Map([...await productValuationBasis()].map(([k, v]) => [k, v.rate]));
+}
+async function productValuationBasis() {
+  const cost = await costRates();
+  const c = getClient();
+  const cid = getActiveCompanyId();
+  const out = /* @__PURE__ */ new Map();
+  for (const [pid, r] of cost) if (r > 0) out.set(pid, { rate: r, basis: "cost" });
+  const latest = async (sql, basis) => {
+    for (const r of (await c.execute({ sql, args: [cid] })).rows) {
+      const pid = Number(r.pid);
+      if (!out.has(pid) && Number(r.rate) > 0) out.set(pid, { rate: Number(r.rate), basis });
+    }
+  };
+  await latest(
+    `SELECT oil_type_id AS pid, COALESCE(NULLIF(adjusted_rate, 0), NULLIF(invoice_rate, 0), bargain_rate) AS rate FROM orders o
+      WHERE COALESCE(NULLIF(adjusted_rate, 0), NULLIF(invoice_rate, 0), bargain_rate) > 0
+      ORDER BY (company_id = ?) DESC, COALESCE(received_date, order_date) DESC, id DESC`,
+    "purchase"
+  );
+  await latest(
+    // An MT line under ₹1,000 is a per-KG figure typed on it (RPS-4C at 134) — skipped, not guessed at.
+    `SELECT product_id AS pid, rate FROM sales
+      WHERE rate > 0 AND qty > 0 AND COALESCE(is_rate_adj, 0) = 0 AND return_supplier_id IS NULL AND COALESCE(sale_type, '') <> 'PACKED'
+        AND NOT (COALESCE(uom, 'MT') = 'MT' AND rate < 1000)
+      ORDER BY (company_id = ?) DESC, sale_date DESC, id DESC`,
+    "sale"
+  );
+  return out;
+}
+async function costRates() {
   const c = getClient();
   const cid = getActiveCompanyId();
   const cost = /* @__PURE__ */ new Map();
@@ -6423,10 +6455,12 @@ async function productValuationRates() {
       let inCost = 0;
       let outQty = 0;
       for (const b of bs) {
+        if (!b.items.length || b.items.some((it) => it.qty > 0 && !((cost.get(it.pid) || 0) > 0))) continue;
         for (const it of b.items) inCost += it.qty * (cost.get(it.pid) || 0);
         outQty += b.qty;
       }
       if (outQty > 0) cost.set(outPid, inCost / outQty);
+      else if (!raw.rows.some((r) => Number(r.pid) === outPid)) cost.delete(outPid);
     }
   }
   return cost;
@@ -11689,12 +11723,12 @@ async function updateSaleInvoice(group, v) {
     const items = Array.isArray(v.items) ? v.items : [];
     if (!items.length) throw new Error("Add at least one item to the invoice");
     const existing = await getClient().execute({
-      sql: "SELECT id, product_id, packaging_id, received_qty, invoice_no, party_gstin FROM sales WHERE invoice_group = ? ORDER BY id",
+      sql: "SELECT id, product_id, packaging_id, qty, received_qty, invoice_no, party_gstin FROM sales WHERE invoice_group = ? ORDER BY id",
       args: [group]
     });
     const heldBefore = String(existing.rows[0]?.invoice_no || "").trim().toUpperCase();
     const keepsItsNumber = !!heldBefore && heldBefore === String(v.invoice_no || "").trim().toUpperCase();
-    const weighed = toPlain10(existing).filter((r) => r.received_qty != null).map((r) => ({ product_id: n13(r.product_id), packaging_id: n13(r.packaging_id), qty: n13(r.received_qty), used: false }));
+    const weighed = toPlain10(existing).filter((r) => r.received_qty != null).map((r) => ({ id: n13(r.id), product_id: n13(r.product_id), packaging_id: n13(r.packaging_id), billed: n13(r.qty), qty: n13(r.received_qty), used: false }));
     const oldIds = existing.rows.map((r) => Number(r.id));
     const dealRefs = oldIds.length ? await getClient().execute(
       `SELECT (SELECT COUNT(*) FROM trading_deals WHERE sale_id IN (${oldIds.join(",")}))
@@ -11712,9 +11746,8 @@ async function updateSaleInvoice(group, v) {
         invoice_no_grandfathered: keepsItsNumber
       });
       ids.push(res.id);
-      const match = weighed.find(
-        (w) => !w.used && w.product_id === n13(items[i].product_id) && w.packaging_id === n13(items[i].packaging_id)
-      );
+      const it = items[i];
+      const match = weighed.find((w) => !w.used && n13(it.line_id) > 0 && w.id === n13(it.line_id)) || weighed.filter((w) => !w.used && w.product_id === n13(it.product_id) && w.packaging_id === n13(it.packaging_id)).sort((a, b) => Math.abs(a.billed - n13(it.qty)) - Math.abs(b.billed - n13(it.qty)))[0];
       if (match) {
         match.used = true;
         await getClient().execute({
@@ -30688,6 +30721,17 @@ async function fixNettedFreight(lineIds) {
     return { fixed: wanted.size };
   });
 }
+async function swappedReceivedPairs() {
+  const r = await getClient().execute(`
+    SELECT (SELECT MIN(x.id) FROM sales x WHERE x.invoice_group = a.invoice_group AND x.company_id = a.company_id) AS first_id, a.id AS a, b.id AS b
+      FROM sales a JOIN sales b ON b.invoice_group = a.invoice_group AND b.company_id = a.company_id AND b.id > a.id
+                                AND b.product_id = a.product_id AND COALESCE(b.packaging_id, 0) = COALESCE(a.packaging_id, 0)
+     WHERE a.received_qty IS NOT NULL AND b.received_qty IS NOT NULL
+       AND ABS(a.qty - b.received_qty) + ABS(b.qty - a.received_qty) < ABS(a.qty - a.received_qty) + ABS(b.qty - b.received_qty) - 0.5`);
+  const out = /* @__PURE__ */ new Map();
+  for (const x of r.rows) out.set(Number(x.first_id), [...out.get(Number(x.first_id)) || [], { a: Number(x.a), b: Number(x.b) }]);
+  return out;
+}
 async function scanSaleShortageLost() {
   const r = await getClient().execute(`
     SELECT s.id AS sale_id, s.invoice_no, s.uom, t.name AS transporter,
@@ -30715,14 +30759,16 @@ async function scanSaleShortageLost() {
      ORDER BY s.sale_date, s.id`);
   const def = Number(await (await Promise.resolve().then(() => (init_repos(), repos_exports))).getSetting("allowed_shortage_pct") ?? "0") || 0;
   const { postSaleShortageDebit: postSaleShortageDebit2 } = await Promise.resolve().then(() => (init_sales(), sales_exports));
+  const swaps = await swappedReceivedPairs();
   const out = [];
   for (const x of r.rows) {
     const qty = Number(x.qty);
     const pct = x.pct == null || x.pct === "" ? def : Number(x.pct);
     const charge = await postSaleShortageDebit2(Number(x.sale_id), true);
-    if (Math.abs(charge - Number(x.current_charge || 0)) <= 0.5) continue;
+    const swapped = swaps.has(Number(x.sale_id));
+    if (!swapped && Math.abs(charge - Number(x.current_charge || 0)) <= 0.5) continue;
     const excess = Math.max(0, qty - Number(x.received_qty) - qty * pct / 100);
-    out.push({ sale_id: Number(x.sale_id), invoice_no: x.invoice_no, transporter: x.transporter, qty, received: Number(x.received_qty), pct, excess: Math.round(excess * 1e3) / 1e3, charge, current: Number(x.current_charge || 0) });
+    out.push({ sale_id: Number(x.sale_id), invoice_no: x.invoice_no, transporter: x.transporter, qty, received: Number(x.received_qty), pct, excess: Math.round(excess * 1e3) / 1e3, charge, current: Number(x.current_charge || 0), swapped });
   }
   return out;
 }
@@ -30755,6 +30801,18 @@ async function fixSaleShortageLost(saleIds) {
           })
         ]
       });
+      for (const p of (await swappedReceivedPairs()).get(id) || []) {
+        const rows2 = (await getClient().execute({ sql: `SELECT id, received_qty, transport_amount FROM sales WHERE id IN (?, ?)`, args: [p.a, p.b] })).rows;
+        const A = rows2.find((y) => Number(y.id) === p.a);
+        const B = rows2.find((y) => Number(y.id) === p.b);
+        for (const [to, from] of [[A, B], [B, A]]) {
+          await getClient().execute({ sql: "UPDATE sales SET received_qty = ?, transport_amount = ? WHERE id = ?", args: [from.received_qty, from.transport_amount, to.id] });
+          await getClient().execute({
+            sql: "UPDATE transporter_ledger SET amount = ? WHERE sale_id = ? AND entry_type = 'freight' AND ABS(amount - ?) < 0.005",
+            args: [from.transport_amount, to.id, to.transport_amount]
+          });
+        }
+      }
       await postSaleShortageDebit2(id);
     }
     return { fixed: wanted.size };
@@ -45320,7 +45378,8 @@ function n46(v) {
 }
 async function stockCountSheet(date) {
   const levels = await stockLevels();
-  const rates = await productValuationRates();
+  const basis = await productValuationBasis();
+  const rates = new Map([...basis].map(([k, v]) => [k, v.rate]));
   const saved = await getClient().execute({
     sql: "SELECT * FROM stock_counts WHERE count_date = ? AND company_id = ?",
     args: [date, getActiveCompanyId()]
@@ -45329,7 +45388,9 @@ async function stockCountSheet(date) {
   for (const r of saved.rows) byProduct.set(Number(r.product_id), r);
   return levels.map((l) => {
     const s7 = byProduct.get(Number(l.id));
-    const rate = s7 && s7.rate != null && Number(s7.rate) > 0 ? Number(s7.rate) : rates.get(Number(l.id)) || 0;
+    const snap = !!s7 && s7.rate != null && Number(s7.rate) > 0;
+    const rate = snap ? Number(s7.rate) : rates.get(Number(l.id)) || 0;
+    const rate_basis = snap ? "saved" : basis.get(Number(l.id))?.basis || null;
     const actualQty = s7 && s7.actual_qty != null ? Number(s7.actual_qty) : null;
     return {
       product_id: l.id,
@@ -45340,6 +45401,7 @@ async function stockCountSheet(date) {
       uom: l.uom || "MT",
       book_qty: l.stock,
       rate,
+      rate_basis,
       book_value: (Number(l.stock) || 0) * rate,
       actual_qty: actualQty,
       actual_value: actualQty != null ? actualQty * rate : null,
