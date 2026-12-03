@@ -222,14 +222,13 @@ function lcPeriodDate(l: Row): string {
   return String((isLcRejected(l) ? '' : l.open_date) || l.created_at || '').slice(0, 10)
 }
 
-// In the period: a wound-up or rejected LC when its date falls inside it; one
-// still owed (running or matured) when it was opened by the period's end — the
-// same rule as the BD register, so live exposure is never hidden by a period.
+// In the period when its date (above) falls inside it: running / matured LCs
+// by the day they opened — the same cohort the LC Facility Limit bar counts
+// ("4 of 19 holding limit"), so the register under it shows those same LCs.
 function inLcPeriod(l: Row, from: string, to: string): boolean {
   const d = lcPeriodDate(l)
   if (!d) return true
-  const closed = (!!l.preclosed_date && !isLcRejected(l)) || isLcRejected(l)
-  return (!to || d <= to) && (!closed || !from || d >= from)
+  return (!to || d <= to) && (!from || d >= from)
 }
 
 function isLcPastMaturity(l: Row): boolean {
