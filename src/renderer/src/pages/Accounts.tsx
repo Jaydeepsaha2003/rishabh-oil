@@ -20269,7 +20269,7 @@ Delete ${doc}?`)) return
         bwNav.current = { on: lgView === 'billwise', keys: rows.map((b, i) => `${String(b.ref)}-${i}`) }
         const subOpen = rows.reduce((t, b) => t + Math.abs(n(b.opening)) * sgn(billSide(b)), 0)
         const subPend = rows.reduce((t, b) => t + Math.abs(n(b.pending)) * sgn(billSide(b)), 0)
-        const T_GRID = '104px minmax(210px,1.3fr) 150px 160px 160px 104px 92px'
+        const T_GRID = '134px minmax(210px,1.3fr) 150px 160px 160px 104px 92px'
         const bwKey: React.CSSProperties = {
           fontFamily: MONO,
           fontVariantNumeric: FIGS,
@@ -20401,7 +20401,7 @@ Delete ${doc}?`)) return
                       const tk = tickKey(b)
                       const on = bwTick.has(tk)
                       return (
-                        <span className="flex items-center gap-1.5" title={billDateTitle(b)} style={{ ...cell(), ...figS(12, plain ? '#8CA396' : A.ink, plain ? 700 : 800), fontStyle: plain ? 'italic' : undefined }}>
+                        <span className="flex items-center gap-1.5 whitespace-nowrap" title={billDateTitle(b)} style={{ ...cell(), ...figS(12, plain ? '#8CA396' : A.ink, plain ? 700 : 800), fontStyle: plain ? 'italic' : undefined }}>
                           <span
                             role="checkbox"
                             aria-checked={on}
