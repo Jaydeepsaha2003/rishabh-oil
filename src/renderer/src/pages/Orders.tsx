@@ -2032,6 +2032,13 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
     if (!globalRangeAppliesTo(globalRange, 'orders')) return
     setPoFrom(globalRange.from); setPoTo(globalRange.to)
     setRepFrom(globalRange.from); setRepTo(globalRange.to)
+    // Tanker movement too, when a period is picked (not the one loaded at
+    // start, so the tab still opens on this month) — its end cannot pass today.
+    if (globalRange.version < 2) return
+    const today = todayISO()
+    const pe = !globalRange.to || globalRange.to > today ? today : globalRange.to
+    const ps = globalRange.from && globalRange.from <= pe ? globalRange.from : monthStartISO() <= pe ? monthStartISO() : pe
+    setPivotStart(ps); setPivotEnd(pe)
   }, [globalRange.version]) // eslint-disable-line react-hooks/exhaustive-deps
   const poCategories = useMemo(
     () => Array.from(new Set(rows.map((r) => String(r.product_category || '')).filter(Boolean))).sort(),
