@@ -233,7 +233,8 @@ export function SaleTdsDialog({
               Mark TDS later
             </Button>
           )}
-          <Button variant="outline" onClick={onClose} disabled={busy}>
+          {/* "No" is an answer: recorded as ₹0, so the invoice is not asked about again. */}
+          <Button variant="outline" onClick={() => (afterSave && !ex ? void markNone(true) : onClose())} disabled={busy}>
             {afterSave && !ex ? 'No, not deducted' : 'Close'}
           </Button>
           <Button onClick={() => void post()} disabled={busy || !info || !ledger || !(Number(amount) > 0)}>

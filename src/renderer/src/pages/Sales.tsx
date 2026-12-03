@@ -1443,7 +1443,9 @@ function SalesTab({
     if (!Number.isFinite(invoiceRawTotal) || invoiceRawTotal <= 0) return
     const auto = Math.round(invoiceRawTotal) - invoiceRawTotal
     const val = Math.abs(auto) < 0.005 ? '' : auto.toFixed(2)
-    if (String(header.round_off ?? '') !== val) setHeaderField('round_off', val)
+    // As numbers (an opened invoice holds 0.3, auto says "0.30"), and set
+    // without marking the form changed — it is worked out, not typed.
+    if (Math.abs((Number(header.round_off) || 0) - (Number(val) || 0)) > 0.004) setHeader((p) => ({ ...p, round_off: val }))
   }, [invoiceRawTotal, header.round_off_manual, header.round_off])
 
   // Freight on this invoice, on the same basis the main process uses: the rate
@@ -1913,6 +1915,8 @@ function SalesTab({
     // or one dispatched anyway) stays off-stock on an edit — no stock check,
     // no question, as when it was first saved.
     const wasOffStock = !!editingGroup && rows.some((r) => String(r.invoice_group) === String(editingGroup) && Number(r.track_stock) === 0)
+    // Asked once, when the invoice is first saved — re-saving one is not the moment.
+    const isNew = !editingGroup
     setSaving(true)
     try {
       try {
@@ -1936,9 +1940,9 @@ function SalesTab({
       const done = saved as { group: string; ids: number[] } | null
       const cust = customers.find((c) => String(c.id) === String(header.customer_id || ''))
       const firstId = done?.ids?.[0]
-      if (firstId && cust && Number(cust.tds_pct) > 0) {
+      if (isNew && firstId && cust && Number(cust.tds_pct) > 0) {
         const pv = await window.api.sales.tdsPreview(firstId).catch(() => null)
-        if (pv && !pv.existing) setTdsAsk({ id: firstId, afterSave: true })
+        if (pv && !pv.existing && !pv.none) setTdsAsk({ id: firstId, afterSave: true })
       }
     } catch (e) {
       toast.error(errText(e))
