@@ -11,9 +11,15 @@ function Calendar({
   fixedWeeks = true,
   ...props
 }: CalendarProps): React.JSX.Element {
+  const thisYear = new Date().getFullYear()
   return (
     <DayPicker
       showOutsideDays={showOutsideDays}
+      // Month and year pickable from the caption (an FD maturity years out, an
+      // old invoice) as well as the arrows. min / max still narrow the years.
+      captionLayout="dropdown-buttons"
+      fromYear={2015}
+      toYear={thisYear + 15}
       // Always renders 6 week-rows, so the popover is the same height on
       // every month — flicking through months with the arrows doesn't shift
       // the "next month" button out from under the pointer.
@@ -24,6 +30,13 @@ function Calendar({
         month: 'flex flex-col gap-4',
         caption: 'flex justify-center pt-1 relative items-center w-full',
         caption_label: 'text-sm font-medium',
+        // v8 lays a see-through <select> over the label; these place it.
+        caption_dropdowns: 'flex items-center gap-1',
+        dropdown_month: 'relative inline-flex items-center rounded-md px-1.5 py-0.5 hover:bg-accent [&>div]:flex [&>div]:items-center [&>div]:gap-0.5',
+        dropdown_year: 'relative inline-flex items-center rounded-md px-1.5 py-0.5 hover:bg-accent [&>div]:flex [&>div]:items-center [&>div]:gap-0.5',
+        dropdown: 'absolute inset-0 z-10 w-full cursor-pointer appearance-none opacity-0',
+        dropdown_icon: 'h-3 w-3 opacity-60',
+        vhidden: 'sr-only',
         nav: 'flex items-center gap-1',
         nav_button:
           'h-7 w-7 bg-transparent p-0 opacity-60 hover:opacity-100 inline-flex items-center justify-center rounded-md border transition-opacity',

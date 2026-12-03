@@ -988,14 +988,17 @@ export function LienDialog({ init, fds, lcs, onClose, onSaved }: { init: Row; fd
   }
   return (
     <Dialog open onOpenChange={(o) => !o && !busy && onClose()}>
-      <DialogContent className="max-w-[560px] gap-0 overflow-hidden p-0 [&>button]:!text-white">
-        <div className="bg-[#0B3D2E] px-5 py-3.5 text-white">
+      {/* A column, not the default grid: a grid track grew to the long FD
+          line and pushed the right side off; capped at the screen's height
+          with the body scrolling, so Mark lien is always on screen. */}
+      <DialogContent className="flex max-h-[94dvh] w-[96vw] max-w-[560px] flex-col gap-0 overflow-hidden p-0 [&>button]:!text-white">
+        <div className="flex-none bg-[#0B3D2E] px-5 py-3.5 text-white">
           <div className="flex items-center gap-1.5 text-[9.5px] font-extrabold uppercase tracking-[.14em] text-[#C7F03F]">
             <Lock className="h-3.5 w-3.5" /> Lien
           </div>
           <DialogTitle className="text-[16px] font-extrabold text-white">Put an FD against an LC</DialogTitle>
         </div>
-        <div className="space-y-3 px-5 py-4">
+        <div className="min-h-0 min-w-0 flex-1 space-y-3 overflow-y-auto px-5 py-4">
           <div>
             <span className={lbl}>FD</span>
             <Select
@@ -1033,7 +1036,7 @@ export function LienDialog({ init, fds, lcs, onClose, onSaved }: { init: Row; fd
               </SelectContent>
             </Select>
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid gap-3 sm:grid-cols-2">
             <div>
               <span className={lbl}>Amount held</span>
               <input inputMode="decimal" value={String(v.amount ?? '')} onChange={(e) => setV((p) => ({ ...p, amount: e.target.value.replace(/[^0-9.]/g, '') }))} className={cn(inp, 'text-right tabular-nums')} />
@@ -1045,13 +1048,13 @@ export function LienDialog({ init, fds, lcs, onClose, onSaved }: { init: Row; fd
             </div>
           </div>
           {need && (
-            <div className="grid grid-cols-3 overflow-hidden rounded-[6px] border border-[#DCE6DC] text-[12px]">
+            <div className="grid grid-cols-1 overflow-hidden rounded-[6px] border border-[#DCE6DC] text-[12px] sm:grid-cols-3">
               {[
                 ['LC margin', `${need.margin_pct ? `${need.margin_pct}% · ` : ''}${formatINR(need.margin)}`, 'text-[#0A1F17]'],
                 ['Already held', formatINR(need.held), 'text-[#1B4E82]'],
                 ['Still needed', formatINR(need.left), need.left > 0.004 ? 'text-[#0B6B45]' : 'text-[#9AAFA2]']
               ].map(([k, val, tone], i) => (
-                <div key={k} className={cn('px-3 py-2', i > 0 && 'border-l border-[#EEF3EE]')}>
+                <div key={k} className={cn('px-3 py-2', i > 0 && 'border-t border-[#EEF3EE] sm:border-l sm:border-t-0')}>
                   <div className="text-[9.5px] font-extrabold uppercase tracking-[.1em] text-[#7A8C82]">{k}</div>
                   <div className={cn('font-extrabold tabular-nums', tone)}>{val}</div>
                 </div>
@@ -1067,7 +1070,7 @@ export function LienDialog({ init, fds, lcs, onClose, onSaved }: { init: Row; fd
             The amount is frozen on the FD until the LC is repaid, preclosed or rejected — then it frees itself. Release it here any time the bank frees it earlier.
           </div>
         </div>
-        <div className="flex justify-end gap-2 border-t border-[#E4ECE3] bg-[#FBFCFA] px-5 py-3">
+        <div className="flex flex-none justify-end gap-2 border-t border-[#E4ECE3] bg-[#FBFCFA] px-5 py-3">
           <button type="button" onClick={onClose} className="h-9 rounded-[5px] border border-[#C9DCCF] bg-white px-4 text-[12px] font-extrabold text-[#33473E]">
             Cancel
           </button>
