@@ -62,14 +62,14 @@ const DialogContent = React.forwardRef<
       onKeyDown={(e) => {
         onKeyDown?.(e)
         // CTRL+A EVERYWHERE (Tally's accept): presses the dialog's main button —
-        // a [data-accept] one, else the last filled (default-variant) footer
+        // a [data-ctrl-a] one (App's marker), else the last filled (default-variant) footer
         // button. Never a Delete (destructive) one. Stopped here so the page's
         // own Ctrl+A (save the form behind) does not fire as well.
         if (!e.defaultPrevented && e.ctrlKey && !e.shiftKey && !e.altKey && (e.key === 'a' || e.key === 'A') && e.currentTarget.contains(e.target as Node)) {
           const live = (b: HTMLButtonElement): boolean => !b.disabled && b.offsetParent !== null
           const own = e.currentTarget
           const accept =
-            Array.from(own.querySelectorAll<HTMLButtonElement>('button[data-accept]')).filter(live).pop() ||
+            Array.from(own.querySelectorAll<HTMLButtonElement>('button[data-ctrl-a]')).filter(live).pop() ||
             Array.from(own.querySelectorAll<HTMLButtonElement>('[data-dialog-footer] button[data-variant="default"]')).filter(live).pop()
           if (accept) {
             e.preventDefault()
