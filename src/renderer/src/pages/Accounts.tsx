@@ -281,6 +281,13 @@ interface LgMemo {
 }
 let lgMemo: LgMemo | null = null
 
+// The round-off ledger a Payment / Receipt posts its paise to.
+const RO_ACCOUNT = 'ROUND OFF A/C'
+function isRoAccount(a: unknown): boolean {
+  return /^ROUND OFF\b/i.test(String(a || '').trim())
+}
+const r2m = (x: number): number => Math.round((x + Number.EPSILON) * 100) / 100
+
 /**
  * A LEDGER IS FOUND HOWEVER ITS NAME IS PUNCTUATED. "KR FINMARK" has to find
  * "K.R FINMARK (P) LTD CREDITORS" — a dot, a bracket or a space in the name
@@ -2210,6 +2217,9 @@ export function Accounts({
   // what came back on a return.
   const [noteSubCat, setNoteSubCat] = useState('ALL')
   const [payLines, setPayLines] = useState<PayLine[]>([blankPayLine()])
+  // Payment / Receipt round off: null = auto (the party total to the rupee);
+  // a typed figure overrides it. + sits on the party's side, − on the bank's.
+  const [payRo, setPayRo] = useState<string | null>(null)
   const [rawAlter, setRawAlter] = useState(false)
   // A voucher opened from a ledger or the Day Book that a document owns — a
   // bill, an LC, a sale, a purchase. It is shown on the voucher screen like
@@ -3876,7 +3886,7 @@ export function Accounts({
     setNoteSplitOpen(false)
     setNarration('')
     setLines(blankLines(t))
-    setPayLines([blankPayLine()])
+    setPayLines([blankPayLine()]); setPayRo(null)
     setRawAlter(false)
     setNoteInvoice('')
     setNoteItems([{ product_id: '', qty: '', rate: '' }])
@@ -4081,6 +4091,7 @@ export function Accounts({
       const party = carried.filter((l) => !isMoney(l) && l.side === (partyDr ? 'dr' : 'cr'))
       if (money.length && party.length && money.length + party.length === carried.length) {
         setPayLines(party.map((l) => ({ account: l.account, group: l.group, amount: l.amount, allocs: l.allocs || [], line_id: l.line_id })))
+        setPayRo(null)
         setPayAccounts(money.map((l) => ({ account: l.account, group: l.group, amount: money.length === 1 ? '' : l.amount, allocs: l.allocs || [] })))
         return
       }
@@ -4112,7 +4123,7 @@ export function Accounts({
     setNoteSplitOpen(false)
     setNarration('')
     setLines(blankLines(t))
-    setPayLines([blankPayLine()])
+    setPayLines([blankPayLine()]); setPayRo(null)
     setRawAlter(false)
     setNoteMode(true)
     setNoteParty('')
@@ -4473,6 +4484,10 @@ export function Accounts({
   })()
   const cashBankAccounts = accounts.filter((a) => CASH_BANK_GROUPS.includes(String(a.acc_group)))
   const payTotal = payLines.reduce((s, l) => s + (Number(l.amount) || 0), 0)
+  const payRoAuto = r2m(Math.round(payTotal) - payTotal)
+  const payRoVal = payRo == null ? payRoAuto : r2m(Number(payRo) || 0)
+  // What the bank / cash line carries: the parties' total plus the round off.
+  const payGrand = r2m(payTotal + payRoVal)
   const payAccountTotal = payAccounts.reduce((s, l) => s + (Number(l.amount) || 0), 0)
 
   // `side` is passed when the caller knows which of the party's documents it
@@ -4842,11 +4857,11 @@ export function Accounts({
         if (!party.length) throw new Error('Add at least one party line')
         const money = payAccounts.filter((l) => l.account)
         if (!money.length) throw new Error(`Pick the cash or bank account the money ${vchType === 'PAYMENT' ? 'goes out of' : 'comes into'}`)
-        const total = party.reduce((s, l) => s + Number(l.amount), 0)
-        // One account: it always carries the whole total, same as before this
-        // could split — no need to type an amount that could only ever be one
-        // value. More than one: each carries what was actually typed, and
-        // together they must add up to the party side.
+        const ro = payRoVal
+        const total = r2m(party.reduce((s, l) => s + Number(l.amount), 0) + ro)
+        // One account: it always carries the whole total (round off included),
+        // same as before this could split. More than one: each carries what
+        // was actually typed, and together they must add up to that total.
         const moneyAmounts =
           money.length === 1
             ? [total]
@@ -4874,7 +4889,16 @@ export function Accounts({
             dr: vchType === 'RECEIPT' ? moneyAmounts[i] : 0,
             cr: vchType === 'PAYMENT' ? moneyAmounts[i] : 0,
             splits: splitsOut(l.splits, moneyAmounts[i])
-          }))
+          })),
+          // + on the party's side (Dr on a payment), − on the bank's.
+          ...(Math.abs(ro) > 0.004
+            ? [{
+                account: RO_ACCOUNT,
+                group: 'Indirect Expenses',
+                dr: (vchType === 'PAYMENT') === ro > 0 ? Math.abs(ro) : 0,
+                cr: (vchType === 'PAYMENT') === ro > 0 ? 0 : Math.abs(ro)
+              }]
+            : [])
         ]
       }
       const payload = {
@@ -4968,7 +4992,7 @@ export function Accounts({
         setNarration('')
         resetNoteGst()
         setLines(blankLines(vchType))
-        setPayLines([blankPayLine()])
+        setPayLines([blankPayLine()]); setPayRo(null)
         setRefsCache({})
         setLinkCache({})
       }
@@ -5517,9 +5541,14 @@ export function Accounts({
     // included; anything else falls back to the plain Dr/Cr grid.
     if (t === 'PAYMENT' || t === 'RECEIPT') {
       const moneySide = t === 'PAYMENT' ? 'cr' : 'dr'
-      const money = vLines.filter((l) => Number(moneySide === 'cr' ? l.cr : l.dr) > 0 && CASH_BANK_GROUPS.includes(String(l.acc_group)))
-      const parties = vLines.filter((l) => Number(moneySide === 'cr' ? l.dr : l.cr) > 0)
+      // A posted round off reopens in its box as it was posted (none = 0, so
+      // an old voucher is never re-rounded by opening it).
+      const roLines = vLines.filter((l) => isRoAccount(l.account))
+      const vRest = vLines.filter((l) => !isRoAccount(l.account))
+      const money = vRest.filter((l) => Number(moneySide === 'cr' ? l.cr : l.dr) > 0 && CASH_BANK_GROUPS.includes(String(l.acc_group)))
+      const parties = vRest.filter((l) => Number(moneySide === 'cr' ? l.dr : l.cr) > 0)
       if (money.length >= 1 && parties.length >= 1) {
+        setPayRo(String(r2m(roLines.reduce((a, l) => a + (Number(moneySide === 'cr' ? l.dr : l.cr) || 0) - (Number(moneySide === 'cr' ? l.cr : l.dr) || 0), 0))))
         setPayAccounts(
           money.map((l) => ({
             account: String(l.account),
@@ -7828,6 +7857,22 @@ Delete ${doc}?`)) return
                       : ''}
                 </span>
                 <span className="tabular-nums">{formatINR(payTotal)}</span>
+              </div>
+              <div className="flex items-center justify-end gap-2 px-3 pb-2 text-[12px]">
+                <span className="text-muted-foreground">Round off {payRo == null ? '(auto)' : '(typed)'}</span>
+                <input
+                  value={payRo ?? (Math.abs(payRoAuto) > 0.004 ? String(payRoAuto) : '0')}
+                  onChange={(e) => setPayRo(e.target.value)}
+                  inputMode="decimal"
+                  title="+ on the party's side, − on the bank's. Auto rounds the total to the rupee; type 0 for none."
+                  className="h-7 w-24 rounded border px-2 text-right tabular-nums"
+                />
+                {payRo != null && (
+                  <button type="button" onClick={() => setPayRo(null)} className="text-[11px] underline">
+                    Auto
+                  </button>
+                )}
+                <span className="font-semibold tabular-nums">= {formatINR(payGrand)}</span>
               </div>
             </div>
           </div>
@@ -15204,8 +15249,8 @@ Delete ${doc}?`)) return
                 : 'The money landed in this account, so it is debited',
             account: l.account,
             group: l.group,
-            dr: moneySide === 'dr' ? (payAccounts.length === 1 ? String(payTotal || '') : l.amount) : '',
-            cr: moneySide === 'cr' ? (payAccounts.length === 1 ? String(payTotal || '') : l.amount) : '',
+            dr: moneySide === 'dr' ? (payAccounts.length === 1 ? String(payGrand || '') : l.amount) : '',
+            cr: moneySide === 'cr' ? (payAccounts.length === 1 ? String(payGrand || '') : l.amount) : '',
             allocs: [] as AllocRow[],
             billwise: false,
             onAccount: (name: string, group: string) => setPayAccountLine(i, { account: name, group }),
@@ -15258,8 +15303,10 @@ Delete ${doc}?`)) return
 
     const vDr = gridGst.active ? gridGst.virtual.filter((v) => v.side === 'dr').reduce((t, v) => t + v.amount, 0) : 0
     const vCr = gridGst.active ? gridGst.virtual.filter((v) => v.side === 'cr').reduce((t, v) => t + v.amount, 0) : 0
-    const drTotal = rows.reduce((t, r) => t + n(r.dr), 0) + vDr
-    const crTotal = rows.reduce((t, r) => t + n(r.cr), 0) + vCr
+    // The Payment / Receipt round off, on the side it posts to.
+    const roSide: 'dr' | 'cr' | null = structured && Math.abs(payRoVal) > 0.004 ? (payRoVal > 0 ? partySide : moneySide) : null
+    const drTotal = rows.reduce((t, r) => t + n(r.dr), 0) + vDr + (roSide === 'dr' ? Math.abs(payRoVal) : 0)
+    const crTotal = rows.reduce((t, r) => t + n(r.cr), 0) + vCr + (roSide === 'cr' ? Math.abs(payRoVal) : 0)
     const diff = Math.round((drTotal - crTotal) * 100) / 100
     const balanced = Math.abs(diff) < 0.005
     const named = rows.filter((r) => r.account && (n(r.dr) > 0 || n(r.cr) > 0))
@@ -16348,6 +16395,30 @@ Delete ${doc}?`)) return
                     >
                       <Split className="h-[18px] w-[18px]" /> Split across another {vchType === 'PAYMENT' ? 'paying' : 'receiving'} account
                     </button>
+                  )}
+                  {structured && (
+                    <div className="flex h-10 items-center gap-2" style={{ padding: '0 16px', borderBottom: '1px solid #EAF0E9', fontSize: 12, fontWeight: 800, color: '#33473E' }}>
+                      Round off
+                      <span style={{ fontSize: 10.5, fontWeight: 700, color: payRo == null ? A.good : A.warn }}>{payRo == null ? 'auto' : 'typed'}</span>
+                      <input
+                        value={payRo ?? (Math.abs(payRoAuto) > 0.004 ? String(payRoAuto) : '0')}
+                        onChange={(e) => setPayRo(e.target.value)}
+                        disabled={!!viewOnly}
+                        inputMode="decimal"
+                        title={`${RO_ACCOUNT}: + on the ${vchType === 'PAYMENT' ? 'Dr (party)' : 'Cr (party)'} side, − on the bank's. Auto rounds the total to the rupee; type 0 for none.`}
+                        className="h-7 w-24 rounded-[4px] border px-2 text-right tabular-nums"
+                        style={{ borderColor: '#C3D2C6', fontWeight: 700 }}
+                      />
+                      {payRo != null && !viewOnly && (
+                        <button type="button" onClick={() => setPayRo(null)} className="underline" style={{ fontSize: 11, fontWeight: 700, color: '#0B6B45' }}>
+                          Auto
+                        </button>
+                      )}
+                      <span className="flex-1" />
+                      <span style={{ fontSize: 11, fontWeight: 700, color: A.muted }}>
+                        {vchType === 'PAYMENT' ? 'Paid out' : 'Received'} <b className="tabular-nums" style={{ color: A.ink }}>{formatINR(payGrand)}</b>
+                      </span>
+                    </div>
                   )}
 
                   <div
