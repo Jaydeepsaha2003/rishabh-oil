@@ -1,7 +1,7 @@
 import { withDbTransaction } from './dbTransaction'
 import type { ResultSet } from '@libsql/client'
 import { getClient } from './db'
-import { getActiveCompanyId } from './company'
+import { getActiveCompanyId, withCompany } from './company'
 import { postLcOpening, postLcFees, resyncLcSettlement, settleLcBillsCombined, postLcMarginRelease, postLcPrematureInterestRebate, saveLcRepayment, refreshLcUpfrontInterest, syncLcFeeAdjustment, lcFeeDelta } from './treasury'
 import { facilityHeadroom } from './facilities'
 import { linkTradingDealsToLc } from './trading'
@@ -233,7 +233,31 @@ export async function listLCs(companyId?: number, companyIds?: number[]): Promis
 // Fixed always counts, Convertible only when switched on. A preclosed LC has
 // been wound up early, so it no longer holds any of the limit; only what is
 // genuinely still open counts against it.
-export async function getLcLimit(bankId?: number, from?: string, to?: string): Promise<Row> {
+export async function getLcLimit(bankId?: number, from?: string, to?: string, companyIds?: number[]): Promise<Row> {
+  // "All companies": each company's own figures (its facility, its LCs), added up.
+  const ids = Array.from(new Set((companyIds || []).map(Number).filter((x) => x > 0)))
+  if (ids.length > 1) {
+    const parts: Row[] = []
+    for (const id of ids) parts.push(await withCompany(id, () => getLcLimit(undefined, from, to)))
+    const sum = (k: string): number => round2(parts.reduce((a, p) => a + n(p[k]), 0))
+    return {
+      bank_id: null,
+      fixed_limit: sum('fixed_limit'),
+      convertible_limit: sum('convertible_limit'),
+      convertible_enabled: parts.some((p) => p.convertible_enabled),
+      total_limit: sum('total_limit'),
+      lc_count: sum('lc_count'),
+      period_lc_count: sum('period_lc_count'),
+      application: sum('application'),
+      open: sum('open'),
+      payment_received: sum('payment_received'),
+      utilized: sum('utilized'),
+      available: sum('available'),
+      period_from: parts[0]?.period_from ?? null,
+      period_to: parts[0]?.period_to ?? null,
+      company_ids: ids
+    }
+  }
   const c = getClient()
   const cid = getActiveCompanyId()
   let bank = n(bankId)

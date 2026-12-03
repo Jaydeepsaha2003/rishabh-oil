@@ -1540,7 +1540,7 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
       window.api.treasury.paymentTracker(),
       window.api.company.getActive(),
       window.api.company.list(),
-      window.api.lc.getLimit(soleBank ? Number(soleBank) : undefined, lcKpiFrom || undefined, lcKpiTo || undefined),
+      window.api.lc.getLimit(soleBank && !allCoKey ? Number(soleBank) : undefined, lcKpiFrom || undefined, lcKpiTo || undefined, allCoKey ? allCoKey.split(',').map(Number) : undefined),
       window.api.data.list('banks'),
       window.api.settings.get('lc_require_linked_invoice')
     ])

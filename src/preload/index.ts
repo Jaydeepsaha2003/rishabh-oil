@@ -969,8 +969,8 @@ const api = {
       ipcRenderer.invoke('lc:unpreclose', { id }),
     changeParty: (id: number, partyId: number): Promise<{ id: number; moved: number }> => ipcRenderer.invoke('lc:changeParty', { id, partyId }),
     partyPreview: (id: number, partyId: number): Promise<Record<string, unknown>> => ipcRenderer.invoke('lc:partyPreview:list', { id, partyId }),
-    getLimit: (bankId?: number, from?: string, to?: string): Promise<Row> =>
-      ipcRenderer.invoke('lc:getLimit', { bankId, from, to }),
+    getLimit: (bankId?: number, from?: string, to?: string, companyIds?: number[]): Promise<Row> =>
+      ipcRenderer.invoke('lc:getLimit', { bankId, from, to, companyIds }),
     bankLimits: (): Promise<Row[]> => ipcRenderer.invoke('lc:bankLimits'),
     commission: (id: number): Promise<Row> => ipcRenderer.invoke('lc:commission', { id }),
     commissionCandidates: (id: number, q?: string, ledgerId?: number, dateFrom?: string, dateTo?: string): Promise<Row[]> =>

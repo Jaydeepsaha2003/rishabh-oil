@@ -1944,8 +1944,8 @@ export function registerIpc(): void {
     await assertLcNotClosed(await lcIdOfRepayment(Number(id)), 'changed')
     return deleteLcRepayment(id)
   })
-  handle('lc:getLimit', (_e, args?: { bankId?: number; from?: string; to?: string }) =>
-    getLcLimit(args?.bankId, args?.from, args?.to)
+  handle('lc:getLimit', (_e, args?: { bankId?: number; from?: string; to?: string; companyIds?: number[] }) =>
+    getLcLimit(args?.bankId, args?.from, args?.to, args?.companyIds)
   )
   handle('lc:bankLimits', () => listBankLcLimits())
   handle('lc:commission', async (_e, { id }: { id: number }) => (await import('./lc')).lcCommission(Number(id)))

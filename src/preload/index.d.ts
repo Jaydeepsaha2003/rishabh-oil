@@ -664,7 +664,7 @@ export interface Api {
     unpreclose: (id: number) => Promise<{ id: number; removed: string[] }>
     changeParty: (id: number, partyId: number) => Promise<{ id: number; moved: number }>
     partyPreview: (id: number, partyId: number) => Promise<Record<string, unknown>>
-    getLimit: (bankId?: number, from?: string, to?: string) => Promise<Row>
+    getLimit: (bankId?: number, from?: string, to?: string, companyIds?: number[]) => Promise<Row>
     bankLimits: () => Promise<Row[]>
     commission: (id: number) => Promise<Row>
     commissionCandidates: (id: number, q?: string, ledgerId?: number, dateFrom?: string, dateTo?: string) => Promise<Row[]>
