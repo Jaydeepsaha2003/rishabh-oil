@@ -275,6 +275,9 @@ interface LgMemo {
   bwDetailed: boolean
   bwSel: number
   bwFlip: string[]
+  // The screen the ledger was opened from (Trial Balance, Day Book…), so Esc
+  // still goes back there after the round trip, not out to the Gateway.
+  back: string | null
 }
 let lgMemo: LgMemo | null = null
 
@@ -2084,7 +2087,9 @@ export function Accounts({
   // a state declared further down is not there yet at that point — returning
   // to a register from a bill threw "cannot access before initialization" and
   // blanked the page. A ledger never hit it: that path does not clear this.
-  const [lgBack, setLgBack] = useState<Screen | null>(null)
+  const [lgBack, setLgBack] = useState<Screen | null>(() =>
+    resume?.screen === 'ledger' && lgMemo && lgMemo.ledgerId === (resume.ledgerId ?? null) ? ((lgMemo.back as Screen | null) ?? null) : null
+  )
 
   // Every way onto a screen comes through here. A screen the user does not
   // hold lands them on the gateway instead — quietly when it is where a save
@@ -5056,7 +5061,8 @@ export function Accounts({
       condensed: lgCondensed,
       bwDetailed,
       bwSel,
-      bwFlip: [...bwFlip]
+      bwFlip: [...bwFlip],
+      back: lgBack
     }
   }
 
@@ -6124,6 +6130,11 @@ Delete ${doc}?`)) return
         if (lgBills && !__WEB__) {
           e.preventDefault()
           return setLgBills(false)
+        }
+        // Website: Bill-wise steps back to the voucher list first, as the desktop's bills view does.
+        if (__WEB__ && screen === 'ledger' && lgView === 'billwise' && !typing) {
+          e.preventDefault()
+          return setLgView('vouchers')
         }
         if (viewRow) return setViewRow(null)
         if (newLedger) return setNewLedger(null)
