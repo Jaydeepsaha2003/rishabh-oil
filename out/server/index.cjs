@@ -13499,7 +13499,30 @@ async function listLCs(companyId, companyIds) {
     };
   });
 }
-async function getLcLimit(bankId, from, to) {
+async function getLcLimit(bankId, from, to, companyIds) {
+  const ids = Array.from(new Set((companyIds || []).map(Number).filter((x) => x > 0)));
+  if (ids.length > 1) {
+    const parts = [];
+    for (const id of ids) parts.push(await withCompany(id, () => getLcLimit(void 0, from, to)));
+    const sum = (k) => round29(parts.reduce((a, p) => a + n16(p[k]), 0));
+    return {
+      bank_id: null,
+      fixed_limit: sum("fixed_limit"),
+      convertible_limit: sum("convertible_limit"),
+      convertible_enabled: parts.some((p) => p.convertible_enabled),
+      total_limit: sum("total_limit"),
+      lc_count: sum("lc_count"),
+      period_lc_count: sum("period_lc_count"),
+      application: sum("application"),
+      open: sum("open"),
+      payment_received: sum("payment_received"),
+      utilized: sum("utilized"),
+      available: sum("available"),
+      period_from: parts[0]?.period_from ?? null,
+      period_to: parts[0]?.period_to ?? null,
+      company_ids: ids
+    };
+  }
   const c = getClient();
   const cid = getActiveCompanyId();
   let bank = n16(bankId);
@@ -49131,7 +49154,7 @@ function registerIpc() {
   });
   handle(
     "lc:getLimit",
-    (_e, args) => getLcLimit(args?.bankId, args?.from, args?.to)
+    (_e, args) => getLcLimit(args?.bankId, args?.from, args?.to, args?.companyIds)
   );
   handle("lc:bankLimits", () => listBankLcLimits());
   handle("lc:commission", async (_e, { id }) => (await Promise.resolve().then(() => (init_lc(), lc_exports))).lcCommission(Number(id)));
