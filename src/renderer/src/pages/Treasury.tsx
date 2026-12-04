@@ -4258,7 +4258,7 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
                                       {l.lc_no || 'Pending LC no'}
                                       <DuplicateNoBadge lcs={lcs} l={l} />
                                     </span>
-                                    {allCos && <CompanyTag id={l.company_id} name={l.company_name} className="flex-none" />}
+                                    {allCos && !__WEB__ && <CompanyTag id={l.company_id} name={l.company_name} className="flex-none" />}
                                     {/* The bank's commission not linked to its voucher yet — a
                                         blinking red dot until it is (LcCommissionLink). */}
                                     {!!l.lc_no && !Number(l.commission_voucher_id) && String(l.workflow_status || '') !== 'rejected' && (
@@ -4327,6 +4327,8 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
                                   {__WEB__ && (
                                     <div className="mt-[3px] flex flex-wrap items-center gap-1.5 [&>span]:!rounded-[2px]">
                                       {currentStageBadge(l)}
+                                      {/* Beside the state, not the LC no: there it ran into the Supplier column. */}
+                                      {allCos && <CompanyTag id={l.company_id} name={l.company_name} />}
                                       <ClosureBadge l={l} />
                                       <RefundDueChip tot={lcRefundTot[String(l.id)]} />
                                     </div>
