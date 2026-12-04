@@ -7,15 +7,16 @@ import { formatINR, formatNum } from '@/lib/format'
  *
  * Any cell marked `data-sum="<number>" data-sum-col="<column key>"` (and
  * optionally `data-sum-label`, `data-sum-kind="qty" | "money"`) can be picked:
- * drag down a column, Ctrl-click cells one by one, or Shift-click to take a
- * run. A bar at the foot of the screen shows how many, the sum, the average,
+ * drag over them — down a column or across columns (Debit and Credit together),
+ * the list scrolling by itself at its edge — Ctrl-click cells one by one, or
+ * Shift-click to take a run. A bar at the foot of the screen shows how many, the sum, the average,
  * the smallest and the largest. Esc or a plain click elsewhere clears it.
  * A plain single click on a cell still does what it did (opens the row).
  */
 export function SelectionSum(): React.JSX.Element | null {
   const [sel, setSel] = useState<HTMLElement[]>([])
   const live = useRef<HTMLElement[]>([])
-  const drag = useRef<{ anchor: HTMLElement; col: string; moved: boolean } | null>(null)
+  const drag = useRef<{ anchor: HTMLElement; col: string; moved: boolean; scope?: HTMLElement; cells?: HTMLElement[]; x?: number; y?: number } | null>(null)
   const eatClick = useRef(false)
 
   useEffect(() => {
@@ -58,19 +59,80 @@ export function SelectionSum(): React.JSX.Element | null {
         apply(range(live.current[0], cell, col))
         return
       }
-      drag.current = { anchor: cell, col, moved: false }
+      const scope = scrollBox(cell)
+      const kind = cell.dataset.sumKind || 'money'
+      const cells = Array.from(scope.querySelectorAll<HTMLElement>('[data-sum-col]')).filter((el) => (el.dataset.sumKind || 'money') === kind)
+      drag.current = { anchor: cell, col, moved: false, scope, cells, x: e.clientX, y: e.clientY }
     }
-    const onOver = (e: MouseEvent): void => {
+    // The nearest box that scrolls up and down — the drag's world.
+    const scrollBox = (el: HTMLElement): HTMLElement => {
+      for (let p = el.parentElement; p; p = p.parentElement) {
+        const oy = getComputedStyle(p).overflowY
+        if ((oy === 'auto' || oy === 'scroll') && p.scrollHeight > p.clientHeight + 1) return p
+      }
+      return document.documentElement
+    }
+    // DRAG AS A RECTANGLE: from the cell pressed to the pointer, every cell it
+    // covers — any column, and rows with no figure in between are passed over,
+    // never a stop. Worked out from positions, not from which cell the mouse
+    // happens to be over, so it follows the pointer smoothly.
+    const sweep = (): void => {
       const d = drag.current
-      if (!d || !(e.buttons & 1)) return
-      const cell = cellOf(e.target)
-      if (!cell || cell.dataset.sumCol !== d.col) return
-      if (!d.moved && cell === d.anchor) return
+      if (!d || d.x == null || d.y == null || !d.cells) return
+      const a = d.anchor.getBoundingClientRect()
+      if (!d.moved && d.x >= a.left && d.x <= a.right && d.y >= a.top && d.y <= a.bottom) return
       d.moved = true
       document.body.style.userSelect = 'none'
       window.getSelection()?.removeAllRanges()
-      apply(range(d.anchor, cell, d.col))
+      const x1 = Math.min(a.left + 1, d.x)
+      const x2 = Math.max(a.right - 1, d.x)
+      const y1 = Math.min(a.top + a.height / 2, d.y)
+      const y2 = Math.max(a.top + a.height / 2, d.y)
+      const next = d.cells.filter((el) => {
+        if (el === d.anchor) return true
+        if (!el.isConnected || !(Number(el.dataset.sum) || 0)) return false
+        const r = el.getBoundingClientRect()
+        return r.right > x1 && r.left < x2 && r.bottom > y1 && r.top < y2
+      })
+      if (next.length !== live.current.length || next.some((el, i) => el !== live.current[i])) apply(next)
     }
+    let frame = 0
+    const later = (): void => {
+      if (!frame) frame = requestAnimationFrame(() => {
+        frame = 0
+        sweep()
+      })
+    }
+    const onMove = (e: MouseEvent): void => {
+      const d = drag.current
+      if (!d || !(e.buttons & 1) || !d.scope) return
+      d.x = e.clientX
+      d.y = e.clientY
+      later()
+    }
+    // Wheel or scrollbar moved while the button is held: the rows under the
+    // pointer changed, so the rectangle is worked out again.
+    const onScroll = (): void => {
+      if (drag.current?.scope) later()
+    }
+    // HELD NEAR THE TOP OR FOOT of the list, it scrolls on its own — faster
+    // the closer to the edge — and the selection grows with it.
+    let tick = 0
+    const edge = (): void => {
+      tick = requestAnimationFrame(edge)
+      const d = drag.current
+      if (!d?.moved || !d.scope || d.y == null) return
+      const box = d.scope === document.documentElement ? { top: 0, bottom: window.innerHeight } : d.scope.getBoundingClientRect()
+      const zone = 48
+      let dy = 0
+      if (d.y < box.top + zone) dy = -Math.ceil(((box.top + zone - d.y) / zone) * 18)
+      else if (d.y > box.bottom - zone) dy = Math.ceil(((d.y - (box.bottom - zone)) / zone) * 18)
+      if (dy) {
+        d.scope.scrollTop += dy
+        sweep()
+      }
+    }
+    tick = requestAnimationFrame(edge)
     const onUp = (): void => {
       const d = drag.current
       drag.current = null
@@ -93,13 +155,17 @@ export function SelectionSum(): React.JSX.Element | null {
       }
     }
     document.addEventListener('mousedown', onDown, true)
-    document.addEventListener('mouseover', onOver, true)
+    document.addEventListener('mousemove', onMove, true)
+    document.addEventListener('scroll', onScroll, true)
     document.addEventListener('mouseup', onUp, true)
     document.addEventListener('click', onClick, true)
     window.addEventListener('keydown', onKey, true)
     return () => {
       document.removeEventListener('mousedown', onDown, true)
-      document.removeEventListener('mouseover', onOver, true)
+      document.removeEventListener('mousemove', onMove, true)
+      document.removeEventListener('scroll', onScroll, true)
+      cancelAnimationFrame(tick)
+      cancelAnimationFrame(frame)
       document.removeEventListener('mouseup', onUp, true)
       document.removeEventListener('click', onClick, true)
       window.removeEventListener('keydown', onKey, true)
@@ -124,7 +190,13 @@ export function SelectionSum(): React.JSX.Element | null {
   const sum = vals.reduce((t, v) => t + v, 0)
   const qty = sel[0].dataset.sumKind === 'qty'
   const fmt = (v: number): string => (qty ? formatNum(Math.round(v * 1000) / 1000) : formatINR(Math.round(v * 100) / 100))
-  const label = sel[0].dataset.sumLabel || ''
+  const labels = [...new Set(sel.map((el) => el.dataset.sumLabel || ''))]
+  const label = labels.length === 1 ? labels[0] : ''
+  // Cells of more than one column: each column's own total, and Debit less
+  // Credit as the net when those two are what is picked.
+  const byLabel = labels.length > 1 ? labels.map((l) => ({ l, v: sel.filter((el) => (el.dataset.sumLabel || '') === l).reduce((t, el) => t + (Number(el.dataset.sum) || 0), 0) })) : []
+  const drcr = labels.length === 2 && labels.includes('Debit') && labels.includes('Credit')
+  const net = drcr ? byLabel.reduce((t, x) => t + (x.l === 'Debit' ? x.v : -x.v), 0) : 0
   return (
     <>
       <style>{CSS_RULE}</style>
@@ -136,10 +208,21 @@ export function SelectionSum(): React.JSX.Element | null {
         <span>
           {sel.length} selected
         </span>
-        <span>
-          Sum <b className="text-[14px] tabular-nums text-[#0A1F17]">{fmt(sum)}</b>
-        </span>
-        {sel.length > 1 && (
+        {byLabel.map((x) => (
+          <span key={x.l}>
+            {x.l || 'Other'} <b className="tabular-nums text-[#0A1F17]">{fmt(x.v)}</b>
+          </span>
+        ))}
+        {drcr ? (
+          <span>
+            Net <b className="text-[14px] tabular-nums text-[#0A1F17]">{fmt(Math.abs(net))}</b> {Math.abs(net) < 0.005 ? '' : net > 0 ? 'Dr' : 'Cr'}
+          </span>
+        ) : (
+          <span>
+            Sum <b className="text-[14px] tabular-nums text-[#0A1F17]">{fmt(sum)}</b>
+          </span>
+        )}
+        {sel.length > 1 && !drcr && (
           <>
             <span>
               Avg <b className="tabular-nums text-[#0A1F17]">{fmt(sum / sel.length)}</b>
@@ -169,4 +252,4 @@ export function SelectionSum(): React.JSX.Element | null {
   )
 }
 
-const CSS_RULE = `[data-sum-col]{cursor:cell}[data-sum-on]{background:#DCEBFF !important;box-shadow:inset 0 0 0 1.5px #1B4E82;border-radius:2px}`
+const CSS_RULE = `[data-sum-col]{cursor:cell}[data-sum-on]{background:#DCEBFF !important;box-shadow:inset 2px 0 0 #1B4E82;transition:background-color .08s}`
