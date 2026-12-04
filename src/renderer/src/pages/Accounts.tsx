@@ -121,6 +121,7 @@ import { FyPicker } from '@/components/FyPicker'
 import { errText, formatDate, formatINR, formatNum, todayISO } from '@/lib/format'
 import { orderVoucherLines, TAX_NAME } from '@/lib/voucherOrder'
 import { cn } from '@/lib/utils'
+import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip'
 import { useIsMobile } from '@/lib/useIsMobile'
 import { TagPicker, TagChip, useTagMap } from '@/components/Tags'
 import { useLiveRefresh } from '@/lib/useLiveRefresh'
@@ -3602,6 +3603,9 @@ export function Accounts({
   const [bwFlip, setBwFlip] = useState<Set<string>>(() => new Set())
   // Bills ticked on the Bill-wise view (ref|date), totalled in its bar.
   const [bwTick, setBwTick] = useState<Set<string>>(() => new Set())
+  // Voucher lines under an open bill ticked off while going through them with
+  // someone — colour only, never saved, like the ledger's Check off.
+  const [bwLineTick, setBwLineTick] = useState<Set<string>>(() => new Set())
   const [bwSel, setBwSel] = useState(-1)
   const bwNav = useRef<{ on: boolean; keys: string[] }>({ on: false, keys: [] })
   // A Shift Enter pressed while the bills are still loading — kept, and done
@@ -3623,6 +3627,7 @@ export function Accounts({
     setBwSel(-1)
     setBwFlip(new Set())
     setBwTick(new Set())
+    setBwLineTick(new Set())
     bwPending.current = false
   }, [ledgerId])
   // LANDING ON BILL-WISE PICKS THE FIRST BILL, so the keys have somewhere to
@@ -20254,17 +20259,44 @@ Delete ${doc}?`)) return
         const rows = bwCf.rows
         // SPLIT: a voucher set against more than one bill. Each such voucher
         // gets one bold colour, the same under every bill it appears in.
-        const splitOf = new Map<number, string[]>()
+        // Each bill's part of the voucher kept, for the SPLIT hover.
+        const splitOf = new Map<number, Row[]>()
         for (const b of allBills)
           for (const x of [...(b.origin ? [b.origin as Row] : []), ...((b.settlements as Row[]) || [])]) {
             const eid = Number(x.entry_id)
             if (!eid) continue
-            const refs = splitOf.get(eid) || []
-            if (!refs.includes(String(b.ref))) splitOf.set(eid, [...refs, String(b.ref)])
+            const parts = splitOf.get(eid) || []
+            const hit = parts.find((q) => q.ref === String(b.ref))
+            if (hit) hit.amount = n(hit.amount) + n(x.amount)
+            else splitOf.set(eid, [...parts, { ref: String(b.ref), bill_date: b.bill_date, amount: n(x.amount), side: String(x.side) === 'dr' ? 'dr' : 'cr' }])
           }
         for (const [k, v] of splitOf) if (v.length < 2) splitOf.delete(k)
         const SPLIT_TINTS = ['#C2410C', '#7C3AED', '#0369A1', '#BE185D', '#15803D', '#A16207', '#4338CA', '#B91C1C']
         const splitTint = new Map([...splitOf.keys()].sort((a, b) => a - b).map((k, i) => [k, SPLIT_TINTS[i % SPLIT_TINTS.length]]))
+        // A voucher line's check-off box and its row colour (as in Check off).
+        const lineOn = (k: string): boolean => bwLineTick.has(k)
+        const lineRow = (k: string): React.CSSProperties => (lineOn(k) ? { background: '#D9F2E1', boxShadow: 'inset 4px 0 0 #12855A' } : {})
+        const lineBox = (k: string): React.JSX.Element => (
+          <span className="flex justify-end pr-1.5">
+            <button
+              type="button"
+              aria-label={lineOn(k) ? 'Untick this line' : 'Tick this line off'}
+              title="Tick off while checking — colour only, not saved"
+              onClick={() =>
+                setBwLineTick((p) => {
+                  const q = new Set(p)
+                  if (q.has(k)) q.delete(k)
+                  else q.add(k)
+                  return q
+                })
+              }
+              className="flex h-[15px] w-[15px] flex-none items-center justify-center rounded-[3px] border"
+              style={lineOn(k) ? { background: '#12855A', borderColor: '#12855A', color: '#fff' } : { borderColor: '#9FC2AC', background: '#fff' }}
+            >
+              {lineOn(k) && <Check className="h-3 w-3" />}
+            </button>
+          </span>
+        )
         // What the keys walk: these bills, while this view is the one open.
         bwNav.current = { on: lgView === 'billwise', keys: rows.map((b, i) => `${String(b.ref)}-${i}`) }
         const subOpen = rows.reduce((t, b) => t + Math.abs(n(b.opening)) * sgn(billSide(b)), 0)
@@ -20315,6 +20347,14 @@ Delete ${doc}?`)) return
                   </span>
                 )
               })()}
+              {bwLineTick.size > 0 && (
+                <span className="flex items-center gap-2 rounded-[4px] px-2 py-1" style={{ background: '#E6F4EA', border: '1px solid #B7DEC3', fontSize: 11, fontWeight: 700, color: '#0B6B45' }}>
+                  <Check className="h-3.5 w-3.5" /> {bwLineTick.size} line{bwLineTick.size === 1 ? '' : 's'} checked
+                  <button type="button" onClick={() => setBwLineTick(new Set())} className="underline" title="Untick every voucher line">
+                    Clear
+                  </button>
+                </span>
+              )}
               <span className="flex-1" />
               {/* The keys, said where they act — the way Tally prints them on
                   its button bar rather than leaving them to be remembered. */}
@@ -20524,8 +20564,8 @@ Delete ${doc}?`)) return
                   </button>
                   {open &&
                     lines.map((x, xi) => (
-                      <div key={xi} className="grid items-center" style={{ gridTemplateColumns: T_GRID, minHeight: 24, fontStyle: 'italic' }}>
-                        <span />
+                      <div key={xi} className="grid items-center" style={{ gridTemplateColumns: T_GRID, minHeight: 24, fontStyle: 'italic', ...lineRow(`${tickKey(b)}#${String(x.entry_id || '')}#${xi}`) }}>
+                        {lineBox(`${tickKey(b)}#${String(x.entry_id || '')}#${xi}`)}
                         {/* Every voucher that made or settled the bill opens —
                             a purchase or sale to its page, a note, payment or
                             journal to the voucher. */}
@@ -20551,14 +20591,57 @@ Delete ${doc}?`)) return
                           >
                             {vNo(x)}
                           </span>
-                          {splitOf.has(Number(x.entry_id)) && (
-                            <span
-                              title={`This voucher is split over ${splitOf.get(Number(x.entry_id))!.length} bills: ${splitOf.get(Number(x.entry_id))!.join(', ')}`}
-                              style={{ fontStyle: 'normal', fontSize: 9, fontWeight: 900, letterSpacing: '.06em', color: '#fff', background: splitTint.get(Number(x.entry_id)), borderRadius: 3, padding: '1px 6px', whiteSpace: 'nowrap' }}
-                            >
-                              SPLIT · {splitOf.get(Number(x.entry_id))!.length} bills
-                            </span>
-                          )}
+                          {splitOf.has(Number(x.entry_id)) && (() => {
+                            const parts = splitOf.get(Number(x.entry_id))!
+                            const tint = splitTint.get(Number(x.entry_id))
+                            const tot = parts.reduce((t, q) => t + n(q.amount) * (q.side === 'dr' ? 1 : -1), 0)
+                            return (
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <span
+                                    onClick={(e) => e.stopPropagation()}
+                                    style={{ fontStyle: 'normal', fontSize: 9, fontWeight: 900, letterSpacing: '.06em', color: '#fff', background: tint, borderRadius: 3, padding: '1px 6px', whiteSpace: 'nowrap', cursor: 'help' }}
+                                  >
+                                    SPLIT · {parts.length} bills
+                                  </span>
+                                </TooltipTrigger>
+                                {/* The bifurcation: each bill's part of this voucher, this bill marked. */}
+                                <TooltipContent side="right" align="start" className="!max-w-[380px] !rounded-[8px] !border !border-[#DCE6DC] !bg-white !p-0 !text-[#0A1F17] !shadow-[0_10px_30px_rgba(10,31,23,.18)]">
+                                  <div className="flex items-center gap-2 px-3 py-2" style={{ borderBottom: '1px solid #EEF3EE', background: '#F7FAF6' }}>
+                                    <span style={{ fontSize: 9, fontWeight: 900, letterSpacing: '.06em', color: '#fff', background: tint, borderRadius: 3, padding: '1px 6px' }}>SPLIT</span>
+                                    <span style={{ fontSize: 12, fontWeight: 800 }}>
+                                      {vType(x.vch_type)} {vNo(x)}
+                                    </span>
+                                    <span style={{ fontSize: 11, fontWeight: 600, color: '#5A6B62' }}>
+                                      · {formatDate(x.entry_date)} · over {parts.length} bills
+                                    </span>
+                                  </div>
+                                  <div className="py-1">
+                                    {parts.map((q) => {
+                                      const here = q.ref === String(b.ref)
+                                      return (
+                                        <div key={String(q.ref)} className="grid items-center gap-3 px-3 py-[3px]" style={{ gridTemplateColumns: '1fr auto auto', background: here ? '#F3FBE2' : undefined }}>
+                                          <span className="flex items-center gap-1.5" style={{ fontSize: 12, fontWeight: here ? 800 : 600 }}>
+                                            <span className="inline-block h-1.5 w-1.5 rounded-full" style={{ background: here ? tint : '#C3D2C6' }} />
+                                            {String(q.ref)}
+                                            {here && <span style={{ fontSize: 9, fontWeight: 800, color: '#5A6B62', letterSpacing: '.04em' }}>THIS BILL</span>}
+                                          </span>
+                                          <span style={figS(11, '#7A8C82', 600)}>{q.bill_date ? formatDate(String(q.bill_date)) : ''}</span>
+                                          <span className="text-right" style={figS(12, String(q.side) === 'dr' ? A.dr : A.cr, 700)}>
+                                            {dc(n(q.amount), String(q.side) === 'dr' ? 'dr' : 'cr')}
+                                          </span>
+                                        </div>
+                                      )
+                                    })}
+                                  </div>
+                                  <div className="flex items-center justify-between px-3 py-1.5" style={{ borderTop: '1px solid #EEF3EE', background: '#FBFDFA' }}>
+                                    <span style={{ fontSize: 10, fontWeight: 800, letterSpacing: '.08em', color: '#5A6B62' }}>TOTAL ON THESE BILLS</span>
+                                    <span style={figS(12.5, A.ink, 800)}>{signed(tot)}</span>
+                                  </div>
+                                </TooltipContent>
+                              </Tooltip>
+                            )
+                          })()}
                           {x.fifo && (
                             <span
                               title="Paid with no Agst Ref — set against this party's oldest open bills first"
@@ -20623,8 +20706,8 @@ Delete ${doc}?`)) return
                   </button>
                   {oaOpen &&
                     oaLines.map((x, xi) => (
-                      <div key={xi} className="grid items-center" style={{ gridTemplateColumns: T_GRID, minHeight: 24, fontStyle: 'italic' }}>
-                        <span />
+                      <div key={xi} className="grid items-center" style={{ gridTemplateColumns: T_GRID, minHeight: 24, fontStyle: 'italic', ...lineRow(`oa#${String(x.entry_id || '')}#${xi}`) }}>
+                        {lineBox(`oa#${String(x.entry_id || '')}#${xi}`)}
                         <button
                           type="button"
                           disabled={!x.entry_id}
