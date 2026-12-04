@@ -4258,6 +4258,7 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
                                       {l.lc_no || 'Pending LC no'}
                                       <DuplicateNoBadge lcs={lcs} l={l} />
                                     </span>
+                                    {allCos && <CompanyTag id={l.company_id} name={l.company_name} className="flex-none" />}
                                     {/* The bank's commission not linked to its voucher yet — a
                                         blinking red dot until it is (LcCommissionLink). */}
                                     {!!l.lc_no && !Number(l.commission_voucher_id) && String(l.workflow_status || '') !== 'rejected' && (
