@@ -7,6 +7,7 @@ import { DatePicker } from '@/components/ui/date-picker'
 import { formatDate, formatINR } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { HelpTip } from '@/components/ui/tooltip'
+import { colFilter, useColFilterStore } from '@/lib/colFilters'
 
 // INTEREST REFUNDS (billDiscounting.ts earlyRefund / linkBdRefund): what each
 // NBFC owes back on bills repaid before maturity, and the bank receipt it came
@@ -22,6 +23,8 @@ const errText = (e: unknown): string => (e as Error).message.replace(/^Error inv
 export function BdRefunds({ bills, onClose, onDone }: { bills: Row[]; onClose: () => void; onDone: () => void }): React.JSX.Element {
   const [tab, setTab] = useState<'due' | 'got'>('due')
   const [nbfc, setNbfc] = useState('all')
+  // A funnel and a sort on every column of Due by NBFC.
+  const colF = useColFilterStore()
   const [picked, setPicked] = useState<Record<number, string>>({})
   const [q, setQ] = useState('')
   const [dFrom, setDFrom] = useState('')
@@ -87,7 +90,23 @@ export function BdRefunds({ bills, onClose, onDone }: { bills: Row[]; onClose: (
   const all = useMemo(() => bills.filter((b) => b.early_refund), [bills])
   const nbfcs = useMemo(() => [...new Set(all.map((b) => String(b.nbfc_name || '—')))].sort(), [all])
   const shown = all.filter((b) => nbfc === 'all' || String(b.nbfc_name || '—') === nbfc)
-  const groups = nbfcs.filter((x) => nbfc === 'all' || x === nbfc).map((x) => ({ name: x, bills: shown.filter((b) => String(b.nbfc_name || '—') === x) }))
+  const repaidOf = (b: Row): number => ((b.early_refund.lines as Row[]) || []).reduce((t, l) => t + n(l.amount), 0)
+  const statusOf = (b: Row): string => {
+    const er = b.early_refund as Row
+    if (er.closed) return 'Closed'
+    if (n(er.received) - n(er.gross) > 0.5) return 'Excess'
+    return n(er.due) > 0.5 ? formatINR(n(er.due)) : 'Received'
+  }
+  const dueCf = colFilter(colF, 'bdrefund:due', shown, [
+    { key: 'bill', get: (b) => b.bd_no },
+    { key: 'maturity', get: (b) => formatDate(String(b.early_refund.maturity)), sort: 'num' },
+    { key: 'repaid', get: (b) => formatINR(repaidOf(b)), sort: 'num' },
+    { key: 'gross', get: (b) => formatINR(n(b.early_refund.gross)), sort: 'num' },
+    { key: 'received', get: (b) => (n(b.early_refund.received) > 0.004 ? formatINR(n(b.early_refund.received)) : ''), sort: 'num' },
+    { key: 'due', get: statusOf, sort: 'num' }
+  ])
+  // Still by NBFC, in the order the sort puts their bills; an NBFC the funnels empty drops out.
+  const groups = [...new Set(dueCf.rows.map((b) => String(b.nbfc_name || '—')))].map((x) => ({ name: x, bills: dueCf.rows.filter((b) => String(b.nbfc_name || '—') === x) }))
   const sum = (l: Row[], k: string): number => r2(l.reduce((t, b) => t + n(b.early_refund[k]), 0))
 
   const ticked = all.filter((b) => picked[n(b.id)] != null)
@@ -410,14 +429,14 @@ export function BdRefunds({ bills, onClose, onDone }: { bills: Row[]; onClose: (
 
                 {/* THE POSITION in one strip: still due, and how much is back. */}
                 {(() => {
-                  const gross = sum(shown, 'gross')
-                  const got = sum(shown, 'received')
+                  const gross = sum(dueCf.rows, 'gross')
+                  const got = sum(dueCf.rows, 'received')
                   const pct = gross > 0 ? Math.min(100, (got / gross) * 100) : 0
                   return (
                     <div className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-[8px] border border-[#DCE6DC] bg-white px-5 py-3.5">
                       <div>
                         <div className={cap}>Still due</div>
-                        <div className={cn('text-[24px] font-extrabold tabular-nums tracking-[-0.02em]', 'text-[#0B6B45]')}>{formatINR(sum(shown, 'due'))}</div>
+                        <div className={cn('text-[24px] font-extrabold tabular-nums tracking-[-0.02em]', 'text-[#0B6B45]')}>{formatINR(sum(dueCf.rows, 'due'))}</div>
                       </div>
                       <div className="min-w-[220px] flex-1">
                         <div className="flex justify-between text-[11px] font-bold tabular-nums">
@@ -429,7 +448,7 @@ export function BdRefunds({ bills, onClose, onDone }: { bills: Row[]; onClose: (
                         </div>
                       </div>
                       {[
-                        ['Bills', String(shown.filter((b) => n(b.early_refund.due) > 0.5).length)],
+                        ['Bills', String(dueCf.rows.filter((b) => n(b.early_refund.due) > 0.5).length)],
                         ['To come back', formatINR(gross)],
                         ['Received', formatINR(got)]
                       ].map(([k, v]) => (
@@ -442,23 +461,28 @@ export function BdRefunds({ bills, onClose, onDone }: { bills: Row[]; onClose: (
                   )
                 })()}
 
-              {!groups.length && <div className="rounded-[6px] border border-dashed border-[#C9DCCF] py-10 text-center text-[12.5px] font-semibold text-[#5A6B62]">No bill repaid before maturity with interest to come back.</div>}
-              {groups.length > 0 && (
+              {!shown.length && <div className="rounded-[6px] border border-dashed border-[#C9DCCF] py-10 text-center text-[12.5px] font-semibold text-[#5A6B62]">No bill repaid before maturity with interest to come back.</div>}
+              {shown.length > 0 && (
                 <div className="overflow-x-auto rounded-[8px] border border-[#DCE6DC] bg-white">
                   <table className="w-full min-w-[960px] text-[12.5px]">
                     <thead className="bg-[#0B3D2E] text-[9.5px] font-extrabold uppercase tracking-[.1em] text-[#DCEFE4]">
                       <tr>
                         <th className="w-10 px-4 py-2.5" />
-                        <th className="px-2 py-2.5 text-left">Bill</th>
-                        <th className="px-2 py-2.5 text-left">Maturity</th>
-                        <th className="px-2 py-2.5 text-left">Repaid early</th>
-                        <th className="px-2 py-2.5 text-right">To come back</th>
-                        <th className="px-2 py-2.5 text-right">Received</th>
-                        <th className="px-2 py-2.5 text-right">Still due</th>
+                        <th className="px-2 py-2.5 text-left">{dueCf.head('bill', 'Bill', { onDark: true })}</th>
+                        <th className="px-2 py-2.5 text-left">{dueCf.head('maturity', 'Maturity', { onDark: true })}</th>
+                        <th className="px-2 py-2.5 text-left">{dueCf.head('repaid', 'Repaid early', { onDark: true })}</th>
+                        <th className="px-2 py-2.5 text-right">{dueCf.head('gross', 'To come back', { onDark: true, align: 'end' })}</th>
+                        <th className="px-2 py-2.5 text-right">{dueCf.head('received', 'Received', { onDark: true, align: 'end' })}</th>
+                        <th className="px-2 py-2.5 text-right">{dueCf.head('due', 'Still due', { onDark: true, align: 'end' })}</th>
                         <th className="px-4 py-2.5 text-right text-[#C7F03F]">Map from receipt</th>
                       </tr>
                     </thead>
                     <tbody>
+                      {!groups.length && (
+                        <tr>
+                          <td colSpan={8} className="py-8 text-center text-[12.5px] font-semibold text-[#5A6B62]">No bill matches the column filters.</td>
+                        </tr>
+                      )}
                       {groups.map((g) => {
                         const open = g.bills.filter((b) => n(b.early_refund.due) > 0.5)
                         const allOn = open.length > 0 && open.every((b) => picked[n(b.id)] != null)
