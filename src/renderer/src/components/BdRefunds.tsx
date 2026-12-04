@@ -305,22 +305,52 @@ export function BdRefunds({ bills, onClose, onDone }: { bills: Row[]; onClose: (
             ) : !got.length ? (
               <div className="rounded-[6px] border border-dashed border-[#C9DCCF] py-10 text-center text-[12.5px] font-semibold text-[#5A6B62]">No refund receipt mapped yet.</div>
             ) : (
-              got.map((g) => (
+              <>
+                {/* What has come back, in all — the cards below add up to this. */}
+                <div className="flex flex-wrap items-center gap-x-6 gap-y-1 rounded-[8px] border border-[#DCE6DC] bg-[#F7FAF6] px-4 py-2.5">
+                  <span className="text-[12px] font-bold text-[#33473E]">
+                    {got.length} receipt{got.length === 1 ? '' : 's'} · {got.reduce((t, g) => t + (g.bills as Row[]).length, 0)} bills
+                  </span>
+                  <span className="ml-auto text-right">
+                    <span className={cn(cap, 'block')}>Refunds received</span>
+                    <span className="text-[15px] font-extrabold tabular-nums text-[#0B6B45]">{formatINR(got.reduce((t, g) => t + n(g.amount), 0))}</span>
+                  </span>
+                </div>
+                {got.map((g) => (
                 <div key={String(g.journal_entry_id)} className="overflow-hidden rounded-[8px] border border-[#DCE6DC] bg-white">
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-2 bg-[#F7FAF6] px-4 py-3">
+                  {/* Header: when, which voucher, from whom — and how much, with what to do. */}
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-[#EEF3EE] bg-[#F7FAF6] px-4 py-3">
                     <span className="flex flex-col">
                       <span className={cap}>Received on</span>
                       <span className="text-[13px] font-extrabold tabular-nums text-[#0A1F17]">{formatDate(String(g.date))}</span>
                     </span>
                     <span className="rounded-[4px] bg-[#0B3D2E] px-2 py-0.5 text-[11.5px] font-extrabold text-[#C7F03F]">{String(g.code)}</span>
-                    <span className="text-[12px] font-bold text-[#0A1F17]">{(g.nbfcs as string[]).join(', ')}</span>
-                    <span className="flex flex-wrap gap-1">
-                      {(g.bills as Row[]).map((b) => (
-                        <span key={String(b.bd_id)} className="rounded-[4px] border border-[#D6E2D6] bg-white px-1.5 py-0.5 text-[11px] font-extrabold text-[#0B3D2E]">
-                          {String(b.bd_no)} <span className="font-semibold tabular-nums text-[#5A6B62]">{formatINR(n(b.amount))}</span>
-                        </span>
-                      ))}
+                    <span className="min-w-0 flex-1 truncate text-[13px] font-extrabold text-[#0A1F17]" title={(g.nbfcs as string[]).join(', ')}>
+                      {(g.nbfcs as string[]).join(', ')}
                     </span>
+                    <span className="text-right">
+                      <span className={cn(cap, 'block')}>Mapped</span>
+                      <span className="text-[15px] font-extrabold tabular-nums text-[#0B6B45]">{formatINR(n(g.amount))}</span>
+                    </span>
+                  </div>
+                  {/* The bills it pays back, one tile each. */}
+                  <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2 px-4 py-3">
+                    {(g.bills as Row[]).map((b) => (
+                      <div key={String(b.bd_id)} className="rounded-[6px] border border-[#E4ECE3] px-3 py-2">
+                        <div className="text-[10px] font-extrabold uppercase tracking-[.08em] text-[#7A8C82]">{String(b.bd_no)}</div>
+                        <div className="text-[13px] font-bold tabular-nums text-[#0A1F17]">{formatINR(n(b.amount))}</div>
+                      </div>
+                    ))}
+                  </div>
+                  {/* Footer: where it came from, the income journal, unlink. */}
+                  <div className="flex flex-wrap items-center gap-2 border-t border-[#F1F5F0] px-4 py-2">
+                    {g.narration ? (
+                      <span className="min-w-0 flex-1 truncate text-[11.5px] italic text-[#5A6B62]" title={String(g.narration)}>
+                        {String(g.narration)}
+                      </span>
+                    ) : (
+                      <span className="flex-1" />
+                    )}
                     {g.income ? (
                       <span
                         className="rounded-[4px] border border-[#BFE3CB] bg-[#E9F5EE] px-2 py-0.5 text-[11px] font-extrabold text-[#0B6B45]"
@@ -338,22 +368,18 @@ export function BdRefunds({ bills, onClose, onDone }: { bills: Row[]; onClose: (
                         <Plus className="h-3.5 w-3.5" /> Book income journal
                       </button>
                     )}
-                    <span className="ml-auto text-right">
-                      <span className={cn(cap, 'block')}>Mapped</span>
-                      <span className="text-[14.5px] font-extrabold tabular-nums text-[#0B6B45]">{formatINR(n(g.amount))}</span>
-                    </span>
                     <button
                       type="button"
                       onClick={() => void unlink(g)}
                       title="Unlink this receipt from its bills — the receipt stays in the books"
-                      className="flex h-8 items-center gap-1 rounded-[5px] border border-[#F0C9C4] bg-white px-2.5 text-[11.5px] font-extrabold text-[#B3261E] hover:bg-[#FDECEA]"
+                      className="flex h-7 items-center gap-1 rounded-[5px] border border-[#F0C9C4] bg-white px-2.5 text-[11px] font-extrabold text-[#B3261E] hover:bg-[#FDECEA]"
                     >
                       <Unlink className="h-3.5 w-3.5" /> Unlink
                     </button>
                   </div>
-                  {g.narration && <div className="border-t border-[#F1F5F0] px-4 py-1.5 text-[11.5px] italic text-[#5A6B62]">{String(g.narration)}</div>}
                 </div>
-              ))
+                ))}
+              </>
             )}
           </div>
         ) : (
