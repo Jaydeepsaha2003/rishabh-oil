@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
-import { ArrowDownLeft, ArrowUpRight, ChevronRight, FileSpreadsheet, Landmark, Link2, Pencil, Plus, Scale, Search, Split, Trash2, Wallet, X } from 'lucide-react'
+import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, ChevronRight, FileSpreadsheet, Landmark, Link2, Pencil, Plus, Scale, Search, Split, Trash2, Wallet, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -109,6 +109,8 @@ export function CashRegister({
   const [pay, setPay] = useState<{ at: string; date: string; amount: string } | null>(null)
   // All, or only cash in (Dr) / cash out (Cr).
   const [side, setSide] = useState<'all' | 'dr' | 'cr'>('all')
+  // WHERE FROM · WHERE TO: cash in and cash out added up by party / area.
+  const [whereOpen, setWhereOpen] = useState(false)
   const colF = useColFilterStore()
 
   const load = useCallback(async () => {
@@ -160,6 +162,29 @@ export function CashRegister({
   const opening = n(data?.opening)
   const closing = r2(opening + rows.reduce((t, r) => t + (r.side === 'dr' ? n(r.amount) : -n(r.amount)), 0))
   const narrowed = shown.length !== rows.length
+  // By party / area: a split entry counts by its parts (each part's name and unit),
+  // the rest of it and an unsplit entry by its party (or ledger).
+  const where = useMemo(() => {
+    const add = (m: Map<string, Row>, name: string, unit: string, amt: number): void => {
+      if (Math.abs(amt) < 0.005) return
+      const k = `${name.toLowerCase()}|${unit}`
+      const x = m.get(k) || { name, unit, amount: 0, count: 0 }
+      x.amount = r2(x.amount + amt)
+      x.count += 1
+      m.set(k, x)
+    }
+    const inM = new Map<string, Row>()
+    const outM = new Map<string, Row>()
+    for (const r of shown) {
+      const m = r.side === 'dr' ? inM : outM
+      const own = String(r.party_name || r.party || '—').trim() || '—'
+      const parts = r.splits as Row[]
+      for (const p of parts) add(m, String(p.name || own).trim() || own, String(p.branch || ''), n(p.amount))
+      add(m, own, '', r2(n(r.amount) - parts.reduce((t, p) => t + n(p.amount), 0)))
+    }
+    const sorted = (m: Map<string, Row>): Row[] => [...m.values()].sort((a, b) => b.amount - a.amount)
+    return { inn: sorted(inM), out: sorted(outM) }
+  }, [shown])
   const drcr = (v: number): string => (Math.abs(v) < 0.005 ? 'Nil' : `${formatINR(Math.abs(v))} ${v > 0 ? 'Dr' : 'Cr'}`)
   const countIn = searched.filter((r) => r.side === 'dr').length
   const countOut = searched.length - countIn
@@ -319,6 +344,17 @@ export function CashRegister({
           <span className="flex-1" />
           <button
             type="button"
+            onClick={() => setWhereOpen((w) => !w)}
+            title="Where the cash came from and where it went, added up by party / area"
+            className={cn(
+              'flex h-9 items-center gap-1.5 rounded-[8px] border px-3.5 text-[12.5px] font-extrabold',
+              whereOpen ? 'border-[#0B3D2E] bg-[#0B3D2E] text-white' : 'border-[#DCE6DC] bg-white text-[#0A1F17] hover:border-[#9FC2AC]'
+            )}
+          >
+            <ArrowLeftRight className="h-4 w-4" /> Where from · Where to
+          </button>
+          <button
+            type="button"
             onClick={() => void exportExcel()}
             title="Download the entries shown, with their split parts, as an Excel sheet"
             className="flex h-9 items-center gap-1.5 rounded-[8px] border border-[#BFDCC9] bg-[#F1F9F3] px-3.5 text-[12.5px] font-extrabold text-[#0B6B45] hover:bg-[#E3F3E8]"
@@ -402,6 +438,60 @@ export function CashRegister({
           </div>
         ))}
       </div>
+
+      {/* WHERE FROM · WHERE TO: cash in and cash out by party / area, for the entries shown. */}
+      {whereOpen && (
+        <div className="grid shrink-0 gap-3 lg:grid-cols-2">
+          {[
+            { title: 'Where from — cash received', list: where.inn, total: tIn, tone: 'text-[#0B6B45]', bar: 'bg-[#0B6B45]', ring: 'border-[#CFE8D7]', head: 'bg-[#F5FBF6]', icon: ArrowDownLeft },
+            { title: 'Where to — cash spent', list: where.out, total: tOut, tone: 'text-[#B3261E]', bar: 'bg-[#B3261E]', ring: 'border-[#F2D5D1]', head: 'bg-[#FDF7F6]', icon: ArrowUpRight }
+          ].map((b) => (
+            <div key={b.title} className={cn('rounded-[12px] border bg-white', b.ring)}>
+              <div className={cn('flex items-center gap-2 rounded-t-[12px] border-b px-4 py-2.5', b.ring, b.head)}>
+                <b.icon className={cn('h-4 w-4', b.tone)} />
+                <span className="text-[12.5px] font-extrabold text-[#0A1F17]">{b.title}</span>
+                <span className="text-[11px] font-semibold text-[#7A8C82]">
+                  {b.list.length} part{b.list.length === 1 ? 'y' : 'ies'}
+                </span>
+                <span className={cn('ml-auto text-[14px] font-extrabold tabular-nums', b.tone)}>{formatINR(b.total)}</span>
+              </div>
+              {b.list.length === 0 ? (
+                <div className="px-4 py-5 text-center text-[12px] font-semibold text-[#7A8C82]">Nothing in the entries shown.</div>
+              ) : (
+                <div className="max-h-[280px] overflow-y-auto">
+                  {b.list.map((x) => {
+                    const pct = b.total ? (x.amount / b.total) * 100 : 0
+                    return (
+                      <button
+                        key={`${x.name}|${x.unit}`}
+                        type="button"
+                        onClick={() => setQ(String(x.name))}
+                        title={`Show the entries of ${x.name}`}
+                        className="flex w-full items-center gap-3 border-b border-[#F2F5F2] px-4 py-2 text-left last:border-0 hover:bg-[#F7FAF6]"
+                      >
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center gap-1.5">
+                            <span className="truncate text-[12.5px] font-extrabold text-[#0A1F17]">{x.name}</span>
+                            {x.unit && <span className="rounded-[2px] bg-[#EEF3EC] px-1 text-[9px] font-extrabold tracking-[.04em] text-[#5A6B62]">{x.unit}</span>}
+                            <span className="text-[10.5px] font-semibold text-[#9AAAA0]">
+                              {x.count} entr{x.count === 1 ? 'y' : 'ies'}
+                            </span>
+                          </span>
+                          <span className="mt-1 block h-1 overflow-hidden rounded-full bg-[#EEF3EE]">
+                            <span className={cn('block h-full rounded-full', b.bar)} style={{ width: `${Math.max(1, Math.min(100, pct))}%` }} />
+                          </span>
+                        </span>
+                        <span className="w-[42px] text-right text-[11px] font-bold tabular-nums text-[#7A8C82]">{pct.toFixed(0)}%</span>
+                        <span className={cn('w-[130px] text-right text-[13px] font-extrabold tabular-nums', b.tone)}>{formatINR(x.amount)}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* THE REGISTER — takes the rest of the panel; the head stays put while it scrolls. */}
       <div className="flex min-h-[320px] flex-1 flex-col overflow-auto rounded-[12px] border border-[#DCE6DC] bg-white">
