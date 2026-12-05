@@ -9,14 +9,14 @@ import { formatINR, formatNum } from '@/lib/format'
  * optionally `data-sum-label`, `data-sum-kind="qty" | "money"`) can be picked:
  * drag over them — down a column or across columns (Debit and Credit together),
  * the list scrolling by itself at its edge — Ctrl-click cells one by one, or
- * Shift-click to take a run. A bar at the foot of the screen shows how many, the sum, the average,
+ * Ctrl-drag to add another block (any column), Shift-click to take a run. A bar at the foot of the screen shows how many, the sum, the average,
  * the smallest and the largest. Esc or a plain click elsewhere clears it.
  * A plain single click on a cell still does what it did (opens the row).
  */
 export function SelectionSum(): React.JSX.Element | null {
   const [sel, setSel] = useState<HTMLElement[]>([])
   const live = useRef<HTMLElement[]>([])
-  const drag = useRef<{ anchor: HTMLElement; col: string; moved: boolean; scope?: HTMLElement; cells?: HTMLElement[]; x?: number; y?: number } | null>(null)
+  const drag = useRef<{ anchor: HTMLElement; col: string; moved: boolean; scope?: HTMLElement; cells?: HTMLElement[]; x?: number; y?: number; base?: HTMLElement[] } | null>(null)
   const eatClick = useRef(false)
 
   useEffect(() => {
@@ -45,12 +45,19 @@ export function SelectionSum(): React.JSX.Element | null {
       }
       const col = String(cell.dataset.sumCol)
       const same = live.current.length > 0 && live.current[0].dataset.sumCol === col
+      const kind = cell.dataset.sumKind || 'money'
       if (e.ctrlKey || e.metaKey) {
+        // ADD TO WHAT IS PICKED, whichever column — a Cr + Dr drag, then one
+        // more Debit cell further down. Money and quantities never mix.
         e.preventDefault()
         eatClick.current = true
-        const base = same ? live.current : []
-        apply(base.includes(cell) ? base.filter((x) => x !== cell) : [...base, cell])
-        drag.current = { anchor: cell, col, moved: false }
+        const base = live.current.filter((x) => (x.dataset.sumKind || 'money') === kind)
+        const next = base.includes(cell) ? base.filter((x) => x !== cell) : [...base, cell]
+        apply(next)
+        // Ctrl held and dragged: a further block joins the selection.
+        const scope = scrollBox(cell)
+        const cells = Array.from(scope.querySelectorAll<HTMLElement>('[data-sum-col]')).filter((el) => (el.dataset.sumKind || 'money') === kind)
+        drag.current = { anchor: cell, col, moved: false, scope, cells, x: e.clientX, y: e.clientY, base: next.filter((x) => x !== cell) }
         return
       }
       if (e.shiftKey && same) {
@@ -60,7 +67,6 @@ export function SelectionSum(): React.JSX.Element | null {
         return
       }
       const scope = scrollBox(cell)
-      const kind = cell.dataset.sumKind || 'money'
       const cells = Array.from(scope.querySelectorAll<HTMLElement>('[data-sum-col]')).filter((el) => (el.dataset.sumKind || 'money') === kind)
       drag.current = { anchor: cell, col, moved: false, scope, cells, x: e.clientX, y: e.clientY }
     }
@@ -88,12 +94,14 @@ export function SelectionSum(): React.JSX.Element | null {
       const x2 = Math.max(a.right - 1, d.x)
       const y1 = Math.min(a.top + a.height / 2, d.y)
       const y2 = Math.max(a.top + a.height / 2, d.y)
-      const next = d.cells.filter((el) => {
+      const block = d.cells.filter((el) => {
         if (el === d.anchor) return true
         if (!el.isConnected || !(Number(el.dataset.sum) || 0)) return false
         const r = el.getBoundingClientRect()
         return r.right > x1 && r.left < x2 && r.bottom > y1 && r.top < y2
       })
+      // A Ctrl-drag keeps what was picked before it and adds the block.
+      const next = d.base?.length ? [...d.base, ...block.filter((el) => !d.base!.includes(el))] : block
       if (next.length !== live.current.length || next.some((el, i) => el !== live.current[i])) apply(next)
     }
     let frame = 0
@@ -133,8 +141,16 @@ export function SelectionSum(): React.JSX.Element | null {
       }
     }
     tick = requestAnimationFrame(edge)
-    const onUp = (): void => {
+    const onUp = (e: MouseEvent): void => {
       const d = drag.current
+      // A quick flick: take the pointer where it was let go before ending.
+      if (d?.scope) {
+        cancelAnimationFrame(frame)
+        frame = 0
+        d.x = e.clientX
+        d.y = e.clientY
+        sweep()
+      }
       drag.current = null
       document.body.style.userSelect = ''
       if (d?.moved) eatClick.current = true
