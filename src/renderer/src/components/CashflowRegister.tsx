@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, ArrowDownLeft, ArrowUpRight, CheckCircle2, ChevronRight, ExternalLink, EyeOff, MessageSquareText, Search, X } from 'lucide-react'
+import { AlertTriangle, ArrowDownLeft, ArrowUpRight, CheckCircle2, ChevronRight, ExternalLink, EyeOff, MessageSquareText, Search, SquareParking, X } from 'lucide-react'
 import { DatePicker } from '@/components/ui/date-picker'
 import { CashflowExcelDialog } from '@/components/CashflowExcelDialog'
 import { formatDate, formatINR, todayISO } from '@/lib/format'
@@ -12,6 +12,9 @@ import { useBreakdownShown } from '@/lib/breakdownReveal'
 type Row = Record<string, any>
 
 const n = (v: unknown): number => (Number.isFinite(Number(v)) ? Number(v) : 0)
+// A part parked on balance: "Keep the rest as balance" on the voucher saves it
+// as a plain BALANCE part with no unit (Accounts.tsx REST_NAME).
+const isParked = (x: Row): boolean => String(x.name || '').trim().toUpperCase() === 'BALANCE' && !x.branch
 const fyStart = (): string => {
   const d = new Date()
   const y = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1
@@ -89,6 +92,8 @@ export function CashflowRegister({
   const [q, setQ] = useState('')
   const [kind, setKind] = useState<Kind>('all')
   const [wrongOnly, setWrongOnly] = useState(false)
+  // Only the vouchers with a part parked on balance, with the list of those parts.
+  const [balOnly, setBalOnly] = useState(false)
   // THE REGISTER IS THE BREAKDOWNS. Only vouchers with a figure broken down
   // under one of their lines are listed; "Show all vouchers" opens it up to
   // every voucher of the period.
@@ -130,7 +135,7 @@ export function CashflowRegister({
   useEffect(() => {
     void load()
   }, [load])
-  useEffect(() => setShown(200), [q, kind, wrongOnly, from, to, showAll])
+  useEffect(() => setShown(200), [q, kind, wrongOnly, balOnly, from, to, showAll])
 
   const hasBreakdown = (v: Row): boolean => (v.lines as Row[]).some((l) => (l.splits as Row[]).length > 0)
   const all = useMemo(() => (data || []).filter((v) => showAll || hasBreakdown(v)), [data, showAll]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -140,6 +145,7 @@ export function CashflowRegister({
     return all.filter((v) => {
       if (!kindIs(v, kind)) return false
       if (wrongOnly && !(v.issues as string[]).length) return false
+      if (balOnly && !(v.lines as Row[]).some((l) => (l.splits as Row[]).some(isParked))) return false
       if (!s) return true
       const hay = [
         v.code,
@@ -156,8 +162,18 @@ export function CashflowRegister({
         .toLowerCase()
       return hay.includes(s)
     })
-  }, [all, q, kind, wrongOnly])
+  }, [all, q, kind, wrongOnly, balOnly])
   const sum = (k: string): number => rows.reduce((t, v) => t + n(v[k]), 0)
+  // EVERY PART PARKED ON BALANCE in the period (the type tab applies), oldest first.
+  const parked = useMemo(
+    () =>
+      all
+        .filter((v) => kindIs(v, kind))
+        .flatMap((v) => (v.lines as Row[]).flatMap((l) => (l.splits as Row[]).filter(isParked).map((x) => ({ v, l, x }))))
+        .sort((a, b) => String(a.v.date).localeCompare(String(b.v.date)) || n(a.v.id) - n(b.v.id)),
+    [all, kind]
+  )
+  const parkedTotal = parked.reduce((t, p) => t + n(p.x.amount), 0)
   const wrongCount = useMemo(() => all.filter((v) => kindIs(v, kind) && (v.issues as string[]).length).length, [all, kind])
 
   const toggle = (id: number): void =>
@@ -293,6 +309,18 @@ export function CashflowRegister({
         </button>
         <button
           type="button"
+          onClick={() => setBalOnly((b) => !b)}
+          title="The parts parked on balance (Keep the rest as balance), with their total"
+          className={cn(
+            'flex h-8 items-center gap-1.5 rounded-[4px] border px-3 text-[12px] font-bold',
+            balOnly ? 'border-[#1B4E82] bg-[#1B4E82] text-white' : 'border-[#C6DAF0] bg-[#F4F8FD] text-[#1B4E82]'
+          )}
+        >
+          <SquareParking className="h-3.5 w-3.5" /> Balances · {parked.length}
+          {parked.length > 0 && <span className="tabular-nums">· {formatINR(parkedTotal)}</span>}
+        </button>
+        <button
+          type="button"
           onClick={() => setWrongOnly((w) => !w)}
           className={cn(
             'flex h-8 items-center gap-1.5 rounded-[4px] border px-3 text-[12px] font-bold',
@@ -309,6 +337,65 @@ export function CashflowRegister({
           {open.size ? 'Collapse all' : 'Expand all'}
         </button>
       </div>
+
+      {/* THE BALANCES: every part parked on balance, one line each, with the total. */}
+      {balOnly && (
+        <div className="shrink-0 rounded-[6px] border border-[#C6DAF0] bg-white">
+          <div className="flex items-center gap-2 border-b border-[#E3ECF7] bg-[#F4F8FD] px-3 py-2">
+            <SquareParking className="h-4 w-4 text-[#1B4E82]" />
+            <span className="text-[12.5px] font-extrabold text-[#0A1F17]">Parked on balance</span>
+            <span className="text-[11.5px] font-semibold text-[#5A6B62]">
+              {parked.length} part{parked.length === 1 ? '' : 's'} · {formatDate(from)} to {formatDate(to)}
+            </span>
+            <span className="ml-auto text-[13px] font-extrabold tabular-nums text-[#1B4E82]">{formatINR(parkedTotal)}</span>
+          </div>
+          {parked.length === 0 ? (
+            <div className="px-3 py-4 text-center text-[12px] font-semibold text-[#5A6B62]">Nothing parked on balance in this period.</div>
+          ) : (
+            <div className="max-h-[260px] overflow-y-auto">
+              <table className="w-full text-[12px]">
+                <thead className="sticky top-0 bg-white text-[9.5px] font-extrabold uppercase tracking-[.1em] text-[#5A6B62]">
+                  <tr className="border-b border-[#EEF3EE]">
+                    <th className="px-3 py-1.5 text-left">Date</th>
+                    <th className="px-3 py-1.5 text-left">Voucher</th>
+                    <th className="px-3 py-1.5 text-left">Party</th>
+                    <th className="px-3 py-1.5 text-left">On the line of</th>
+                    <th className="px-3 py-1.5 text-left">Remark</th>
+                    <th className="px-3 py-1.5 text-right">Balance</th>
+                    <th className="px-3 py-1.5 text-right">Running</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(() => {
+                    let run = 0
+                    return parked.map(({ v, l, x }, i) => {
+                      run += n(x.amount)
+                      return (
+                        <tr key={i} className="border-b border-[#F2F5F2] last:border-0 hover:bg-[#F7FAFE]">
+                          <td className="whitespace-nowrap px-3 py-1.5 font-semibold tabular-nums">{formatDate(v.date)}</td>
+                          <td className="whitespace-nowrap px-3 py-1.5">
+                            <button type="button" onClick={() => onOpen(v)} className="font-extrabold text-[#1B4E82] hover:underline" title="Open the voucher">
+                              {v.code || v.vch_no || '—'}
+                            </button>
+                            <span className="ml-1.5 text-[10px] font-bold uppercase text-[#7A8C82]">{String(v.type || '')}</span>
+                          </td>
+                          <td className="max-w-[220px] truncate px-3 py-1.5 font-semibold text-[#0A1F17]" title={String(v.party || '')}>{v.party || '—'}</td>
+                          <td className="max-w-[260px] truncate px-3 py-1.5 text-[#33473E]" title={String(l.account || '')}>{l.account}</td>
+                          <td className="max-w-[240px] truncate px-3 py-1.5 text-[#5A6B62]" title={[x.note, x.remark].filter(Boolean).join(' · ')}>
+                            {[x.note, x.remark].filter(Boolean).join(' · ') || '—'}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-1.5 text-right font-extrabold tabular-nums">{formatINR(n(x.amount))}</td>
+                          <td className="whitespace-nowrap px-3 py-1.5 text-right font-semibold tabular-nums text-[#5A6B62]">{formatINR(run)}</td>
+                        </tr>
+                      )
+                    })
+                  })()}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="relative shrink-0 overflow-hidden rounded-[6px] border border-[#D6E2D6] bg-white">
         {/* Read again behind rows already on screen — said, not blanked. */}
