@@ -88,7 +88,7 @@ function cleanValues(v: Row): Row {
   const entry_date = String(v?.entry_date || v?.date || '').slice(0, 10)
   if (!ISO.test(entry_date)) throw new Error('Pick the transaction date.')
   const party = String(v?.party || '').trim()
-  if (!party) throw new Error('Enter the party.')
+  if (!party) throw new Error('Choose the ledger.')
   const side = String(v?.side || '').toLowerCase()
   if (side !== 'dr' && side !== 'cr') throw new Error('Choose Dr (cash in) or Cr (cash out).')
   const amount = round2(n(v?.amount))

@@ -185,7 +185,7 @@ export function CashRegister({
         subtitle: `${from ? formatDate(from) : 'start'} to ${to ? formatDate(to) : 'end'} · ${shown.length} entries · opening ${drcr(opening)} · closing ${drcr(closing)}${narrowed ? ' · filtered' : ''}`,
         columns: [
           { header: 'Date', key: 'date', width: 12, value: (r) => (r._head ? formatDate(String(r.entry_date)) : '') },
-          { header: 'Party / part', key: 'party', width: 30, value: (r) => r.party },
+          { header: 'Ledger / part', key: 'party', width: 30, value: (r) => r.party },
           { header: 'Narration / remark', key: 'narration', width: 34, value: (r) => r.narration || '' },
           { header: 'Dr (cash in)', key: 'dr', width: 15, align: 'right', numFmt: NUM_MONEY, total: 'sum', value: (r) => (r._head && r.side === 'dr' ? n(r.amount) : '') },
           { header: 'Cr (cash out)', key: 'cr', width: 15, align: 'right', numFmt: NUM_MONEY, total: 'sum', value: (r) => (r._head && r.side === 'cr' ? n(r.amount) : '') },
@@ -333,7 +333,7 @@ export function CashRegister({
           <span className="flex-1" />
           <label className="flex h-8 w-[280px] items-center gap-2 rounded-[6px] border border-[#DCE6DC] bg-white px-2.5 focus-within:border-[#0B6B45]">
             <Search className="h-3.5 w-3.5 text-[#8FA79B]" />
-            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search party, narration, amount, part, voucher…" className="min-w-0 flex-1 bg-transparent text-[12px] outline-none" />
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search ledger, narration, amount, part, voucher…" className="min-w-0 flex-1 bg-transparent text-[12px] outline-none" />
             {q && (
               <button type="button" onClick={() => setQ('')} aria-label="Clear search">
                 <X className="h-3.5 w-3.5 text-[#8FA79B]" />
@@ -370,7 +370,7 @@ export function CashRegister({
           <div className="sticky top-0 z-10 grid items-center bg-[#0B3D2E] text-[9.5px] font-extrabold uppercase tracking-[.1em] text-[#DCEFE4]" style={{ gridTemplateColumns: GRID, minHeight: 42 }}>
             <span />
             <span className="px-2">{cf.head('date', 'Date', { onDark: true })}</span>
-            <span className="px-2">{cf.head('party', 'Party', { onDark: true })}</span>
+            <span className="px-2">{cf.head('party', 'Ledger', { onDark: true })}</span>
             <span className="px-2">{cf.head('narration', 'Narration', { onDark: true })}</span>
             <span className="px-2 text-right">{cf.head('dr', 'Dr · in', { onDark: true, align: 'end' })}</span>
             <span className="px-2 text-right">{cf.head('cr', 'Cr · out', { onDark: true, align: 'end' })}</span>
@@ -600,11 +600,11 @@ function EntryDialog({
               </div>
             </div>
             <div className="flex flex-col gap-1">
-              <span className={cap}>Party</span>
+              <span className={cap}>Ledger</span>
               {/* The house searchable dropdown, over the company's ledgers; an older entry's own name stays on the list. */}
               <Select value={form.party || ''} onValueChange={(v) => set({ party: v })}>
                 <SelectTrigger className={cn(inp, 'text-left font-semibold normal-case [&>span]:text-left')}>
-                  <SelectValue placeholder="Who paid or was paid" />
+                  <SelectValue placeholder="Choose the ledger" />
                 </SelectTrigger>
                 <SelectContent>
                   {[...new Set([...(form.party && !partyNames.includes(form.party) ? [form.party] : []), ...partyNames])].map((p) => (
