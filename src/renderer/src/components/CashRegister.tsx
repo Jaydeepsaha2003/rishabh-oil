@@ -4,6 +4,7 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { DatePicker } from '@/components/ui/date-picker'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { SplitPartTools, splitBox } from '@/components/SplitPartTools'
 import { colFilter, useColFilterStore } from '@/lib/colFilters'
 import { formatDate, formatINR, todayISO } from '@/lib/format'
@@ -376,7 +377,8 @@ export function CashRegister({
             <span className="px-2">{cf.head('split', 'Split', { onDark: true })}</span>
             <span className="px-2">{cf.head('links', 'Vouchers', { onDark: true })}</span>
             <span className="px-2 text-right">{cf.head('bal', 'Balance', { onDark: true, align: 'end' })}</span>
-            <span />
+            {/* Pinned right, so Edit / Delete show however narrow the window. */}
+            <span className="sticky right-0 self-stretch bg-[#0B3D2E]" />
           </div>
           {!data && <div className="py-10 text-center text-[12.5px] font-semibold text-[#5A6B62]">Loading…</div>}
           {data && !rows.length && (
@@ -409,7 +411,7 @@ export function CashRegister({
             return (
               <Fragment key={id}>
                 <div
-                  className={cn('group grid items-center border-b border-[#EEF3EE] text-[12.5px] hover:bg-[#F7FBF4]', i % 2 && 'bg-[#FCFDFB]', isOpen && '!bg-[#F3FBE2]')}
+                  className={cn('group grid items-center border-b border-[#EEF3EE] bg-white text-[12.5px] hover:bg-[#F7FBF4]', i % 2 && 'bg-[#FCFDFB]', isOpen && '!bg-[#F3FBE2]')}
                   style={{ gridTemplateColumns: GRID, minHeight: 44 }}
                 >
                   <button
@@ -481,7 +483,7 @@ export function CashRegister({
                     {!links.length && !rights.edit && <span className="text-[11px] text-[#B7CDBF]">—</span>}
                   </span>
                   <span className={cn('px-2 text-right font-extrabold tabular-nums', bal >= 0 ? 'text-[#0A1F17]' : 'text-[#B3261E]')}>{drcr(bal)}</span>
-                  <span className="flex items-center justify-end gap-0.5 px-2 opacity-60 group-hover:opacity-100">
+                  <span className="sticky right-0 flex items-center justify-end gap-0.5 self-stretch bg-inherit px-2 shadow-[-6px_0_8px_-6px_rgba(10,31,23,.18)]">
                     {rights.edit && (
                       <button type="button" onClick={() => edit(r)} title="Edit" aria-label="Edit" className="rounded p-1 text-[#33473E] hover:bg-[#E6F0E8]">
                         <Pencil className="h-3.5 w-3.5" />
@@ -597,15 +599,22 @@ function EntryDialog({
                 </button>
               </div>
             </div>
-            <label className="flex flex-col gap-1">
+            <div className="flex flex-col gap-1">
               <span className={cap}>Party</span>
-              <input list="cashreg-parties" value={form.party} onChange={(e) => set({ party: e.target.value })} placeholder="Who paid or was paid" className={inp} autoFocus />
-              <datalist id="cashreg-parties">
-                {partyNames.map((p) => (
-                  <option key={p} value={p} />
-                ))}
-              </datalist>
-            </label>
+              {/* The house searchable dropdown, over the company's ledgers; an older entry's own name stays on the list. */}
+              <Select value={form.party || ''} onValueChange={(v) => set({ party: v })}>
+                <SelectTrigger className={cn(inp, 'text-left font-semibold normal-case [&>span]:text-left')}>
+                  <SelectValue placeholder="Who paid or was paid" />
+                </SelectTrigger>
+                <SelectContent>
+                  {[...new Set([...(form.party && !partyNames.includes(form.party) ? [form.party] : []), ...partyNames])].map((p) => (
+                    <SelectItem key={p} value={p}>
+                      {p}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
             <label className="flex flex-col gap-1">
               <span className={cap}>Amount (₹)</span>
               <input inputMode="decimal" value={form.amount} onChange={(e) => set({ amount: e.target.value.replace(/[^\d.]/g, '') })} placeholder="0.00" className={cn(inp, 'text-right font-bold tabular-nums')} />
