@@ -749,7 +749,7 @@ function App(): React.JSX.Element {
         {view === 'categories' && <Categories />}
         {view === 'formulation' && <Formulation />}
         {view === 'production' && <Production />}
-        {view === 'stock' && <Stock onCompanyChange={switchCompany} />}
+        {view === 'stock' && <Stock onCompanyChange={switchCompany} onOpenRecord={openRecord} />}
         {view === 'salesBargains' && (
           <SalesBargains
             onOpenSale={(id, saleCompanyId) => openRecord('sales', id, { companyId: saleCompanyId })}

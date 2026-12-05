@@ -619,19 +619,20 @@ export async function productValuationRates(): Promise<Map<number, number>> {
   return new Map([...(await productValuationBasis())].map(([k, v]) => [k, v.rate]))
 }
 
-export async function productValuationBasis(): Promise<Map<number, { rate: number; basis: 'purchase' | 'sale' }>> {
+type ValBasis = { rate: number; basis: 'purchase' | 'sale'; src_id: number; src_company_id: number }
+export async function productValuationBasis(): Promise<Map<number, ValBasis>> {
   const c = getClient()
   const cid = getActiveCompanyId()
-  const out = new Map<number, { rate: number; basis: 'purchase' | 'sale' }>()
+  const out = new Map<number, ValBasis>()
   // This company's latest first, else the other book's (the stock is one factory's).
   const latest = async (sql: string, basis: 'purchase' | 'sale'): Promise<void> => {
     for (const r of (await c.execute({ sql, args: [cid] })).rows) {
       const pid = Number(r.pid)
-      if (!out.has(pid) && Number(r.rate) > 0) out.set(pid, { rate: Number(r.rate), basis })
+      if (!out.has(pid) && Number(r.rate) > 0) out.set(pid, { rate: Number(r.rate), basis, src_id: Number(r.src_id), src_company_id: Number(r.src_company_id) })
     }
   }
   await latest(
-    `SELECT o.oil_type_id AS pid, o.invoice_rate AS rate
+    `SELECT o.oil_type_id AS pid, o.invoice_rate AS rate, o.id AS src_id, o.company_id AS src_company_id
        FROM orders o
        JOIN products p ON p.id = o.oil_type_id
        LEFT JOIN suppliers su ON su.id = o.supplier_id
@@ -643,7 +644,7 @@ export async function productValuationBasis(): Promise<Map<number, { rate: numbe
   )
   await latest(
     // An MT line under ₹1,000 is a per-KG figure typed on it (RPS-4C at 134) — skipped, not guessed at.
-    `SELECT s.product_id AS pid, s.rate FROM sales s
+    `SELECT s.product_id AS pid, s.rate, s.id AS src_id, s.company_id AS src_company_id FROM sales s
        JOIN products p ON p.id = s.product_id
        LEFT JOIN customers cu ON cu.id = s.customer_id
       WHERE s.rate > 0 AND s.qty > 0 AND COALESCE(s.is_rate_adj, 0) = 0 AND s.return_supplier_id IS NULL AND COALESCE(s.sale_type, '') <> 'PACKED'

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, CheckCircle2, ChevronsUpDown, Circle, ExternalLink, Loader2 } from 'lucide-react'
+import { CheckCircle2, Circle, ExternalLink, Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { DatePicker } from '@/components/ui/date-picker'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { formatDate, formatINR } from '@/lib/format'
 import { cn } from '@/lib/utils'
+import { colFilter, useColFilterStore } from '@/lib/colFilters'
 
 type Row = Record<string, unknown>
 const n = (v: unknown): number => Number(v) || 0
@@ -116,7 +117,27 @@ export function BankVerify({
       return sort.dir === 'asc' ? c : -c
     })
   }, [rows, q, kind, bank, refs, sort])
-  const total = useMemo(() => shown.reduce((t, r) => t + n(r.amount), 0), [shown])
+  // Excel-style funnel (and sort) on every column, over what the switches above leave.
+  const colF = useColFilterStore()
+  const cf = colFilter(colF, 'bankverify', shown, [
+    { key: 'date', get: (r) => formatDate(String(r.entry_date)), sort: 'num' },
+    { key: 'voucher', get: (r) => String(r.code || r.vch_no || `#${String(r.id)}`) },
+    { key: 'type', get: (r) => (String(r.vch_type) === 'PAYMENT' ? 'Payment' : String(r.vch_type) === 'RECEIPT' ? 'Receipt' : String(r.vch_type || '')) },
+    { key: 'bank', get: (r) => r.bank || '' },
+    { key: 'party', get: (r) => ((r.parties as Row[]) || []).map((p) => String(p.name || '')) },
+    {
+      key: 'ref',
+      get: (r) => {
+        const ps = ((r.parties as Row[]) || []).filter((p) => p.billwise)
+        if (!ps.length) return 'Not bill-wise'
+        return ps.flatMap((p) => (((p.refs as Row[]) || []).length ? ((p.refs as Row[]) || []).map((x) => `Agst ${String(x.ref)}`) : ['On Account — no Agst Ref']))
+      }
+    },
+    { key: 'amount', get: (r) => formatINR(n(r.amount)), sort: 'num' },
+    { key: 'status', get: (r) => (r.done ? `Done · ${String(r.verified_by || '')}` : 'To verify') }
+  ])
+  const list = cf.rows
+  const total = useMemo(() => list.reduce((t, r) => t + n(r.amount), 0), [list])
   // Back at the voucher you left from: the scroll is put back once the list is in.
   const restored = useRef(false)
   useEffect(() => {
@@ -135,19 +156,6 @@ export function BankVerify({
       setBusy(null)
     }
   }
-  const th = (key: SortKey, label: string, right = false): React.JSX.Element => (
-    <th className={cn('px-3 py-2.5', right ? 'text-right' : 'text-left')}>
-      <button
-        type="button"
-        onClick={() => setSort((s) => (s.key === key ? { key, dir: s.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: key === 'amount' ? 'desc' : 'asc' }))}
-        className={cn('inline-flex items-center gap-1 uppercase', sort.key === key && 'text-[#C7F03F]')}
-        title={`Sort by ${label.toLowerCase()}`}
-      >
-        {label}
-        {sort.key === key ? sort.dir === 'asc' ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" /> : <ChevronsUpDown className="h-3 w-3 opacity-50" />}
-      </button>
-    </th>
-  )
   const seg = <T extends string>(val: T, set: (v: T) => void, opts: [T, string][]): React.JSX.Element => (
     <div className="flex flex-none overflow-hidden rounded-[7px] border border-[#C3D2C6]">
       {opts.map(([k, label]) => (
@@ -197,7 +205,7 @@ export function BankVerify({
           </div>
         </div>
         <span className="ml-auto text-[11.5px] font-semibold text-[#5A6B62]">
-          {rows ? `${shown.length} voucher${shown.length === 1 ? '' : 's'} · ${formatINR(total)}` : ''}
+          {rows ? `${list.length} voucher${list.length === 1 ? '' : 's'} · ${formatINR(total)}` : ''}
         </span>
       </div>
       <div className="flex flex-wrap items-center gap-3 rounded-[10px] border border-[#DCE7DB] bg-white px-4 py-2.5">
@@ -228,7 +236,7 @@ export function BankVerify({
           placeholder="Voucher, bank, party, narration"
           className="h-8 min-w-[220px] flex-1 rounded-[7px] border border-[#C3D2C6] px-3 text-[12.5px] font-semibold"
         />
-        {(kind !== 'all' || refs !== 'all' || bank || q) && (
+        {(kind !== 'all' || refs !== 'all' || bank || q || cf.active > 0) && (
           <button
             type="button"
             onClick={() => {
@@ -236,6 +244,7 @@ export function BankVerify({
               setRefs('all')
               setBank('')
               setQ('')
+              cf.clear()
             }}
             className="text-[11.5px] font-extrabold uppercase text-[#1B4E82] hover:underline"
           >
@@ -252,23 +261,39 @@ export function BankVerify({
           <table className="w-full min-w-[1000px] text-[12.5px]">
             <thead className="sticky top-0 z-10 bg-[#0B3D2E] text-[10px] font-extrabold uppercase tracking-[.1em] text-[#DCEFE4]">
               <tr>
-                {th('date', 'Date')}
-                {th('voucher', 'Voucher')}
-                {th('bank', 'Bank')}
-                {th('party', 'Party · Agst Ref')}
-                {th('amount', 'Amount', true)}
-                <th className="px-3 py-2.5 text-right">Status</th>
+                <th className="px-3 py-2.5 text-left">{cf.head('date', 'Date', { onDark: true })}</th>
+                <th className="px-3 py-2.5 text-left">
+                  <div className="flex flex-col gap-0.5">
+                    {cf.head('voucher', 'Voucher', { onDark: true })}
+                    {cf.head('type', 'Type', { onDark: true })}
+                  </div>
+                </th>
+                <th className="px-3 py-2.5 text-left">{cf.head('bank', 'Bank', { onDark: true })}</th>
+                <th className="px-3 py-2.5 text-left">
+                  <div className="flex items-center gap-3">
+                    {cf.head('party', 'Party', { onDark: true })}
+                    {cf.head('ref', 'Agst Ref', { onDark: true })}
+                  </div>
+                </th>
+                <th className="px-3 py-2.5 text-right">{cf.head('amount', 'Amount', { onDark: true, align: 'end' })}</th>
+                <th className="px-3 py-2.5 text-right">{cf.head('status', 'Status', { onDark: true, align: 'end' })}</th>
               </tr>
             </thead>
             <tbody>
-              {shown.map((r) => (
+              {list.map((r) => (
                 <tr key={String(r.id)} className={cn('border-t border-[#EFF3EE] align-top', !!r.done && 'bg-[#F6FBF7]')}>
                   <td className="whitespace-nowrap px-3 py-2 font-semibold tabular-nums">{formatDate(String(r.entry_date))}</td>
                   <td className="whitespace-nowrap px-3 py-2">
-                    <button type="button" onClick={() => onOpen(n(r.id))} className="flex items-center gap-1 font-extrabold text-[#1B4E82] hover:underline" title="Open the voucher — set its Agst Ref (bill-wise) there">
+                    {/* Payment in red, receipt in green. */}
+                    <button
+                      type="button"
+                      onClick={() => onOpen(n(r.id))}
+                      className={cn('flex items-center gap-1 font-extrabold hover:underline', String(r.vch_type) === 'PAYMENT' ? 'text-[#B3261E]' : String(r.vch_type) === 'RECEIPT' ? 'text-[#0B6B45]' : 'text-[#1B4E82]')}
+                      title="Open the voucher — set its Agst Ref (bill-wise) there"
+                    >
                       {String(r.code || r.vch_no || `#${String(r.id)}`)} <ExternalLink className="h-3 w-3" />
                     </button>
-                    <div className="text-[10.5px] font-bold uppercase text-[#5A6B62]">{String(r.vch_type)}</div>
+                    <div className={cn('text-[10.5px] font-bold uppercase', String(r.vch_type) === 'PAYMENT' ? 'text-[#B3261E]/80' : String(r.vch_type) === 'RECEIPT' ? 'text-[#0B6B45]/80' : 'text-[#5A6B62]')}>{String(r.vch_type)}</div>
                   </td>
                   <td className="max-w-[220px] px-3 py-2 text-[11.5px] font-semibold text-[#33473E]">{String(r.bank || '')}</td>
                   <td className="px-3 py-2">
@@ -319,7 +344,7 @@ export function BankVerify({
                   </td>
                 </tr>
               ))}
-              {shown.length === 0 && (
+              {list.length === 0 && (
                 <tr>
                   <td colSpan={6} className="px-3 py-10 text-center font-semibold text-[#5A6B62]">
                     {state === 'pending' ? 'Nothing left to verify here.' : 'No bank voucher here.'}

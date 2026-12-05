@@ -3965,7 +3965,7 @@ const DAY_SECTIONS: Array<{ key: string; title: string; cats: string[] }> = [
 // computed book stock to see the difference (for tally / reconciliation). Split
 // into two owners — Raw/Intermediate and Finished — each with its own protected
 // Excel download/upload; actual value = actual qty × weighted-average cost.
-function DayClose(): React.JSX.Element {
+function DayClose({ onOpenRecord }: { onOpenRecord?: (target: 'orders' | 'sales', id: number, from?: { companyId?: number }) => void }): React.JSX.Element {
   const [date, setDate] = useState(todayISO())
   // The sheet is one day by nature — you cannot type a week's count into it —
   // so a range cannot narrow the sheet. What a range IS good for is the run of
@@ -4302,6 +4302,7 @@ function DayClose(): React.JSX.Element {
               actualValueOf={actualValueOf}
               diffOf={diffOf}
               totalOf={totalOf}
+              onOpenRecord={onOpenRecord}
             />
           </TabsContent>
         ))}
@@ -4329,7 +4330,8 @@ function DayCloseSection({
   rateOf,
   actualValueOf,
   diffOf,
-  totalOf
+  totalOf,
+  onOpenRecord
 }: {
   section: { key: string; title: string; cats: string[] }
   date: string
@@ -4341,6 +4343,7 @@ function DayCloseSection({
   actualValueOf: (r: Row) => number
   diffOf: (r: Row) => number
   totalOf: (r: Row) => number
+  onOpenRecord?: (target: 'orders' | 'sales', id: number, from?: { companyId?: number }) => void
 }): React.JSX.Element {
   const fileRef = useRef<HTMLInputElement>(null)
 
@@ -4571,6 +4574,16 @@ function DayCloseSection({
                     </TableCell>
                     <TableCell className={cn('py-1.5 text-right text-[13px] tabular-nums text-muted-foreground', __WEB__ && cn(SK_NUM, SK_BRULE, SK_BOPEN, '!font-medium !text-[#5A6B62]'))}>{r.rate_basis === 'wip' ? (
                         <span title="Intermediate — work in progress is not valued" className="text-[11px] italic text-[#8FA79B]">not valued</span>
+                      ) : rateOf(r) && r.rate_src_id && onOpenRecord && (r.rate_basis === 'purchase' || r.rate_basis === 'sale') ? (
+                        // Opens the invoice the rate was read off.
+                        <button
+                          type="button"
+                          onClick={() => onOpenRecord(r.rate_basis === 'purchase' ? 'orders' : 'sales', Number(r.rate_src_id), { companyId: Number(r.rate_src_company_id) || undefined })}
+                          title={`Open the ${r.rate_basis === 'purchase' ? 'purchase' : 'sale'} this rate is from`}
+                          className="tabular-nums underline decoration-[#C3D2C6] decoration-dotted underline-offset-[3px] hover:text-[#1B4E82] hover:decoration-[#1B4E82]"
+                        >
+                          {formatNum(rateOf(r))}
+                        </button>
                       ) : rateOf(r) ? (
                         formatNum(rateOf(r))
                       ) : (
@@ -8877,7 +8890,7 @@ function DrawnFromCard({
   )
 }
 
-export function Stock({ onCompanyChange }: { onCompanyChange?: (id: string) => void }): React.JSX.Element {
+export function Stock({ onCompanyChange, onOpenRecord }: { onCompanyChange?: (id: string) => void; onOpenRecord?: (target: 'orders' | 'sales', id: number, from?: { companyId?: number }) => void }): React.JSX.Element {
   const isMobile = useIsMobile()
   const [stockGroup, setStockGroup] = useState<'book' | 'actual'>(() =>
     peekPageIntent('stock') ? 'book' : readStockView('group', ['book', 'actual'] as const, 'book')
@@ -9357,7 +9370,7 @@ export function Stock({ onCompanyChange }: { onCompanyChange?: (id: string) => v
             <Transfers />
           </TabsContent>
           <TabsContent value="dayclose" className="mt-6">
-            <DayClose />
+            <DayClose onOpenRecord={onOpenRecord} />
           </TabsContent>
         </Tabs>
         )}

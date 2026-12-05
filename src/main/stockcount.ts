@@ -43,6 +43,9 @@ export async function stockCountSheet(date: string): Promise<Row[]> {
       book_qty: l.stock,
       rate,
       rate_basis,
+      // The invoice the rate was read off — the sheet opens it on a click.
+      rate_src_id: rate_basis === 'purchase' || rate_basis === 'sale' ? basis.get(Number(l.id))?.src_id ?? null : null,
+      rate_src_company_id: rate_basis === 'purchase' || rate_basis === 'sale' ? basis.get(Number(l.id))?.src_company_id ?? null : null,
       book_value: (Number(l.stock) || 0) * rate,
       actual_qty: actualQty,
       actual_value: actualQty != null ? actualQty * rate : null,
