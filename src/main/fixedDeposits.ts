@@ -104,12 +104,14 @@ function accruedToday(fd: Row): number {
 // A lien is in force until released by hand or its LC is finished.
 function lienState(l: Row): { active: boolean; released_on: string | null; why: string } {
   if (l.released_date) return { active: false, released_on: iso(l.released_date), why: 'released' }
+  // Its LC was deleted: nothing is held any more.
+  if (l.lc_row_id == null) return { active: false, released_on: null, why: 'LC deleted' }
   if (String(l.lc_workflow || '') === 'rejected') return { active: false, released_on: null, why: 'LC rejected' }
   if (l.lc_closed) return { active: false, released_on: iso(l.lc_closed), why: 'LC closed' }
   return { active: true, released_on: null, why: '' }
 }
 
-const LIEN_SQL = `SELECT f.*, l.lc_no, l.bank AS lc_bank, l.amount AS lc_amount, l.expiry_date AS lc_maturity,
+const LIEN_SQL = `SELECT f.*, l.id AS lc_row_id, l.lc_no, l.bank AS lc_bank, l.amount AS lc_amount, l.expiry_date AS lc_maturity,
                          l.preclosed_date AS lc_closed, l.workflow_status AS lc_workflow, l.margin_pct AS lc_margin_pct,
                          ROUND(CASE WHEN COALESCE(l.margin_pct, 0) > 0 THEN l.amount * l.margin_pct / 100 +
                            COALESCE((SELECT SUM(p.amount * (p.margin_pct - COALESCE(l.margin_pct, 0)) / 100) FROM lc_parts p
@@ -225,12 +227,17 @@ export async function reopenFd(id: number): Promise<{ id: number }> {
   return { id: n(id) }
 }
 
-/** Delete an FD recorded by mistake — refused while it secures an LC. */
+/**
+ * Delete an FD recorded by mistake, with its liens (a lien is a record only —
+ * it posts nothing). Refused only when an LC repayment / preclosure already
+ * settled one of its liens: undo that first, as for the lien itself.
+ */
 export async function deleteFd(id: number): Promise<{ id: number }> {
   return withDbTransaction(async () => {
     const fd = (await listFds()).find((x) => n(x.id) === n(id))
     if (!fd) throw new Error('That FD no longer exists')
-    if (n(fd.lien_amount) > 0.004) throw new Error(`${fd.fd_no} still secures an LC — release the lien first`)
+    const settled = (fd.liens as Row[]).find((l) => l.repayment_id != null)
+    if (settled) throw new Error(`${fd.fd_no}'s lien on ${settled.lc_no || 'an LC'} was settled by that LC's repayment / preclosure — undo that first`)
     await getClient().execute({ sql: 'DELETE FROM fd_liens WHERE fd_id = ?', args: [n(id)] })
     await getClient().execute({ sql: 'DELETE FROM fixed_deposits WHERE id = ?', args: [n(id)] })
     return { id: n(id) }

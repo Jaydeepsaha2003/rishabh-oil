@@ -287,7 +287,7 @@ export function FixedDeposits({ lcs, onCount, onOpenLc }: { lcs: Row[]; onCount?
                         </span>
                       </td>
                       <td className="max-w-[220px] border-r border-[#EEF3EE] px-3 py-3.5">
-                        <div className="truncate font-bold text-[#0A1F17]">{String(f.bank)}</div>
+                        <BankName bank={f.bank} />
                         {f.note && <div className="truncate text-[11px] text-[#7A8C82]">{String(f.note)}</div>}
                       </td>
                       <td className="whitespace-nowrap px-3 py-3.5 tabular-nums">
@@ -378,7 +378,7 @@ export function FixedDeposits({ lcs, onCount, onOpenLc }: { lcs: Row[]; onCount?
                                 icon: Trash2,
                                 danger: true,
                                 onClick: () => {
-                                  if (window.confirm(`Delete ${f.fd_no}? Its lien history goes with it.`)) void act(() => window.api.fd.remove(id), `${f.fd_no} deleted`)
+                                  if (window.confirm(deleteAsk(f))) void act(() => window.api.fd.remove(id), `${f.fd_no} deleted`)
                                 }
                               }
                             ]}
@@ -651,7 +651,7 @@ export function FdMobile({ lcs, onData }: { lcs: Row[]; onData?: (list: Row[]) =
                   </div>
                   <div className="mt-1.5 flex items-end justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="truncate text-[12.5px] font-bold text-[#0A1F17]">{String(f.bank)}</div>
+                      <BankName bank={f.bank} className="text-[12.5px]" />
                       <div className="mt-0.5 flex items-center gap-1.5 text-[11px] font-semibold tabular-nums text-[#5A6B62]">
                         matures {formatDate(String(f.maturity_date))} <DaysChip fd={f} />
                       </div>
@@ -752,7 +752,7 @@ export function FdMobile({ lcs, onData }: { lcs: Row[]; onData?: (list: Row[]) =
                       )}
                       <button
                         type="button"
-                        onClick={() => window.confirm(`Delete ${f.fd_no}? Its lien history goes with it.`) && void act(() => window.api.fd.remove(id), `${f.fd_no} deleted`)}
+                        onClick={() => window.confirm(deleteAsk(f)) && void act(() => window.api.fd.remove(id), `${f.fd_no} deleted`)}
                         className="flex h-10 flex-col items-center justify-center rounded-[6px] border border-[#F0C9C4] bg-white text-[10.5px] font-extrabold text-[#B3261E]"
                       >
                         <Trash2 className="h-4 w-4" /> Delete
@@ -811,6 +811,29 @@ export function FdMobile({ lcs, onData }: { lcs: Row[]; onData?: (list: Row[]) =
       )}
     </div>
   )
+}
+
+/** The FD's bank in full — "YES BANK LTD (0487846...)" read as the bank, then its account no. */
+function BankName({ bank, className }: { bank: unknown; className?: string }): JSX.Element {
+  const full = String(bank || '')
+  const m = full.match(/^(.*?)\s*\(([^()]*)\)\s*$/)
+  const name = m ? m[1] : full
+  const ac = m ? m[2] : ''
+  return (
+    <div title={full} className="min-w-0">
+      <div className="text-[9.5px] font-extrabold uppercase tracking-[.08em] text-[#8CA396]">FD bank</div>
+      <div className={cn('break-words font-bold leading-snug text-[#0A1F17]', className)}>{name}</div>
+      {ac && <div className="text-[11px] font-semibold tabular-nums text-[#5A6B62]">A/c {ac}</div>}
+    </div>
+  )
+}
+
+/** Delete confirmation — names the LCs whose liens go with the FD. */
+function deleteAsk(f: Row): string {
+  const lcs = (f.liens as Row[]).filter((l) => l.active).map((l) => String(l.lc_no || `LC #${l.lc_id}`))
+  return lcs.length
+    ? `${f.fd_no} is held against ${lcs.join(', ')}. Delete it anyway? Its liens are removed with it.`
+    : `Delete ${f.fd_no}? Its lien history goes with it.`
 }
 
 /** Add or edit an FD. Banks are offered from the LCs' banks and the company's own bank ledgers. */
