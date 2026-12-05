@@ -3937,7 +3937,6 @@ Its bank voucher is removed too.`)) return
                             <div>
                               <div className={cn('flex items-center gap-1.5', __WEB__ && 'whitespace-nowrap')}>
                                 <span className={cn('font-semibold', !r.bd_no && 'italic text-muted-foreground', __WEB__ && 'doc-ref !text-[12.5px] !font-bold !text-[#0A1F17]')}>{r.bd_no || 'No BD no'}</span>
-                                {allCos && <CompanyTag id={r.company_id} name={r.company_name} className="ml-1" />}
                                 <RefundDueChip tot={bdRefundTot[String(r.id)]} />
                                 <FinChip type={r.finance_type} />
                                 {/* Payment-IN at a glance, beside the side of
@@ -4019,6 +4018,12 @@ Its bank voucher is removed too.`)) return
                                   ''
                                 )}
                               </div>
+                              {/* Whose book it is — on its own last line, under the NBFC. */}
+                              {allCos && (
+                                <div className="mt-1">
+                                  <CompanyTag id={r.company_id} name={r.company_name} />
+                                </div>
+                              )}
                             </div>
                           </div>
                         </TableCell>

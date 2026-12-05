@@ -4327,10 +4327,14 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
                                   {__WEB__ && (
                                     <div className="mt-[3px] flex flex-wrap items-center gap-1.5 [&>span]:!rounded-[2px]">
                                       {currentStageBadge(l)}
-                                      {/* Beside the state, not the LC no: there it ran into the Supplier column. */}
-                                      {allCos && <CompanyTag id={l.company_id} name={l.company_name} />}
                                       <ClosureBadge l={l} />
                                       <RefundDueChip tot={lcRefundTot[String(l.id)]} />
+                                    </div>
+                                  )}
+                                  {/* Whose book it is — on its own last line, under the state. */}
+                                  {__WEB__ && allCos && (
+                                    <div className="mt-1">
+                                      <CompanyTag id={l.company_id} name={l.company_name} />
                                     </div>
                                   )}
                                 </div>
