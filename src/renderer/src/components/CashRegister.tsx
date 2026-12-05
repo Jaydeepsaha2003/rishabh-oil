@@ -107,6 +107,8 @@ export function CashRegister({
   const [linkFor, setLinkFor] = useState<Row | null>(null)
   // A TOKEN paid right on the receipt's part tile: which part, its date and amount.
   const [pay, setPay] = useState<{ at: string; date: string; amount: string } | null>(null)
+  // THE PAYMENTS WINDOW of one receipt: received on one side, paid out of it on the other.
+  const [payFor, setPayFor] = useState<number | null>(null)
   // All, or only cash in (Dr) / cash out (Cr).
   const [side, setSide] = useState<'all' | 'dr' | 'cr'>('all')
   // WHERE FROM · WHERE TO: cash in and cash out added up by party / area.
@@ -321,7 +323,7 @@ export function CashRegister({
     }
   }
 
-  const GRID = '28px 108px minmax(190px,1.3fr) minmax(170px,1.1fr) 136px 136px 100px minmax(180px,1fr) 156px 72px'
+  const GRID = '28px 108px minmax(190px,1.3fr) minmax(170px,1.1fr) 136px 136px 100px minmax(180px,1fr) 156px 150px'
   const tab = (on: boolean): string =>
     cn('flex h-8 items-center gap-1.5 rounded-[6px] px-3 text-[12px] font-extrabold transition-colors', on ? 'bg-[#0B3D2E] text-white shadow-sm' : 'text-[#33473E] hover:bg-[#EEF4EC]')
   const pill = (on: boolean): string => cn('rounded-[5px] px-1.5 text-[10.5px] font-extrabold tabular-nums', on ? 'bg-white/15 text-[#C7F03F]' : 'bg-[#EEF3EC] text-[#5A6B62]')
@@ -580,7 +582,7 @@ export function CashRegister({
                       {!!r.against && (
                         <span
                           className="mt-0.5 inline-block max-w-full truncate rounded-[3px] border border-[#C6DAF0] bg-[#F4F8FD] px-1.5 text-[10px] font-bold text-[#1B4E82]"
-                          title={`Paid against ${String(r.against.part)}'s part of the cash received on ${formatDate(String(r.against.entry_date))} from ${String(r.against.from || '')}`}
+                          title={`Paid ${r.against.part ? `against ${String(r.against.part)}'s part of` : 'out of'} the cash received on ${formatDate(String(r.against.entry_date))} from ${String(r.against.from || '')}`}
                         >
                           Against {String(r.against.from || '')} · {formatDate(String(r.against.entry_date))}
                         </span>
@@ -632,6 +634,20 @@ export function CashRegister({
                   </span>
                   <span className={cn('px-2 text-right font-extrabold tabular-nums', bal >= 0 ? 'text-[#0A1F17]' : 'text-[#B3261E]')}>{drcr(bal)}</span>
                   <span className="sticky right-0 flex items-center justify-end gap-0.5 self-stretch bg-inherit px-2 shadow-[-6px_0_8px_-6px_rgba(10,31,23,.18)]">
+                    {r.side === 'dr' && (
+                      <button
+                        type="button"
+                        onClick={() => setPayFor(id)}
+                        title={`Payments out of this receipt · ${formatINR(n(r.paid_total))} paid · ${formatINR(n(r.left_total))} left`}
+                        className={cn(
+                          'mr-1 flex h-6 items-center gap-1 rounded-[4px] border px-2 text-[10.5px] font-extrabold',
+                          n(r.left_total) > 0.004 ? 'border-[#F0C2BE] bg-[#FDF3F2] text-[#B3261E] hover:bg-[#FBE5E3]' : 'border-[#BFDCC9] bg-[#EEF7F0] text-[#0B6B45]'
+                        )}
+                      >
+                        <ArrowLeftRight className="h-3 w-3" /> Payments
+                        {(r.payments as Row[]).length > 0 && <span className="rounded-[3px] bg-white/70 px-1">{(r.payments as Row[]).length}</span>}
+                      </button>
+                    )}
                     {rights.edit && (
                       <button type="button" onClick={() => edit(r)} title="Edit" aria-label="Edit" className="rounded p-1 text-[#33473E] hover:bg-[#E6F0E8]">
                         <Pencil className="h-3.5 w-3.5" />
@@ -740,6 +756,17 @@ export function CashRegister({
         </div>
       </div>
 
+      {payFor !== null && rows.some((x) => n(x.id) === payFor) && (
+        <PaymentsWindow
+          receipt={rows.find((x) => n(x.id) === payFor) as Row}
+          companyId={companyId}
+          partyNames={partyNames}
+          canAdd={rights.create}
+          canDelete={rights.delete}
+          reload={load}
+          onClose={() => setPayFor(null)}
+        />
+      )}
       {form && <EntryDialog form={form} setForm={setForm} busy={busy} onSave={save} partyNames={partyNames} companyId={companyId} />}
       {linkFor && (
         <LinkDialog
@@ -1120,5 +1147,286 @@ function PartyInput({ value, onChange, names, className, placeholder }: { value:
         </div>
       )}
     </div>
+  )
+}
+
+/**
+ * PAYMENTS WINDOW: one receipt of cash. Left — what was received (and its
+ * parties' parts, each with paid / left). Right — every payment made out of it,
+ * and a line to add the next one. A payment is a cash-out entry against the
+ * receipt (or one party's part of it); it can never pass what is left.
+ */
+function PaymentsWindow({
+  receipt: r,
+  companyId,
+  partyNames,
+  canAdd,
+  canDelete,
+  reload,
+  onClose
+}: {
+  receipt: Row
+  companyId?: number
+  partyNames: string[]
+  canAdd: boolean
+  canDelete: boolean
+  reload: () => Promise<void>
+  onClose: () => void
+}): React.JSX.Element {
+  const parts = r.splits as Row[]
+  const pays = (r.payments as Row[]) || []
+  const received = n(r.amount)
+  const paid = n(r.paid_total)
+  const left = n(r.left_total)
+  const blank = (): { date: string; party_name: string; party: string; part: string; amount: string; narration: string } => ({
+    date: todayISO(),
+    party_name: '',
+    party: '',
+    part: '',
+    amount: '',
+    narration: ''
+  })
+  const [f, setF] = useState(blank)
+  const [busy, setBusy] = useState(false)
+  const [names, setNames] = useState<string[]>([])
+  useEffect(() => {
+    window.api.cashRegister
+      .parties({ companyId })
+      .then(setNames)
+      .catch(() => undefined)
+  }, [companyId])
+  const partLeft = (key: string): number => {
+    const p = parts.find((x) => String(x.key) === key)
+    return p ? n(p.left) : left
+  }
+  const room = f.part ? Math.min(partLeft(f.part), left) : left
+  const add = async (): Promise<void> => {
+    const amt = n(f.amount)
+    if (!(amt > 0)) return void toast.error('Enter the amount paid.')
+    if (!f.party_name.trim() && !f.party) return void toast.error('Type who it was paid to, or choose a ledger.')
+    setBusy(true)
+    try {
+      await window.api.cashRegister.create({
+        company_id: companyId,
+        entry_date: f.date,
+        party: f.party,
+        party_name: f.party_name,
+        side: 'cr',
+        amount: amt,
+        narration: f.narration,
+        splits: [],
+        against_cash_id: n(r.id),
+        against_part: f.part || null
+      })
+      toast.success(`Paid ${formatINR(amt)} to ${f.party_name || f.party}`)
+      setF({ ...blank(), date: f.date })
+      await reload()
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const del = async (p: Row): Promise<void> => {
+    if (!window.confirm(`Delete the payment of ${formatINR(n(p.amount))} to ${p.party_name || p.party} on ${formatDate(String(p.entry_date))}?`)) return
+    setBusy(true)
+    try {
+      await window.api.cashRegister.remove(n(p.id))
+      toast.success('Payment deleted')
+      await reload()
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const inp = 'h-9 w-full rounded-[6px] border border-[#DCE6DC] bg-white px-2.5 text-[13px] outline-none focus:border-[#B3261E] focus:ring-2 focus:ring-[#B3261E]/10'
+  const enter = (e: React.KeyboardEvent): void => {
+    if (e.key === 'Enter' && !busy) {
+      e.preventDefault()
+      void add()
+    }
+  }
+  return (
+    <Dialog open onOpenChange={(o) => !o && !busy && onClose()}>
+      <DialogContent className="flex max-h-[94dvh] w-[96vw] max-w-[1100px] flex-col gap-0 p-0">
+        <DialogHeader className="border-b border-[#EEF3EE] px-5 py-3.5">
+          <DialogTitle className="flex flex-wrap items-center gap-2 text-[15px] font-extrabold">
+            <ArrowLeftRight className="h-4 w-4 text-[#0B6B45]" /> Cash received &amp; paid out
+            <span className="text-[12px] font-semibold text-[#5A6B62]">
+              {String(r.party_name || r.party)} · {formatDate(String(r.entry_date))}
+            </span>
+          </DialogTitle>
+        </DialogHeader>
+        {/* Received · Paid · Left */}
+        <div className="grid grid-cols-3 border-b border-[#EEF3EE] text-center">
+          {[
+            { k: 'Received', v: received, c: 'text-[#0B6B45]' },
+            { k: 'Paid out', v: paid, c: 'text-[#B3261E]' },
+            { k: left > 0.004 ? 'Left in hand' : 'Settled', v: left, c: left > 0.004 ? 'text-[#8A5300]' : 'text-[#0B6B45]' }
+          ].map((x, i) => (
+            <div key={x.k} className={cn('px-4 py-2.5', i && 'border-l border-[#EEF3EE]')}>
+              <div className={cap}>{x.k}</div>
+              <div className={cn('text-[18px] font-extrabold tabular-nums', x.c)}>{formatINR(x.v)}</div>
+            </div>
+          ))}
+        </div>
+        <div className="grid min-h-0 flex-1 overflow-y-auto md:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+          {/* LEFT: RECEIVED */}
+          <div className="border-b border-[#EEF3EE] bg-[#F7FBF8] p-4 md:border-b-0 md:border-r">
+            <div className="mb-2 flex items-center gap-1.5 text-[12px] font-extrabold text-[#0B6B45]">
+              <ArrowDownLeft className="h-4 w-4" /> Received
+            </div>
+            <div className="rounded-[8px] border border-[#CFE8D7] bg-white px-3 py-2.5">
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="truncate text-[13px] font-extrabold text-[#0A1F17]">{String(r.party_name || r.party)}</span>
+                <span className="text-[14px] font-extrabold tabular-nums text-[#0B6B45]">{formatINR(received)}</span>
+              </div>
+              <div className="text-[11px] font-semibold text-[#7A8C82]">
+                {formatDate(String(r.entry_date))}
+                {r.party && r.party_name ? ` · ${String(r.party)}` : ''}
+                {r.narration ? ` · ${String(r.narration)}` : ''}
+              </div>
+            </div>
+            {parts.length > 0 && (
+              <div className="mt-3 flex flex-col gap-1.5">
+                <div className={cap}>Parties&apos; parts</div>
+                {parts.map((p) => (
+                  <div key={String(p.key)} className="rounded-[6px] border border-[#E4ECE3] bg-white px-3 py-2">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate text-[12px] font-extrabold text-[#0A1F17]">{p.name}</span>
+                        {p.branch && <span className="rounded-[2px] bg-[#EEF3EC] px-1 text-[9px] font-extrabold text-[#5A6B62]">{p.branch}</span>}
+                      </span>
+                      <span className="text-[12.5px] font-bold tabular-nums text-[#33473E]">{formatINR(n(p.amount))}</span>
+                    </div>
+                    <div className="mt-0.5 flex justify-between text-[10.5px] font-semibold tabular-nums">
+                      <span className="text-[#B3261E]">Paid {formatINR(n(p.paid))}</span>
+                      <span className={n(p.left) > 0.004 ? 'text-[#8A5300]' : 'text-[#0B6B45]'}>{n(p.left) > 0.004 ? `Left ${formatINR(n(p.left))}` : 'Settled'}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* RIGHT: PAID OUT */}
+          <div className="flex min-w-0 flex-col p-4">
+            <div className="mb-2 flex items-center gap-1.5 text-[12px] font-extrabold text-[#B3261E]">
+              <ArrowUpRight className="h-4 w-4" /> Payments
+              <span className="text-[11px] font-semibold text-[#7A8C82]">{pays.length}</span>
+            </div>
+            {canAdd && left > 0.004 && (
+              <div className="mb-3 rounded-[8px] border border-[#F2D5D1] bg-[#FDF7F6] p-3">
+                <div className="grid gap-2 sm:grid-cols-[132px_minmax(0,1fr)_140px]">
+                  <DatePicker value={f.date} onChange={(v) => setF({ ...f, date: v || '' })} className="h-9" />
+                  <div onKeyDown={enter}>
+                    <PartyInput value={f.party_name} onChange={(v) => setF({ ...f, party_name: v })} names={names} className={inp} placeholder="Paid to — party / place" />
+                  </div>
+                  <input
+                    inputMode="decimal"
+                    value={f.amount}
+                    onChange={(e) => setF({ ...f, amount: e.target.value.replace(/[^\d.]/g, '') })}
+                    onKeyDown={enter}
+                    placeholder={`Amount · ${formatINR(room)} left`}
+                    className={cn(inp, 'text-right font-bold tabular-nums')}
+                  />
+                </div>
+                <div className="mt-2 grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
+                  {parts.length > 0 ? (
+                    <Select value={f.part || '__all'} onValueChange={(v) => setF({ ...f, part: v === '__all' ? '' : v })}>
+                      <SelectTrigger className={cn(inp, 'text-left font-semibold normal-case [&>span]:text-left')}>
+                        <SelectValue placeholder="Out of the whole receipt" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__all">Out of the whole receipt</SelectItem>
+                        {parts
+                          .filter((p) => n(p.left) > 0.004)
+                          .map((p) => (
+                            <SelectItem key={String(p.key)} value={String(p.key)}>
+                              {`From ${String(p.name)}'s part · left ${formatINR(n(p.left))}`}
+                            </SelectItem>
+                          ))}
+                      </SelectContent>
+                    </Select>
+                  ) : (
+                    <Select value={f.party || ''} onValueChange={(v) => setF({ ...f, party: v })}>
+                      <SelectTrigger className={cn(inp, 'text-left font-semibold normal-case [&>span]:text-left')}>
+                        <SelectValue placeholder="Ledger (optional)" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {partyNames.map((p) => (
+                          <SelectItem key={p} value={p}>
+                            {p}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  )}
+                  <input value={f.narration} onChange={(e) => setF({ ...f, narration: e.target.value })} onKeyDown={enter} placeholder="Narration (optional)" className={inp} />
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void add()}
+                    className="flex h-9 items-center justify-center gap-1.5 rounded-[6px] bg-[#B3261E] px-4 text-[12.5px] font-extrabold text-white hover:bg-[#9A1F18] disabled:opacity-60"
+                  >
+                    <Plus className="h-4 w-4" /> Pay
+                  </button>
+                </div>
+              </div>
+            )}
+            {pays.length === 0 ? (
+              <div className="rounded-[8px] border border-dashed border-[#E4ECE3] py-8 text-center text-[12px] font-semibold text-[#7A8C82]">No payment made out of this receipt yet.</div>
+            ) : (
+              <div className="overflow-hidden rounded-[8px] border border-[#E4ECE3]">
+                <table className="w-full text-[12px]">
+                  <thead className="bg-[#FBFCFA] text-[9.5px] font-extrabold uppercase tracking-[.1em] text-[#5A6B62]">
+                    <tr className="border-b border-[#EEF3EE]">
+                      <th className="px-3 py-1.5 text-left">Date</th>
+                      <th className="px-3 py-1.5 text-left">Paid to</th>
+                      <th className="px-3 py-1.5 text-left">Narration</th>
+                      <th className="px-3 py-1.5 text-right">Amount</th>
+                      <th className="px-3 py-1.5 text-right">Left after</th>
+                      <th className="w-8" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(() => {
+                      let run = received
+                      return pays.map((p) => {
+                        run = r2(run - n(p.amount))
+                        return (
+                          <tr key={n(p.id)} className="border-b border-[#F2F5F2] last:border-0 hover:bg-[#FDF9F8]">
+                            <td className="whitespace-nowrap px-3 py-1.5 font-semibold tabular-nums">{formatDate(String(p.entry_date))}</td>
+                            <td className="max-w-[220px] px-3 py-1.5">
+                              <div className="truncate font-extrabold text-[#0A1F17]">{p.party_name || p.party}</div>
+                              {(p.part || (p.party && p.party_name)) && (
+                                <div className="truncate text-[10.5px] font-semibold text-[#7A8C82]">{[p.part ? `from ${String(p.part)}'s part` : '', p.party && p.party_name ? String(p.party) : ''].filter(Boolean).join(' · ')}</div>
+                              )}
+                            </td>
+                            <td className="max-w-[180px] truncate px-3 py-1.5 text-[#5A6B62]" title={String(p.narration || '')}>
+                              {p.narration || '—'}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-1.5 text-right font-extrabold tabular-nums text-[#B3261E]">{formatINR(n(p.amount))}</td>
+                            <td className="whitespace-nowrap px-3 py-1.5 text-right font-semibold tabular-nums text-[#5A6B62]">{formatINR(run)}</td>
+                            <td className="px-1 text-center">
+                              {canDelete && (
+                                <button type="button" disabled={busy} onClick={() => void del(p)} title="Delete this payment" aria-label="Delete this payment" className="rounded p-1 text-[#B3261E] hover:bg-[#FDECEA]">
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        )
+                      })
+                    })()}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
   )
 }
