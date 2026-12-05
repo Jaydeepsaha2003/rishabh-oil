@@ -36746,14 +36746,22 @@ async function checkAgainst(cid, v, selfId) {
   if (!v.against_cash_id) return;
   const head = toPlain40(await getClient().execute({ sql: "SELECT * FROM cash_register WHERE id = ?", args: [v.against_cash_id] }))[0];
   if (!head || n58(head.company_id) !== cid || head.side !== "dr") throw new Error("That received entry is no longer there.");
+  const paidMap = await paidOnParts([v.against_cash_id], selfId);
+  const paidAll = round228([...paidMap.values()].reduce((t, x) => t + x, 0));
+  const leftAll = round228(n58(head.amount) - paidAll);
+  if (v.amount - leftAll > 5e-3) throw new Error(`Only \u20B9${leftAll.toLocaleString("en-IN")} is left on this receipt (\u20B9${n58(head.amount).toLocaleString("en-IN")} received, \u20B9${paidAll.toLocaleString("en-IN")} paid).`);
+  if (!v.against_part) return;
   const part = splitsOf(head).find((p) => p.key === v.against_part);
   if (!part) throw new Error("That part of the received entry is no longer there.");
   const paid = (await paidOnParts([v.against_cash_id], selfId)).get(`${v.against_cash_id}|${part.key}`) || 0;
   const left = round228(n58(part.amount) - paid);
   if (v.amount - left > 5e-3) throw new Error(`Only \u20B9${left.toLocaleString("en-IN")} is left on ${part.name}'s part (\u20B9${n58(part.amount).toLocaleString("en-IN")}, \u20B9${paid.toLocaleString("en-IN")} paid).`);
 }
-async function checkPartsKept(id, splits) {
+async function checkPartsKept(id, splits, side, amount2) {
   const paid = await paidOnParts([id]);
+  const paidAll = round228([...paid.values()].reduce((t, x) => t + x, 0));
+  if (paidAll > 4e-3 && side && side !== "dr") throw new Error(`\u20B9${paidAll.toLocaleString("en-IN")} is paid against this receipt \u2014 it must stay cash in.`);
+  if (paidAll > 4e-3 && amount2 !== void 0 && paidAll - amount2 > 5e-3) throw new Error(`\u20B9${paidAll.toLocaleString("en-IN")} is paid against this receipt \u2014 its amount cannot go below that.`);
   const old = splitsOf(toPlain40(await getClient().execute({ sql: "SELECT splits FROM cash_register WHERE id = ?", args: [id] }))[0]);
   for (const p of old) {
     const got = paid.get(`${id}|${p.key}`) || 0;
@@ -36767,13 +36775,21 @@ async function listOpenCashParts(args = {}) {
   await ensure4();
   const cid = Number(args.companyId) || getActiveCompanyId();
   const heads = toPlain40(
-    await getClient().execute({ sql: `SELECT * FROM cash_register WHERE company_id = ? AND side = 'dr' AND splits IS NOT NULL ORDER BY entry_date DESC, id DESC`, args: [cid] })
+    await getClient().execute({ sql: `SELECT * FROM cash_register WHERE company_id = ? AND side = 'dr' ORDER BY entry_date DESC, id DESC`, args: [cid] })
   );
   const paid = await paidOnParts(heads.map((h) => n58(h.id)), n58(args.exceptId));
   const mine = n58(args.exceptId) ? toPlain40(await getClient().execute({ sql: "SELECT against_cash_id, against_part FROM cash_register WHERE id = ?", args: [n58(args.exceptId)] }))[0] : void 0;
   const out = [];
   for (const h of heads) {
-    for (const p of splitsOf(h)) {
+    const parts = splitsOf(h);
+    if (!parts.length) {
+      const got = round228([...paid.entries()].filter(([k]) => k.startsWith(`${n58(h.id)}|`)).reduce((t, [, x]) => t + x, 0));
+      const left = round228(n58(h.amount) - got);
+      const isMine = mine && n58(mine.against_cash_id) === n58(h.id);
+      if (left > 4e-3 || isMine) out.push({ cash_id: n58(h.id), key: "", name: h.party_name || h.party, amount: n58(h.amount), paid: got, left, entry_date: h.entry_date, from: h.party_name || h.party });
+      continue;
+    }
+    for (const p of parts) {
       if (!p.key) continue;
       const got = paid.get(`${n58(h.id)}|${p.key}`) || 0;
       const left = round228(n58(p.amount) - got);
@@ -36833,11 +36849,13 @@ async function listCashRegister(args = {}) {
   const ids = rows2.map((r) => n58(r.id));
   const tokens2 = ids.length ? toPlain40(
     await c.execute({
-      sql: `SELECT id, entry_date, amount, party_name, against_cash_id, against_part FROM cash_register
+      sql: `SELECT id, entry_date, amount, party, party_name, narration, against_cash_id, against_part FROM cash_register
                  WHERE against_cash_id IN (${ids.map(() => "?").join(",")}) ORDER BY entry_date, id`,
       args: ids
     })
   ) : [];
+  const paymentsOf = /* @__PURE__ */ new Map();
+  for (const t of tokens2) paymentsOf.set(n58(t.against_cash_id), [...paymentsOf.get(n58(t.against_cash_id)) || [], t]);
   const tokensOf = /* @__PURE__ */ new Map();
   for (const t of tokens2) {
     const k = `${n58(t.against_cash_id)}|${String(t.against_part)}`;
@@ -36857,8 +36875,19 @@ async function listCashRegister(args = {}) {
       });
       const ah = r.against_cash_id ? headOf.get(n58(r.against_cash_id)) : void 0;
       const ap = ah ? splitsOf(ah).find((p) => p.key === r.against_part) : void 0;
-      const against = ah ? { cash_id: n58(ah.id), entry_date: ah.entry_date, from: ah.party_name || ah.party, part: ap?.name || "(part removed)" } : null;
-      return { ...r, amount: n58(r.amount), splits: withPaid, links: byCash.get(n58(r.id)) || [], against };
+      const against = ah ? { cash_id: n58(ah.id), entry_date: ah.entry_date, from: ah.party_name || ah.party, part: r.against_part ? ap?.name || "(part removed)" : null } : null;
+      const payments = (paymentsOf.get(n58(r.id)) || []).map((t) => ({
+        id: n58(t.id),
+        entry_date: t.entry_date,
+        amount: n58(t.amount),
+        party: t.party,
+        party_name: t.party_name,
+        narration: t.narration,
+        part_key: t.against_part || null,
+        part: t.against_part ? splits.find((p) => p.key === t.against_part)?.name || "(part removed)" : null
+      }));
+      const paid_total = round228(payments.reduce((t, x) => t + x.amount, 0));
+      return { ...r, amount: n58(r.amount), splits: withPaid, links: byCash.get(n58(r.id)) || [], against, payments, paid_total, left_total: round228(n58(r.amount) - paid_total) };
     })
   };
 }
@@ -36881,7 +36910,7 @@ async function updateCashEntry(id, values) {
   const head = toPlain40(await getClient().execute({ sql: "SELECT company_id FROM cash_register WHERE id = ?", args: [Number(id)] }))[0];
   if (!head) throw new Error("That cash entry is no longer there.");
   if (v.against_cash_id === Number(id)) throw new Error("An entry cannot be paid against itself.");
-  await checkPartsKept(Number(id), v.side === "dr" ? v.splits : []);
+  await checkPartsKept(Number(id), v.side === "dr" ? v.splits : [], v.side, v.amount);
   await checkAgainst(n58(head.company_id), v, Number(id));
   await getClient().execute({
     sql: `UPDATE cash_register SET entry_date = ?, party = ?, party_name = ?, side = ?, amount = ?, narration = ?, splits = ?, against_cash_id = ?, against_part = ?, updated_at = datetime('now') WHERE id = ?`,
