@@ -105,6 +105,8 @@ export function CashRegister({
   const [form, setForm] = useState<Form | null>(null)
   const [busy, setBusy] = useState(false)
   const [linkFor, setLinkFor] = useState<Row | null>(null)
+  // A TOKEN paid right on the receipt's part tile: which part, its date and amount.
+  const [pay, setPay] = useState<{ at: string; date: string; amount: string } | null>(null)
   // All, or only cash in (Dr) / cash out (Cr).
   const [side, setSide] = useState<'all' | 'dr' | 'cr'>('all')
   const colF = useColFilterStore()
@@ -238,6 +240,32 @@ export function CashRegister({
       void load()
     } catch (e) {
       toast.error((e as Error).message)
+    }
+  }
+  // Pay a token from the part's tile: a cash-out against that part, for that party.
+  const payToken = async (r: Row, p: Row): Promise<void> => {
+    if (!pay || !n(pay.amount)) return void toast.error('Enter the token amount.')
+    setBusy(true)
+    try {
+      await window.api.cashRegister.create({
+        company_id: companyId,
+        entry_date: pay.date,
+        party: '',
+        party_name: String(p.name || ''),
+        side: 'cr',
+        amount: n(pay.amount),
+        narration: '',
+        splits: [],
+        against_cash_id: n(r.id),
+        against_part: String(p.key)
+      })
+      toast.success(`Token of ${formatINR(n(pay.amount))} paid to ${String(p.name)}`)
+      setPay(null)
+      void load()
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setBusy(false)
     }
   }
   const save = async (): Promise<void> => {
@@ -550,6 +578,44 @@ export function CashRegister({
                                   <span>{formatINR(n(t.amount))}</span>
                                 </div>
                               ))}
+                              {rights.create && p.key && n(p.left) > 0.004 && (() => {
+                                const at = `${n(r.id)}|${String(p.key)}`
+                                if (pay?.at !== at)
+                                  return (
+                                    <button
+                                      type="button"
+                                      onClick={() => setPay({ at, date: todayISO(), amount: String(p.left) })}
+                                      className="mt-1.5 flex h-6 w-full items-center justify-center gap-1 rounded-[4px] border border-[#F0C2BE] bg-[#FDF3F2] text-[10.5px] font-extrabold text-[#B3261E] hover:bg-[#FBE5E3]"
+                                    >
+                                      <ArrowUpRight className="h-3 w-3" /> Pay token
+                                    </button>
+                                  )
+                                return (
+                                  <div className="mt-1.5 flex flex-col gap-1 rounded-[4px] border border-[#F0C2BE] bg-[#FDF3F2] p-1.5">
+                                    <DatePicker value={pay.date} onChange={(v) => setPay({ ...pay, date: v || '' })} className="h-7 text-[11px]" />
+                                    <input
+                                      autoFocus
+                                      inputMode="decimal"
+                                      value={pay.amount}
+                                      onChange={(e) => setPay({ ...pay, amount: e.target.value.replace(/[^\d.]/g, '') })}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') void payToken(r, p)
+                                        if (e.key === 'Escape') setPay(null)
+                                      }}
+                                      placeholder="Token amount"
+                                      className="h-7 w-full rounded-[4px] border border-[#DCE6DC] bg-white px-2 text-right text-[12px] font-bold tabular-nums text-[#0A1F17] outline-none focus:border-[#B3261E]"
+                                    />
+                                    <div className="flex gap-1">
+                                      <button type="button" disabled={busy} onClick={() => void payToken(r, p)} className="h-6 flex-1 rounded-[4px] bg-[#B3261E] text-[10.5px] font-extrabold text-white disabled:opacity-60">
+                                        Pay
+                                      </button>
+                                      <button type="button" onClick={() => setPay(null)} className="h-6 rounded-[4px] border border-[#DCE6DC] bg-white px-2 text-[10.5px] font-bold text-[#5A6B62]">
+                                        Cancel
+                                      </button>
+                                    </div>
+                                  </div>
+                                )
+                              })()}
                             </div>
                           )}
                         </div>
