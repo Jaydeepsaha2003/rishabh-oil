@@ -19389,17 +19389,12 @@ Delete ${doc}?`)) return
                     <input
                       type="checkbox"
                       checked={lgPicked.has(eid)}
-                      onClick={(e) => e.stopPropagation()}
-                      onChange={() =>
-                        setLgPicked((p) => {
-                          const x = new Set(p)
-                          if (x.has(eid)) x.delete(eid)
-                          else x.add(eid)
-                          return x
-                        })
-                      }
+                      // Shows the tick only: the row's press (and drag) toggles it. A second
+                      // toggle here cancelled the row's, so a click never ticked or unticked.
+                      readOnly
+                      tabIndex={-1}
                       aria-label="Select this voucher"
-                      className="h-4 w-4 flex-none accent-[#B3261E]"
+                      className="pointer-events-none h-4 w-4 flex-none accent-[#B3261E]"
                     />
                   )}
                   <button
