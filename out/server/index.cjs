@@ -24503,16 +24503,25 @@ async function listOrders(forModule, companyId, companyIds) {
            (SELECT ROUND(COALESCE(SUM(l.amount), 0), 2) FROM transporter_ledger l
              WHERE l.order_id = o.id AND l.entry_type = 'freight' AND l.bill_id IS NULL) AS freight_unbilled,
            (SELECT GROUP_CONCAT(pt.tanker_no, ', ') FROM ${ALLOC} a JOIN purchase_tankers pt ON pt.id = a.tanker_id WHERE a.order_id = o.id) AS tanker_nos,
-           -- The tankers' ids: a lorry on two invoices is ONE tanker in a total.
-           (SELECT GROUP_CONCAT(a.tanker_id) FROM ${ALLOC} a WHERE a.order_id = o.id) AS tanker_ids_csv,
+           -- One key per physical tanker, for the total: a lorry on two invoices
+           -- is ONE tanker \u2014 whether it is one tanker row shared through ALLOC,
+           -- or the same vehicle number entered again on another invoice the
+           -- same loading day. A tanker with no number keys on its own id.
+           (SELECT GROUP_CONCAT(CASE WHEN TRIM(COALESCE(pt.tanker_no, '')) <> '' AND pt.loaded_date IS NOT NULL
+                                     THEN 'V' || UPPER(REPLACE(REPLACE(pt.tanker_no, ' ', ''), ',', '')) || '@' || pt.loaded_date
+                                     ELSE 'T' || a.tanker_id END)
+              FROM ${ALLOC} a JOIN purchase_tankers pt ON pt.id = a.tanker_id WHERE a.order_id = o.id) AS tanker_ids_csv,
            -- A tanker split over several invoices: where ELSE each of this
            -- invoice's tankers is billed \u2014 "tanker|invoice|qty|this qty" per
            -- other invoice, ';;' between them \u2014 for the Tankers chip's hover.
            (SELECT GROUP_CONCAT(COALESCE(pt.tanker_no, '') || '|' || COALESCE(o2.invoice_no, '#' || o2.id) || '|' || COALESCE(a2.qty, 0) || '|' || COALESCE(a.qty, 0), ';;')
               FROM ${ALLOC} a
-              JOIN ${ALLOC} a2 ON a2.tanker_id = a.tanker_id AND a2.order_id <> a.order_id
-              JOIN orders o2 ON o2.id = a2.order_id
               JOIN purchase_tankers pt ON pt.id = a.tanker_id
+              -- The same tanker row, or the same vehicle loaded the same day
+              -- and entered again on another invoice.
+              JOIN purchase_tankers pt2 ON (pt2.id = pt.id OR (TRIM(COALESCE(pt.tanker_no, '')) <> '' AND pt2.loaded_date = pt.loaded_date AND UPPER(REPLACE(pt2.tanker_no, ' ', '')) = UPPER(REPLACE(pt.tanker_no, ' ', ''))))
+              JOIN ${ALLOC} a2 ON a2.tanker_id = pt2.id AND a2.order_id <> a.order_id
+              JOIN orders o2 ON o2.id = a2.order_id
              WHERE a.order_id = o.id) AS tanker_shared,
            -- How much of the tankers this invoice took \u2014 less than they loaded
            -- when a tanker is shared with another invoice.
