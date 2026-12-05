@@ -6922,13 +6922,14 @@ Delete ${doc}?`)) return
       F: { icon: ArrowLeftRight, tone: 'blue' },
       Y: { icon: Banknote, tone: 'green' },
       J: { icon: ScrollText, tone: 'blue' },
-      G: { icon: Truck, tone: 'red' }
+      G: { icon: Truck, tone: 'red' },
+      H: { icon: Wallet, tone: 'amber' }
     }
     const SECTIONS = [
       { title: 'Enter', note: 'record what happened', accent: '#12855A', keys: ['V', 'D', 'B'] },
       // The notes are a register too — a list of documents already booked,
       // read beside the purchase and sale bills they adjust.
-      { title: 'Registers', note: 'bills in and out', accent: '#1B4E82', keys: ['P', 'S', 'N', 'C', 'Y', 'J', 'G'] },
+      { title: 'Registers', note: 'bills in and out', accent: '#1B4E82', keys: ['P', 'S', 'N', 'C', 'Y', 'H', 'J', 'G'] },
       // Not registers: a register lists bills already booked, and these are
       // the freight still being worked out before a transporter's bill is.
       { title: 'Workings', note: 'freight to bill', accent: '#8A5300', keys: ['R', 'O'] },
