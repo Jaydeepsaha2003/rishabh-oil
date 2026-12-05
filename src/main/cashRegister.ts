@@ -98,13 +98,14 @@ function cleanSplits(raw: unknown, amount: number): CashSplit[] {
 function cleanValues(v: Row): Row {
   const entry_date = String(v?.entry_date || v?.date || '').slice(0, 10)
   if (!ISO.test(entry_date)) throw new Error('Pick the transaction date.')
+  // The ledger is optional — a party typed by hand is enough. One of the two is needed.
   const party = String(v?.party || '').trim()
-  if (!party) throw new Error('Choose the ledger.')
   const side = String(v?.side || '').toLowerCase()
   if (side !== 'dr' && side !== 'cr') throw new Error('Choose Dr (cash in) or Cr (cash out).')
   const amount = round2(n(v?.amount))
   if (!(amount > 0)) throw new Error('Enter an amount above 0.')
   const party_name = String(v?.party_name || '').replace(/\s+/g, ' ').trim() || null
+  if (!party && !party_name) throw new Error('Choose the ledger or type the party.')
   return { entry_date, party, party_name, side, amount, narration: String(v?.narration || '').trim() || null, splits: cleanSplits(v?.splits, amount) }
 }
 

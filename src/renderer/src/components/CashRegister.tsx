@@ -219,7 +219,7 @@ export function CashRegister({
       splits: (r.splits as Row[]).map((p) => ({ name: String(p.name || ''), amount: String(p.amount ?? ''), branch: p.branch, color: p.color, remark: p.remark }))
     })
   const remove = async (r: Row): Promise<void> => {
-    if (!window.confirm(`Delete the cash entry of ${formatINR(n(r.amount))} for ${r.party} on ${formatDate(String(r.entry_date))}? Its voucher links go with it.`)) return
+    if (!window.confirm(`Delete the cash entry of ${formatINR(n(r.amount))} for ${r.party || r.party_name} on ${formatDate(String(r.entry_date))}? Its voucher links go with it.`)) return
     try {
       await window.api.cashRegister.remove(n(r.id))
       toast.success('Cash entry deleted')
@@ -444,10 +444,11 @@ export function CashRegister({
                       {r.side === 'dr' ? <ArrowDownLeft className="h-3 w-3" /> : <ArrowUpRight className="h-3 w-3" />}
                     </span>
                     <span className="min-w-0">
-                      <span className="block truncate font-extrabold text-[#0A1F17]" title={String(r.party)}>
-                        {r.party}
+                      {/* No ledger: the party typed by hand leads the row. */}
+                      <span className="block truncate font-extrabold text-[#0A1F17]" title={String(r.party || r.party_name || '')}>
+                        {r.party || r.party_name}
                       </span>
-                      {!!r.party_name && (
+                      {!!r.party && !!r.party_name && (
                         <span className="block truncate text-[11px] font-semibold text-[#5A6B62]" title={`Party: ${String(r.party_name)}`}>
                           {String(r.party_name)}
                         </span>
@@ -633,7 +634,7 @@ function EntryDialog({
               {/* The house searchable dropdown, over the company's ledgers; an older entry's own name stays on the list. */}
               <Select value={form.party || ''} onValueChange={(v) => set({ party: v })}>
                 <SelectTrigger className={cn(inp, 'text-left font-semibold normal-case [&>span]:text-left')}>
-                  <SelectValue placeholder="Choose the ledger" />
+                  <SelectValue placeholder="Choose the ledger (optional)" />
                 </SelectTrigger>
                 <SelectContent>
                   {[...new Set([...(form.party && !partyNames.includes(form.party) ? [form.party] : []), ...partyNames])].map((p) => (
