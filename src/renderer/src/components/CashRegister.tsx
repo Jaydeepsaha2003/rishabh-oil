@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
-import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, ChevronRight, FileSpreadsheet, Landmark, Link2, Pencil, Plus, Scale, Search, Split, Trash2, Wallet, X } from 'lucide-react'
+import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, CheckCircle2, ChevronRight, FileSpreadsheet, Landmark, Link2, Pencil, Plus, Scale, Search, Split, Trash2, Wallet, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -1153,7 +1153,7 @@ function PartyInput({ value, onChange, names, className, placeholder }: { value:
 /**
  * PAYMENTS WINDOW: one receipt of cash. Left — what was received (and its
  * parties' parts, each with paid / left). Right — every payment made out of it,
- * and a line to add the next one. A payment is a cash-out entry against the
+ * and a form to add the next one. A payment is a cash-out entry against the
  * receipt (or one party's part of it); it can never pass what is left.
  */
 function PaymentsWindow({
@@ -1178,6 +1178,7 @@ function PaymentsWindow({
   const received = n(r.amount)
   const paid = n(r.paid_total)
   const left = n(r.left_total)
+  const pct = received > 0 ? Math.min(100, (paid / received) * 100) : 0
   const blank = (): { date: string; party_name: string; party: string; part: string; amount: string; narration: string } => ({
     date: todayISO(),
     party_name: '',
@@ -1195,11 +1196,8 @@ function PaymentsWindow({
       .then(setNames)
       .catch(() => undefined)
   }, [companyId])
-  const partLeft = (key: string): number => {
-    const p = parts.find((x) => String(x.key) === key)
-    return p ? n(p.left) : left
-  }
-  const room = f.part ? Math.min(partLeft(f.part), left) : left
+  const partOf = (key: string): Row | undefined => parts.find((x) => String(x.key) === key)
+  const room = f.part ? Math.min(n(partOf(f.part)?.left), left) : left
   const add = async (): Promise<void> => {
     const amt = n(f.amount)
     if (!(amt > 0)) return void toast.error('Enter the amount paid.')
@@ -1240,190 +1238,275 @@ function PaymentsWindow({
       setBusy(false)
     }
   }
-  const inp = 'h-9 w-full rounded-[6px] border border-[#DCE6DC] bg-white px-2.5 text-[13px] outline-none focus:border-[#B3261E] focus:ring-2 focus:ring-[#B3261E]/10'
+  const inp = 'h-10 w-full rounded-[8px] border border-[#DCE6DC] bg-white px-3 text-[13px] outline-none transition focus:border-[#B3261E] focus:ring-[3px] focus:ring-[#B3261E]/10'
+  const lbl = 'mb-1 block text-[10px] font-extrabold uppercase tracking-[.1em] text-[#7A8C82]'
   const enter = (e: React.KeyboardEvent): void => {
     if (e.key === 'Enter' && !busy) {
       e.preventDefault()
       void add()
     }
   }
+  const settled = left <= 0.004
   return (
     <Dialog open onOpenChange={(o) => !o && !busy && onClose()}>
-      <DialogContent className="flex max-h-[94dvh] w-[96vw] max-w-[1100px] flex-col gap-0 p-0">
-        <DialogHeader className="border-b border-[#EEF3EE] px-5 py-3.5">
-          <DialogTitle className="flex flex-wrap items-center gap-2 text-[15px] font-extrabold">
-            <ArrowLeftRight className="h-4 w-4 text-[#0B6B45]" /> Cash received &amp; paid out
-            <span className="text-[12px] font-semibold text-[#5A6B62]">
-              {String(r.party_name || r.party)} · {formatDate(String(r.entry_date))}
+      <DialogContent className="flex max-h-[94dvh] w-[96vw] max-w-[1180px] flex-col gap-0 overflow-hidden p-0">
+        {/* HEAD: who and when, with the three figures and how much is used up. */}
+        <DialogHeader className="bg-gradient-to-br from-[#0B3D2E] to-[#145A43] px-6 pb-4 pt-5 text-white">
+          <DialogTitle className="flex items-center gap-3 text-white">
+            <span className="flex h-10 w-10 items-center justify-center rounded-[10px] bg-white/10 text-[#C7F03F]">
+              <ArrowLeftRight className="h-5 w-5" />
+            </span>
+            <span className="min-w-0">
+              <span className="block truncate text-[17px] font-extrabold tracking-[-0.01em]">{String(r.party_name || r.party)}</span>
+              <span className="block text-[11.5px] font-semibold text-[#9FC2AC]">
+                Cash received on {formatDate(String(r.entry_date))}
+                {r.narration ? ` · ${String(r.narration)}` : ''}
+              </span>
             </span>
           </DialogTitle>
-        </DialogHeader>
-        {/* Received · Paid · Left */}
-        <div className="grid grid-cols-3 border-b border-[#EEF3EE] text-center">
-          {[
-            { k: 'Received', v: received, c: 'text-[#0B6B45]' },
-            { k: 'Paid out', v: paid, c: 'text-[#B3261E]' },
-            { k: left > 0.004 ? 'Left in hand' : 'Settled', v: left, c: left > 0.004 ? 'text-[#8A5300]' : 'text-[#0B6B45]' }
-          ].map((x, i) => (
-            <div key={x.k} className={cn('px-4 py-2.5', i && 'border-l border-[#EEF3EE]')}>
-              <div className={cap}>{x.k}</div>
-              <div className={cn('text-[18px] font-extrabold tabular-nums', x.c)}>{formatINR(x.v)}</div>
-            </div>
-          ))}
-        </div>
-        <div className="grid min-h-0 flex-1 overflow-y-auto md:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
-          {/* LEFT: RECEIVED */}
-          <div className="border-b border-[#EEF3EE] bg-[#F7FBF8] p-4 md:border-b-0 md:border-r">
-            <div className="mb-2 flex items-center gap-1.5 text-[12px] font-extrabold text-[#0B6B45]">
-              <ArrowDownLeft className="h-4 w-4" /> Received
-            </div>
-            <div className="rounded-[8px] border border-[#CFE8D7] bg-white px-3 py-2.5">
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="truncate text-[13px] font-extrabold text-[#0A1F17]">{String(r.party_name || r.party)}</span>
-                <span className="text-[14px] font-extrabold tabular-nums text-[#0B6B45]">{formatINR(received)}</span>
+          <div className="mt-4 grid grid-cols-3 gap-3">
+            {[
+              { k: 'Received', v: received, c: 'text-white', icon: ArrowDownLeft },
+              { k: 'Paid out', v: paid, c: 'text-[#FFB4AC]', icon: ArrowUpRight },
+              { k: settled ? 'Settled' : 'Left in hand', v: left, c: 'text-[#C7F03F]', icon: Wallet }
+            ].map((x) => (
+              <div key={x.k} className="rounded-[10px] bg-white/[.07] px-4 py-2.5 ring-1 ring-white/10">
+                <div className="flex items-center gap-1.5 text-[9.5px] font-extrabold uppercase tracking-[.12em] text-[#9FC2AC]">
+                  <x.icon className="h-3 w-3" /> {x.k}
+                </div>
+                <div className={cn('mt-0.5 text-[20px] font-extrabold tabular-nums tracking-[-0.02em]', x.c)}>{formatINR(x.v)}</div>
               </div>
-              <div className="text-[11px] font-semibold text-[#7A8C82]">
+            ))}
+          </div>
+          <div className="mt-3 flex items-center gap-3">
+            <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/10">
+              <div className="h-full rounded-full bg-gradient-to-r from-[#FF8A7E] to-[#C7F03F] transition-all" style={{ width: `${pct}%` }} />
+            </div>
+            <span className="text-[11px] font-bold tabular-nums text-[#9FC2AC]">{pct.toFixed(0)}% paid out</span>
+          </div>
+        </DialogHeader>
+
+        <div className="grid min-h-[440px] flex-1 overflow-y-auto bg-[#F6F8F5] md:grid-cols-[minmax(0,4fr)_minmax(0,8fr)]">
+          {/* LEFT: RECEIVED */}
+          <div className="border-b border-[#E4ECE3] p-5 md:border-b-0 md:border-r">
+            <div className="mb-3 flex items-center gap-2">
+              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#DDF1E4] text-[#0B6B45]">
+                <ArrowDownLeft className="h-3.5 w-3.5" />
+              </span>
+              <span className="text-[13px] font-extrabold text-[#0A1F17]">Received</span>
+            </div>
+            <div className="rounded-[10px] border border-[#CFE8D7] bg-white p-3.5 shadow-[0_1px_2px_rgba(10,31,23,.04)]">
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="truncate text-[13.5px] font-extrabold text-[#0A1F17]">{String(r.party_name || r.party)}</span>
+                <span className="text-[15px] font-extrabold tabular-nums text-[#0B6B45]">{formatINR(received)}</span>
+              </div>
+              <div className="mt-0.5 text-[11px] font-semibold text-[#7A8C82]">
                 {formatDate(String(r.entry_date))}
                 {r.party && r.party_name ? ` · ${String(r.party)}` : ''}
-                {r.narration ? ` · ${String(r.narration)}` : ''}
               </div>
             </div>
             {parts.length > 0 && (
-              <div className="mt-3 flex flex-col gap-1.5">
-                <div className={cap}>Parties&apos; parts</div>
-                {parts.map((p) => (
-                  <div key={String(p.key)} className="rounded-[6px] border border-[#E4ECE3] bg-white px-3 py-2">
-                    <div className="flex items-baseline justify-between gap-2">
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <span className="truncate text-[12px] font-extrabold text-[#0A1F17]">{p.name}</span>
-                        {p.branch && <span className="rounded-[2px] bg-[#EEF3EC] px-1 text-[9px] font-extrabold text-[#5A6B62]">{p.branch}</span>}
-                      </span>
-                      <span className="text-[12.5px] font-bold tabular-nums text-[#33473E]">{formatINR(n(p.amount))}</span>
-                    </div>
-                    <div className="mt-0.5 flex justify-between text-[10.5px] font-semibold tabular-nums">
-                      <span className="text-[#B3261E]">Paid {formatINR(n(p.paid))}</span>
-                      <span className={n(p.left) > 0.004 ? 'text-[#8A5300]' : 'text-[#0B6B45]'}>{n(p.left) > 0.004 ? `Left ${formatINR(n(p.left))}` : 'Settled'}</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
+              <>
+                <div className="mb-2 mt-5 text-[10px] font-extrabold uppercase tracking-[.12em] text-[#7A8C82]">Parties&apos; shares · click to pay from one</div>
+                <div className="flex flex-col gap-2">
+                  {parts.map((p) => {
+                    const pp = n(p.amount) > 0 ? Math.min(100, (n(p.paid) / n(p.amount)) * 100) : 0
+                    const done = n(p.left) <= 0.004
+                    const on = f.part === String(p.key)
+                    return (
+                      <button
+                        key={String(p.key)}
+                        type="button"
+                        disabled={done || !canAdd}
+                        onClick={() => setF({ ...f, part: on ? '' : String(p.key), party_name: f.party_name || (on ? '' : String(p.name)) })}
+                        className={cn(
+                          'rounded-[10px] border bg-white p-3 text-left transition disabled:cursor-default',
+                          on ? 'border-[#B3261E] ring-[3px] ring-[#B3261E]/10' : 'border-[#E4ECE3] enabled:hover:border-[#E8B4AE]'
+                        )}
+                      >
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            <span className="truncate text-[12.5px] font-extrabold text-[#0A1F17]">{p.name}</span>
+                            {p.branch && <span className="rounded-[3px] bg-[#EEF3EC] px-1 text-[9px] font-extrabold text-[#5A6B62]">{p.branch}</span>}
+                          </span>
+                          <span className="text-[13px] font-bold tabular-nums text-[#33473E]">{formatINR(n(p.amount))}</span>
+                        </div>
+                        <div className="mt-2 h-1 overflow-hidden rounded-full bg-[#EEF3EE]">
+                          <div className={cn('h-full rounded-full', done ? 'bg-[#0B6B45]' : 'bg-[#E0705F]')} style={{ width: `${pp}%` }} />
+                        </div>
+                        <div className="mt-1.5 flex justify-between text-[10.5px] font-semibold tabular-nums">
+                          <span className="text-[#B3261E]">Paid {formatINR(n(p.paid))}</span>
+                          {done ? (
+                            <span className="flex items-center gap-1 text-[#0B6B45]">
+                              <CheckCircle2 className="h-3 w-3" /> Settled
+                            </span>
+                          ) : (
+                            <span className="text-[#8A5300]">Left {formatINR(n(p.left))}</span>
+                          )}
+                        </div>
+                      </button>
+                    )
+                  })}
+                </div>
+              </>
             )}
           </div>
 
           {/* RIGHT: PAID OUT */}
-          <div className="flex min-w-0 flex-col p-4">
-            <div className="mb-2 flex items-center gap-1.5 text-[12px] font-extrabold text-[#B3261E]">
-              <ArrowUpRight className="h-4 w-4" /> Payments
-              <span className="text-[11px] font-semibold text-[#7A8C82]">{pays.length}</span>
-            </div>
-            {canAdd && left > 0.004 && (
-              <div className="mb-3 rounded-[8px] border border-[#F2D5D1] bg-[#FDF7F6] p-3">
-                <div className="grid gap-2 sm:grid-cols-[132px_minmax(0,1fr)_140px]">
-                  <DatePicker value={f.date} onChange={(v) => setF({ ...f, date: v || '' })} className="h-9" />
-                  <div onKeyDown={enter}>
-                    <PartyInput value={f.party_name} onChange={(v) => setF({ ...f, party_name: v })} names={names} className={inp} placeholder="Paid to — party / place" />
-                  </div>
-                  <input
-                    inputMode="decimal"
-                    value={f.amount}
-                    onChange={(e) => setF({ ...f, amount: e.target.value.replace(/[^\d.]/g, '') })}
-                    onKeyDown={enter}
-                    placeholder={`Amount · ${formatINR(room)} left`}
-                    className={cn(inp, 'text-right font-bold tabular-nums')}
-                  />
+          <div className="flex min-w-0 flex-col gap-4 p-5">
+            {canAdd && !settled && (
+              <div className="rounded-[12px] border border-[#E4ECE3] bg-white shadow-[0_1px_2px_rgba(10,31,23,.04)]">
+                <div className="flex items-center gap-2 border-b border-[#EEF3EE] px-4 py-2.5">
+                  <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#FBE3E0] text-[#B3261E]">
+                    <Plus className="h-3.5 w-3.5" />
+                  </span>
+                  <span className="text-[13px] font-extrabold text-[#0A1F17]">New payment</span>
+                  <span className="ml-auto text-[11px] font-semibold text-[#7A8C82]">
+                    Up to <b className="tabular-nums text-[#8A5300]">{formatINR(room)}</b>
+                    {f.part ? ` from ${String(partOf(f.part)?.name || '')}'s share` : ''}
+                  </span>
                 </div>
-                <div className="mt-2 grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
-                  {parts.length > 0 ? (
-                    <Select value={f.part || '__all'} onValueChange={(v) => setF({ ...f, part: v === '__all' ? '' : v })}>
-                      <SelectTrigger className={cn(inp, 'text-left font-semibold normal-case [&>span]:text-left')}>
-                        <SelectValue placeholder="Out of the whole receipt" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="__all">Out of the whole receipt</SelectItem>
-                        {parts
-                          .filter((p) => n(p.left) > 0.004)
-                          .map((p) => (
-                            <SelectItem key={String(p.key)} value={String(p.key)}>
-                              {`From ${String(p.name)}'s part · left ${formatINR(n(p.left))}`}
+                <div className="grid gap-3 p-4 sm:grid-cols-6">
+                  <div className="sm:col-span-2">
+                    <span className={lbl}>Date</span>
+                    <DatePicker value={f.date} onChange={(v) => setF({ ...f, date: v || '' })} className="h-10 w-full" />
+                  </div>
+                  <div className="sm:col-span-4" onKeyDown={enter}>
+                    <span className={lbl}>Paid to — party / place</span>
+                    <PartyInput value={f.party_name} onChange={(v) => setF({ ...f, party_name: v })} names={names} className={inp} placeholder="Type a name — earlier names are offered" />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <span className={lbl}>Amount (₹)</span>
+                    <div className="relative">
+                      <input
+                        inputMode="decimal"
+                        value={f.amount}
+                        onChange={(e) => setF({ ...f, amount: e.target.value.replace(/[^\d.]/g, '') })}
+                        onKeyDown={enter}
+                        placeholder="0.00"
+                        className={cn(inp, 'pr-[92px] text-right text-[15px] font-extrabold tabular-nums')}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setF({ ...f, amount: String(room) })}
+                        title="Fill in all that is left"
+                        className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-[6px] bg-[#FFF4DC] px-2 py-1 text-[10px] font-extrabold text-[#8A5300] hover:bg-[#FCE9BF]"
+                      >
+                        All left
+                      </button>
+                    </div>
+                  </div>
+                  <div className="sm:col-span-3">
+                    <span className={lbl}>{parts.length ? 'From' : 'Ledger (optional)'}</span>
+                    {parts.length > 0 ? (
+                      <Select value={f.part || '__all'} onValueChange={(v) => setF({ ...f, part: v === '__all' ? '' : v })}>
+                        <SelectTrigger className={cn(inp, 'text-left font-semibold normal-case [&>span]:text-left')}>
+                          <SelectValue placeholder="The whole receipt" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="__all">The whole receipt</SelectItem>
+                          {parts
+                            .filter((p) => n(p.left) > 0.004)
+                            .map((p) => (
+                              <SelectItem key={String(p.key)} value={String(p.key)}>
+                                {`${String(p.name)}'s share · ${formatINR(n(p.left))} left`}
+                              </SelectItem>
+                            ))}
+                        </SelectContent>
+                      </Select>
+                    ) : (
+                      <Select value={f.party || ''} onValueChange={(v) => setF({ ...f, party: v })}>
+                        <SelectTrigger className={cn(inp, 'text-left font-semibold normal-case [&>span]:text-left')}>
+                          <SelectValue placeholder="Choose a ledger" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {partyNames.map((p) => (
+                            <SelectItem key={p} value={p}>
+                              {p}
                             </SelectItem>
                           ))}
-                      </SelectContent>
-                    </Select>
-                  ) : (
-                    <Select value={f.party || ''} onValueChange={(v) => setF({ ...f, party: v })}>
-                      <SelectTrigger className={cn(inp, 'text-left font-semibold normal-case [&>span]:text-left')}>
-                        <SelectValue placeholder="Ledger (optional)" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {partyNames.map((p) => (
-                          <SelectItem key={p} value={p}>
-                            {p}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  )}
-                  <input value={f.narration} onChange={(e) => setF({ ...f, narration: e.target.value })} onKeyDown={enter} placeholder="Narration (optional)" className={inp} />
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void add()}
-                    className="flex h-9 items-center justify-center gap-1.5 rounded-[6px] bg-[#B3261E] px-4 text-[12.5px] font-extrabold text-white hover:bg-[#9A1F18] disabled:opacity-60"
-                  >
-                    <Plus className="h-4 w-4" /> Pay
-                  </button>
+                        </SelectContent>
+                      </Select>
+                    )}
+                  </div>
+                  <div className="sm:col-span-4">
+                    <span className={lbl}>Narration</span>
+                    <input value={f.narration} onChange={(e) => setF({ ...f, narration: e.target.value })} onKeyDown={enter} placeholder="Optional" className={inp} />
+                  </div>
+                  <div className="flex items-end sm:col-span-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void add()}
+                      className="flex h-10 w-full items-center justify-center gap-1.5 rounded-[8px] bg-[#B3261E] text-[13px] font-extrabold text-white shadow-[0_6px_14px_-8px_rgba(179,38,30,.9)] hover:bg-[#9A1F18] disabled:opacity-60"
+                    >
+                      <ArrowUpRight className="h-4 w-4" /> {busy ? 'Saving…' : 'Pay'}
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
-            {pays.length === 0 ? (
-              <div className="rounded-[8px] border border-dashed border-[#E4ECE3] py-8 text-center text-[12px] font-semibold text-[#7A8C82]">No payment made out of this receipt yet.</div>
-            ) : (
-              <div className="overflow-hidden rounded-[8px] border border-[#E4ECE3]">
-                <table className="w-full text-[12px]">
-                  <thead className="bg-[#FBFCFA] text-[9.5px] font-extrabold uppercase tracking-[.1em] text-[#5A6B62]">
-                    <tr className="border-b border-[#EEF3EE]">
-                      <th className="px-3 py-1.5 text-left">Date</th>
-                      <th className="px-3 py-1.5 text-left">Paid to</th>
-                      <th className="px-3 py-1.5 text-left">Narration</th>
-                      <th className="px-3 py-1.5 text-right">Amount</th>
-                      <th className="px-3 py-1.5 text-right">Left after</th>
-                      <th className="w-8" />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(() => {
-                      let run = received
-                      return pays.map((p) => {
-                        run = r2(run - n(p.amount))
-                        return (
-                          <tr key={n(p.id)} className="border-b border-[#F2F5F2] last:border-0 hover:bg-[#FDF9F8]">
-                            <td className="whitespace-nowrap px-3 py-1.5 font-semibold tabular-nums">{formatDate(String(p.entry_date))}</td>
-                            <td className="max-w-[220px] px-3 py-1.5">
-                              <div className="truncate font-extrabold text-[#0A1F17]">{p.party_name || p.party}</div>
-                              {(p.part || (p.party && p.party_name)) && (
-                                <div className="truncate text-[10.5px] font-semibold text-[#7A8C82]">{[p.part ? `from ${String(p.part)}'s part` : '', p.party && p.party_name ? String(p.party) : ''].filter(Boolean).join(' · ')}</div>
-                              )}
-                            </td>
-                            <td className="max-w-[180px] truncate px-3 py-1.5 text-[#5A6B62]" title={String(p.narration || '')}>
-                              {p.narration || '—'}
-                            </td>
-                            <td className="whitespace-nowrap px-3 py-1.5 text-right font-extrabold tabular-nums text-[#B3261E]">{formatINR(n(p.amount))}</td>
-                            <td className="whitespace-nowrap px-3 py-1.5 text-right font-semibold tabular-nums text-[#5A6B62]">{formatINR(run)}</td>
-                            <td className="px-1 text-center">
-                              {canDelete && (
-                                <button type="button" disabled={busy} onClick={() => void del(p)} title="Delete this payment" aria-label="Delete this payment" className="rounded p-1 text-[#B3261E] hover:bg-[#FDECEA]">
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
-                              )}
-                            </td>
-                          </tr>
-                        )
-                      })
-                    })()}
-                  </tbody>
-                </table>
+
+            <div className="flex min-h-0 flex-1 flex-col rounded-[12px] border border-[#E4ECE3] bg-white shadow-[0_1px_2px_rgba(10,31,23,.04)]">
+              <div className="flex items-center gap-2 border-b border-[#EEF3EE] px-4 py-2.5">
+                <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#FBE3E0] text-[#B3261E]">
+                  <ArrowUpRight className="h-3.5 w-3.5" />
+                </span>
+                <span className="text-[13px] font-extrabold text-[#0A1F17]">Payments made</span>
+                <span className="rounded-full bg-[#F1F4F0] px-2 text-[11px] font-bold text-[#5A6B62]">{pays.length}</span>
+                {pays.length > 0 && <span className="ml-auto text-[13px] font-extrabold tabular-nums text-[#B3261E]">{formatINR(paid)}</span>}
               </div>
-            )}
+              {pays.length === 0 ? (
+                <div className="flex flex-1 flex-col items-center justify-center gap-2 py-10 text-center">
+                  <span className="flex h-12 w-12 items-center justify-center rounded-full bg-[#F1F4F0] text-[#9AAAA0]">
+                    <Wallet className="h-6 w-6" />
+                  </span>
+                  <span className="text-[13px] font-extrabold text-[#33473E]">No payment yet</span>
+                  <span className="text-[11.5px] text-[#7A8C82]">Payments made out of this cash show here, newest at the bottom.</span>
+                </div>
+              ) : (
+                <div className="max-h-[340px] overflow-y-auto">
+                  {(() => {
+                    let run = received
+                    return pays.map((p, i) => {
+                      run = r2(run - n(p.amount))
+                      return (
+                        <div key={n(p.id)} className="group flex items-center gap-3 border-b border-[#F2F5F2] px-4 py-2.5 last:border-0 hover:bg-[#FDF9F8]">
+                          <span className="flex h-7 w-7 flex-none items-center justify-center rounded-full bg-[#FDF0EE] text-[10.5px] font-extrabold text-[#B3261E]">{i + 1}</span>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2">
+                              <span className="truncate text-[13px] font-extrabold text-[#0A1F17]">{p.party_name || p.party}</span>
+                              {p.part && <span className="rounded-[3px] border border-[#C6DAF0] bg-[#F4F8FD] px-1.5 text-[10px] font-bold text-[#1B4E82]">{String(p.part)}&apos;s share</span>}
+                            </div>
+                            <div className="truncate text-[11px] font-semibold text-[#7A8C82]">
+                              {formatDate(String(p.entry_date))}
+                              {p.party && p.party_name ? ` · ${String(p.party)}` : ''}
+                              {p.narration ? ` · ${String(p.narration)}` : ''}
+                            </div>
+                          </div>
+                          <div className="text-right">
+                            <div className="text-[13.5px] font-extrabold tabular-nums text-[#B3261E]">{formatINR(n(p.amount))}</div>
+                            <div className="text-[10.5px] font-semibold tabular-nums text-[#9AAAA0]">left {formatINR(run)}</div>
+                          </div>
+                          {canDelete && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void del(p)}
+                              title="Delete this payment"
+                              aria-label="Delete this payment"
+                              className="rounded-[6px] p-1.5 text-[#C9A5A1] opacity-60 hover:bg-[#FDECEA] hover:text-[#B3261E] group-hover:opacity-100"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      )
+                    })
+                  })()}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </DialogContent>

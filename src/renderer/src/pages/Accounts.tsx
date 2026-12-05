@@ -19468,7 +19468,32 @@ Delete ${doc}?`)) return
                   >
                     <EyeOff className="h-[14px] w-[14px]" style={{ color: '#8CA396' }} />
                   </button>
-                  <div style={{ fontSize: 12, fontWeight: 800, ...clip }}>
+                  {/* A COMPOUND VOUCHER: several ledgers on the other side — each on its
+                      own line with its amount (Tally's detailed view), not just the largest. */}
+                  {(() => {
+                    const ownDr = Number(r.dr) > 0
+                    const opp = ((r.legs as Row[]) || [])
+                      .filter((g) => (ownDr ? Number(g.cr) : Number(g.dr)) > 0.004)
+                      .sort((x, y) => (ownDr ? Number(y.cr) - Number(x.cr) : Number(y.dr) - Number(x.dr)))
+                    if (opp.length < 2) return null
+                    return (
+                      <div style={{ display: 'grid', gap: 2, maxWidth: 620, marginBottom: 2 }}>
+                        {opp.map((g, k) => (
+                          <div key={k} className="flex items-baseline gap-3">
+                            <span style={{ fontSize: 9.5, fontWeight: 800, color: ownDr ? A.cr : A.dr, width: 16, flex: 'none' }}>{ownDr ? 'Cr' : 'Dr'}</span>
+                            <span className="min-w-0 flex-1" style={{ fontSize: 12, fontWeight: 800, ...clip }} title={String(g.name)}>
+                              {String(g.name)}
+                            </span>
+                            <span style={{ flex: 'none', ...figS(11.5, A.muted, 700) }}>{formatINR(ownDr ? Number(g.cr) : Number(g.dr))}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )
+                  })()}
+                  <div
+                    style={{ fontSize: 12, fontWeight: 800, ...clip }}
+                    hidden={((r.legs as Row[]) || []).filter((g) => (Number(r.dr) > 0 ? Number(g.cr) : Number(g.dr)) > 0.004).length > 1 && !r.rejected_of}
+                  >
                     {String(r.particulars || '—')}
                     {r.rejected_of && (
                       <span
