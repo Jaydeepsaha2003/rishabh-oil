@@ -610,25 +610,19 @@ export async function stockLevels(
   })
 }
 
-// Weighted-average cost (₹ per stock unit) for every product, for valuing the
-// physical count. Raw products are valued at the weighted-average landed rate of
-// their received purchases; produced goods (intermediate / finished) at the
-// input cost consumed to make them, spread over the quantity produced. Because a
-// produced good may itself be made from other produced goods, we resolve the
-// costs iteratively over a few passes so intermediate→finished chains settle.
+// The rate the physical count is valued at (₹ per stock unit): the LAST
+// PURCHASE rate of the product, else its LAST SALE rate. Inter-company bills
+// (a purchase from or sale to the other company of the group) are not a market
+// rate and are skipped. Intermediates are not valued at all — work in
+// progress is not accounted for.
 export async function productValuationRates(): Promise<Map<number, number>> {
   return new Map([...(await productValuationBasis())].map(([k, v]) => [k, v.rate]))
 }
 
-// The rate and where it came from: 'cost' (weighted average above), else the
-// latest PURCHASE rate, else the latest SALE rate — so stock with no costed
-// history of its own is still valued, never left at ₹0.
-export async function productValuationBasis(): Promise<Map<number, { rate: number; basis: 'cost' | 'purchase' | 'sale' }>> {
-  const cost = await costRates()
+export async function productValuationBasis(): Promise<Map<number, { rate: number; basis: 'purchase' | 'sale' }>> {
   const c = getClient()
   const cid = getActiveCompanyId()
-  const out = new Map<number, { rate: number; basis: 'cost' | 'purchase' | 'sale' }>()
-  for (const [pid, r] of cost) if (r > 0) out.set(pid, { rate: r, basis: 'cost' })
+  const out = new Map<number, { rate: number; basis: 'purchase' | 'sale' }>()
   // This company's latest first, else the other book's (the stock is one factory's).
   const latest = async (sql: string, basis: 'purchase' | 'sale'): Promise<void> => {
     for (const r of (await c.execute({ sql, args: [cid] })).rows) {
@@ -637,85 +631,29 @@ export async function productValuationBasis(): Promise<Map<number, { rate: numbe
     }
   }
   await latest(
-    `SELECT oil_type_id AS pid, COALESCE(NULLIF(adjusted_rate, 0), NULLIF(invoice_rate, 0), bargain_rate) AS rate FROM orders o
-      WHERE COALESCE(NULLIF(adjusted_rate, 0), NULLIF(invoice_rate, 0), bargain_rate) > 0
-      ORDER BY (company_id = ?) DESC, COALESCE(received_date, order_date) DESC, id DESC`,
+    `SELECT o.oil_type_id AS pid, COALESCE(NULLIF(o.adjusted_rate, 0), NULLIF(o.invoice_rate, 0), o.bargain_rate) AS rate
+       FROM orders o
+       JOIN products p ON p.id = o.oil_type_id
+       LEFT JOIN suppliers su ON su.id = o.supplier_id
+      WHERE COALESCE(NULLIF(o.adjusted_rate, 0), NULLIF(o.invoice_rate, 0), o.bargain_rate) > 0
+        AND COALESCE(p.category, '') <> 'intermediate'
+        AND o.intercompany_sale_id IS NULL AND su.company_link_id IS NULL
+      ORDER BY (o.company_id = ?) DESC, COALESCE(o.received_date, o.order_date) DESC, o.id DESC`,
     'purchase'
   )
   await latest(
     // An MT line under ₹1,000 is a per-KG figure typed on it (RPS-4C at 134) — skipped, not guessed at.
-    `SELECT product_id AS pid, rate FROM sales
-      WHERE rate > 0 AND qty > 0 AND COALESCE(is_rate_adj, 0) = 0 AND return_supplier_id IS NULL AND COALESCE(sale_type, '') <> 'PACKED'
-        AND NOT (COALESCE(uom, 'MT') = 'MT' AND rate < 1000)
-      ORDER BY (company_id = ?) DESC, sale_date DESC, id DESC`,
+    `SELECT s.product_id AS pid, s.rate FROM sales s
+       JOIN products p ON p.id = s.product_id
+       LEFT JOIN customers cu ON cu.id = s.customer_id
+      WHERE s.rate > 0 AND s.qty > 0 AND COALESCE(s.is_rate_adj, 0) = 0 AND s.return_supplier_id IS NULL AND COALESCE(s.sale_type, '') <> 'PACKED'
+        AND NOT (COALESCE(s.uom, 'MT') = 'MT' AND s.rate < 1000)
+        AND COALESCE(p.category, '') <> 'intermediate'
+        AND cu.company_link_id IS NULL
+      ORDER BY (s.company_id = ?) DESC, s.sale_date DESC, s.id DESC`,
     'sale'
   )
   return out
-}
-
-async function costRates(): Promise<Map<number, number>> {
-  const c = getClient()
-  const cid = getActiveCompanyId()
-  const cost = new Map<number, number>()
-
-  // Raw / purchased: weighted average of adjusted landed rate over received qty.
-  const raw = await c.execute({
-    sql: `SELECT oil_type_id AS pid, SUM(adjusted_rate * received_qty) AS v, SUM(received_qty) AS q
-          FROM orders WHERE status = 'received' AND COALESCE(affects_stock, 1) = 1 AND company_id = ?
-          GROUP BY oil_type_id`,
-    args: [cid]
-  })
-  for (const r of raw.rows) {
-    const q = Number(r.q) || 0
-    if (q > 0) cost.set(Number(r.pid), (Number(r.v) || 0) / q)
-  }
-
-  // Production batches (output product + qty) and the inputs each consumed.
-  const batches = await c.execute({
-    // Recirculation excluded: it produced nothing, and counting its
-    // quantity would spread the same cost over a larger output and
-    // quietly cheapen every unit the batch actually made.
-    sql: "SELECT id, product_id, qty FROM production WHERE company_id = ? AND COALESCE(kind, 'batch') <> 'recirculation'",
-    args: [cid]
-  })
-  // Only what the batch actually consumed carries cost into the output — a
-  // by-product line is something the batch made, not something it used up.
-  const items = await c.execute({
-    sql: `SELECT i.production_id AS bid, i.product_id AS pid, i.qty AS qty
-          FROM production_items i JOIN production p ON p.id = i.production_id
-          WHERE i.kind = 'input' AND p.company_id = ?`,
-    args: [cid]
-  })
-  const itemsByBatch = new Map<number, Array<{ pid: number; qty: number }>>()
-  for (const it of items.rows) {
-    const bid = Number(it.bid)
-    if (!itemsByBatch.has(bid)) itemsByBatch.set(bid, [])
-    itemsByBatch.get(bid)!.push({ pid: Number(it.pid), qty: Number(it.qty) || 0 })
-  }
-  // Group batches by output product.
-  const byOutput = new Map<number, Array<{ qty: number; items: Array<{ pid: number; qty: number }> }>>()
-  for (const b of batches.rows) {
-    const pid = Number(b.product_id)
-    if (!byOutput.has(pid)) byOutput.set(pid, [])
-    byOutput.get(pid)!.push({ qty: Number(b.qty) || 0, items: itemsByBatch.get(Number(b.id)) || [] })
-  }
-  // Iterate so multi-stage (raw→intermediate→finished) costs propagate.
-  // A batch with an input of no known cost is left out: counted, it spread
-  // part of the cost over the whole output (HO-PANGHAT at ₹6,738/MT).
-  for (let pass = 0; pass < 5; pass++) {
-    for (const [outPid, bs] of byOutput) {
-      let inCost = 0
-      let outQty = 0
-      for (const b of bs) {
-        if (!b.items.length || b.items.some((it) => it.qty > 0 && !((cost.get(it.pid) || 0) > 0))) continue
-        for (const it of b.items) inCost += it.qty * (cost.get(it.pid) || 0)
-        outQty += b.qty
-      }
-      if (outQty > 0) cost.set(outPid, inCost / outQty)
-      else if (!raw.rows.some((r) => Number(r.pid) === outPid)) cost.delete(outPid)
-    }
-  }
-  return cost
 }
 
 // Current stock of one product for a specific company (used to validate

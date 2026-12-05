@@ -25,11 +25,13 @@ export async function stockCountSheet(date: string): Promise<Row[]> {
   return levels.map((l) => {
     const s = byProduct.get(Number(l.id))
     // Use the snapshot rate saved with a prior count if present, otherwise the
-    // current weighted-average cost. Actual value is always rate × actual qty.
-    const snap = !!s && s.rate != null && Number(s.rate) > 0
-    const rate = snap ? Number(s!.rate) : rates.get(Number(l.id)) || 0
-    // Where the rate came from, for the sheet: saved with the count, or cost / purchase / sale.
-    const rate_basis = snap ? 'saved' : basis.get(Number(l.id))?.basis || null
+    // last purchase / sale rate. Actual value is always rate × actual qty.
+    // Intermediates are not valued (work in progress is not accounted for).
+    const wip = l.category === 'intermediate'
+    const snap = !wip && !!s && s.rate != null && Number(s.rate) > 0
+    const rate = wip ? 0 : snap ? Number(s!.rate) : rates.get(Number(l.id)) || 0
+    // Where the rate came from, for the sheet: saved with the count, purchase / sale, or not valued.
+    const rate_basis = wip ? 'wip' : snap ? 'saved' : basis.get(Number(l.id))?.basis || null
     const actualQty = s && s.actual_qty != null ? Number(s.actual_qty) : null
     return {
       product_id: l.id,
@@ -137,8 +139,9 @@ export async function stockCountHistory(from: string, to: string): Promise<Row[]
 
 export async function saveStockCounts(date: string, items: Row[]): Promise<{ count: number }> {
   const c = getClient()
-  // Value the count with the current weighted-average cost — actual value is
-  // never hand-typed; it is rate × actual qty and the rate is snapshotted.
+  // Value the count at the last purchase / sale rate — actual value is never
+  // hand-typed; it is rate × actual qty and the rate is snapshotted.
+  // Intermediates have no rate here, so they save at ₹0.
   const rates = await productValuationRates()
   let count = 0
   for (const it of items || []) {

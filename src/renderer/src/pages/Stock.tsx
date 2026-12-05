@@ -4569,10 +4569,16 @@ function DayCloseSection({
                     <TableCell className={cn('py-1.5 text-right text-[13px] font-semibold tabular-nums', off ? (diff < 0 ? 'text-amber-700' : 'text-red-600') : 'text-muted-foreground', __WEB__ && cn(SK_NUM, SK_BRULE, '!bg-[#FFFBF2] !font-bold', off ? '!text-[#8A5300]' : '!text-[#8FA79B]'))}>
                       {has ? formatNum(diff) : '—'}
                     </TableCell>
-                    <TableCell className={cn('py-1.5 text-right text-[13px] tabular-nums text-muted-foreground', __WEB__ && cn(SK_NUM, SK_BRULE, SK_BOPEN, '!font-medium !text-[#5A6B62]'))}>{rateOf(r) ? formatNum(rateOf(r)) : <span title="No cost, purchase or sale rate on record for this product, and no opening rate" className="text-[#B3261E]">no rate</span>}
-                      {/* Where the rate came from, when it is not the product's own cost. */}
+                    <TableCell className={cn('py-1.5 text-right text-[13px] tabular-nums text-muted-foreground', __WEB__ && cn(SK_NUM, SK_BRULE, SK_BOPEN, '!font-medium !text-[#5A6B62]'))}>{r.rate_basis === 'wip' ? (
+                        <span title="Intermediate — work in progress is not valued" className="text-[11px] italic text-[#8FA79B]">not valued</span>
+                      ) : rateOf(r) ? (
+                        formatNum(rateOf(r))
+                      ) : (
+                        <span title="No outside purchase or sale of this product on record (inter-company bills are not counted)" className="text-[#B3261E]">no rate</span>
+                      )}
+                      {/* Where the rate came from: last purchase, else last sale. */}
                       {rateOf(r) > 0 && (r.rate_basis === 'purchase' || r.rate_basis === 'sale') && (
-                        <span title={r.rate_basis === 'purchase' ? 'No costed stock movement — valued at its latest purchase rate' : 'No cost or purchase — valued at its latest sale rate'} className="ml-1 rounded bg-[#EEF3EC] px-1 text-[9.5px] font-bold uppercase text-[#5A6B62]">
+                        <span title={r.rate_basis === 'purchase' ? 'Last purchase rate (inter-company purchases skipped)' : 'Never bought from outside — last sale rate (inter-company sales skipped)'} className="ml-1 rounded bg-[#EEF3EC] px-1 text-[9.5px] font-bold uppercase text-[#5A6B62]">
                           {r.rate_basis === 'purchase' ? 'pur' : 'sale'}
                         </span>
                       )}
