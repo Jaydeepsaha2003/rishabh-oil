@@ -3284,14 +3284,22 @@ export function Accounts({
   const [lgOpening, setLgOpening] = useState(0)
   // COMBINE (temporary, view only): other ledgers read together with this one —
   // their lines in date order and one running balance. Nothing is changed.
-  const [lgWith, setLgWith] = useState<number[]>([])
+  // Each one is `${companyId}:${ledgerId}` — a ledger of THIS company or of
+  // another one (INTER-COMPANY: the same party's ledger in the other book).
+  const [lgWith, setLgWith] = useState<string[]>([])
+  const lgWithOf = (k: string): { cid: number; id: number } => ({ cid: Number(k.split(':')[0]), id: Number(k.split(':')[1]) })
+  const lgWithName = (k: string): string => {
+    const w = lgWithOf(k)
+    const nm = String(accounts.find((a2) => Number(a2.id) === w.id)?.name || w.id)
+    return w.cid === cid ? nm : `${nm} · ${String(companies.find((c) => Number(c.id) === w.cid)?.name || 'other company')}`
+  }
   // The GST Nos. of the party behind the open ledger (its master), for the header.
   const [lgGsts, setLgGsts] = useState<{ gstin: string; state: string; party: string }[]>([])
   useEffect(() => {
     setLgGsts([])
     if (ledgerId) void window.api.journal.partyGsts(ledgerId).then(setLgGsts).catch(() => setLgGsts([]))
   }, [ledgerId])
-  useEffect(() => setLgWith([]), [ledgerId])
+  useEffect(() => setLgWith([]), [ledgerId, cid])
   const [lgPreBooks, setLgPreBooks] = useState<Row[]>([])
   const [lgBooksFrom, setLgBooksFrom] = useState('')
   // THE OPENING'S DATE: the later of the period's start and the day the books
@@ -3310,12 +3318,13 @@ export function Accounts({
     const ob: Row = { ...(ob0 as Row) }
     if (lgWith.length) {
       const extra = await Promise.all(
-        lgWith.map(async (id, wi) => {
+        lgWith.map(async (k, wi) => {
+          const { cid: wcid, id } = lgWithOf(k)
           const [ls, o] = await Promise.all([
-            window.api.journal.statement(id, cid).catch(() => [] as Row[]),
-            window.api.journal.opening(id, cid).catch(() => ({ opening: 0 }))
+            window.api.journal.statement(id, wcid).catch(() => [] as Row[]),
+            window.api.journal.opening(id, wcid).catch(() => ({ opening: 0 }))
           ])
-          const nm = String(accounts.find((a2) => Number(a2.id) === id)?.name || '')
+          const nm = lgWithName(k)
           return { ls: ls.map((l): Row => ({ ...l, combined_from: nm, combined_no: wi + 2, id: -Number(l.id) })), opening: Number((o as Row).opening) || 0 }
         })
       )
@@ -5458,6 +5467,12 @@ export function Accounts({
       toast.error(
         `Voucher #${Number(row.id) || '?'} could not be opened — it may have been re-posted or deleted since this statement was drawn. Reload the ledger.`
       )
+      return
+    }
+    // ANOTHER COMPANY'S VOUCHER (an Inter Co. ledger combined into this view)
+    // is never opened under this company — switch company (F3) to open it.
+    if (v.company_id && cid && Number(v.company_id) !== Number(cid)) {
+      toast.info(`This voucher is in ${String(companies.find((c) => Number(c.id) === Number(v.company_id))?.name || 'the other company')} — switch company (F3) to open it.`)
       return
     }
     // A NOTE ENTERED IN ACCOUNTING IS EDITED HERE, DIRECTLY.
@@ -21139,11 +21154,11 @@ Delete ${doc}?`)) return
                   <Select
                     searchable
                     value=""
-                    selected={lgWith.map(String)}
+                    selected={lgWith}
                     onValueChange={(v) => {
-                      const id = Number(v)
-                      if (!id || id === ledgerId) return
-                      setLgWith((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]))
+                      const w = lgWithOf(v)
+                      if (!w.id || !w.cid || (w.cid === cid && w.id === ledgerId)) return
+                      setLgWith((p) => (p.includes(v) ? p.filter((x) => x !== v) : [...p, v]))
                     }}
                   >
                     <SelectTrigger className="h-8 bg-white text-[12px] font-extrabold">
@@ -21157,15 +21172,27 @@ Delete ${doc}?`)) return
                         const key = cur.replace(/[^A-Z0-9 ]/g, ' ').split(/\s+/).filter((w) => w.length >= 3).slice(0, 2).join(' ')
                         const same = (nm: string): boolean => !!key && nm.toUpperCase().replace(/[^A-Z0-9 ]/g, ' ').replace(/\s+/g, ' ').includes(key)
                         // Ticked ones stay in the list (shown ticked) so they can be unticked here too.
+                        // INTER-COMPANY: every other company's ledgers follow — this very
+                        // ledger in the other book first, then that party's others.
+                        const others = (companies as Row[]).filter((c) => Number(c.id) !== cid)
                         const list = (accounts as Row[]).filter((a2) => Number(a2.id) !== ledgerId)
-                        const ordered = [...list.filter((a2) => same(String(a2.name))), ...list.filter((a2) => !same(String(a2.name)))]
-                        return ordered.map((a2) => (
-                          <SelectItem key={String(a2.id)} value={String(a2.id)}>
+                        const isSame = (a2: Row): boolean => Number(a2.id) === ledgerId || same(String(a2.name))
+                        const items: { a2: Row; co?: Row }[] = [
+                          ...list.filter((a2) => same(String(a2.name))).map((a2) => ({ a2 })),
+                          ...others.flatMap((co) => (accounts as Row[]).filter(isSame).sort((x, y) => (Number(y.id) === ledgerId ? 1 : 0) - (Number(x.id) === ledgerId ? 1 : 0)).map((a2) => ({ a2, co }))),
+                          ...list.filter((a2) => !same(String(a2.name))).map((a2) => ({ a2 })),
+                          ...others.flatMap((co) => (accounts as Row[]).filter((a2) => !isSame(a2)).map((a2) => ({ a2, co })))
+                        ]
+                        return items.map(({ a2, co }) => (
+                          <SelectItem key={`${co ? Number(co.id) : cid}:${String(a2.id)}`} value={`${co ? Number(co.id) : cid}:${String(a2.id)}`}>
                             {/* Two lines: the whole name, then its group — a long name is never cut. */}
                             <span className="flex w-full min-w-0 flex-col py-0.5">
                               <span className="whitespace-normal break-words text-[12.5px] font-bold leading-snug text-[#0A1F17]">{String(a2.name)}</span>
                               <span className="mt-0.5 flex items-center gap-1.5">
-                                {same(String(a2.name)) && (
+                                {co && (
+                                  <span className="rounded-[3px] bg-[#EAF0FA] px-1 text-[9px] font-extrabold uppercase tracking-[.06em] text-[#1B4E82]">Inter Co. · {String(co.name)}</span>
+                                )}
+                                {(same(String(a2.name)) || (co && Number(a2.id) === ledgerId)) && (
                                   <span className="rounded-[3px] bg-[#E9F5EE] px-1 text-[9px] font-extrabold uppercase tracking-[.06em] text-[#0B6B45]">same party</span>
                                 )}
                                 <span className="text-[10.5px] font-semibold text-[#8CA396]">{String(a2.acc_group || '')}</span>
@@ -21190,14 +21217,15 @@ Delete ${doc}?`)) return
                 {lgWith.map((id, wi) => (
                   <span
                     key={id}
+                    data-interco={lgWithOf(id).cid !== cid ? 1 : undefined}
                     className="flex h-8 max-w-[260px] flex-none items-center gap-1.5 rounded-[7px] px-2.5"
                     style={{ border: '1px solid #C6DAF0', background: '#EAF0FA', fontSize: 11.5, fontWeight: 800, color: '#1B4E82' }}
-                    title={`${wi + 2} · ${String(accounts.find((a2) => Number(a2.id) === id)?.name || id)} — combined into this view, not merged in the books`}
+                    title={`${wi + 2} · ${lgWithName(id)} — combined into this view, not merged in the books`}
                   >
                     <span className="inline-flex h-[18px] w-[18px] flex-none items-center justify-center rounded-full text-[10px]" style={{ background: LG_COMBINE_TONES[(wi + 1) % LG_COMBINE_TONES.length].bg, color: LG_COMBINE_TONES[(wi + 1) % LG_COMBINE_TONES.length].fg }}>
                       {wi + 2}
                     </span>
-                    <span className="truncate">{String(accounts.find((a2) => Number(a2.id) === id)?.name || id)}</span>
+                    <span className="truncate">{lgWithName(id)}</span>
                     <button type="button" aria-label="Stop combining" onClick={() => setLgWith((p) => p.filter((x) => x !== id))} className="rounded-[4px] px-1 hover:bg-white">
                       ×
                     </button>
