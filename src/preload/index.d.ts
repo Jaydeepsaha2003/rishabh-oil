@@ -699,6 +699,7 @@ export interface Api {
     unlink(id: number, entryId: number): Promise<{ id: number }>
     voucherChoices(args: { companyId?: number; from?: string; to?: string; q?: string }): Promise<Row[]>
     parties(args: { companyId?: number }): Promise<string[]>
+    parts(args: { companyId?: number; exceptId?: number }): Promise<Row[]>
   }
   fd: {
     list: () => Promise<Row[]>

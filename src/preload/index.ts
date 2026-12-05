@@ -1011,7 +1011,8 @@ const api = {
     link: (id: number, entryIds: number[]): Promise<{ linked: number }> => ipcRenderer.invoke('cashRegister:link', { id, entryIds }),
     unlink: (id: number, entryId: number): Promise<{ id: number }> => ipcRenderer.invoke('cashRegister:unlink', { id, entryId }),
     voucherChoices: (args: { companyId?: number; from?: string; to?: string; q?: string }): Promise<Row[]> => ipcRenderer.invoke('cashRegister:voucherChoices', args),
-    parties: (args: { companyId?: number }): Promise<string[]> => ipcRenderer.invoke('cashRegister:parties', args)
+    parties: (args: { companyId?: number }): Promise<string[]> => ipcRenderer.invoke('cashRegister:parties', args),
+    parts: (args: { companyId?: number; exceptId?: number }): Promise<Row[]> => ipcRenderer.invoke('cashRegister:parts', args)
   },
   fd: {
     list: (): Promise<Row[]> => ipcRenderer.invoke('fd:list'),

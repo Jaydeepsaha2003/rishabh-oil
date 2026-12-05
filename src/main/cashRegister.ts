@@ -57,6 +57,10 @@ async function ensure(): Promise<void> {
   // the ledger. Its own list per company — never a ledger.
   const cols = new Set(toPlain(await c.execute('PRAGMA table_info(cash_register)')).map((r) => String(r.name)))
   if (!cols.has('party_name')) await c.execute('ALTER TABLE cash_register ADD COLUMN party_name TEXT')
+  // A cash-out paid AGAINST one party's part of a cash receipt (a token): the
+  // receipt's id and the part's key (CashSplit.key).
+  if (!cols.has('against_cash_id')) await c.execute('ALTER TABLE cash_register ADD COLUMN against_cash_id INTEGER')
+  if (!cols.has('against_part')) await c.execute('ALTER TABLE cash_register ADD COLUMN against_part TEXT')
   await c.execute(`CREATE TABLE IF NOT EXISTS cash_parties (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     company_id INTEGER NOT NULL,
@@ -68,6 +72,8 @@ async function ensure(): Promise<void> {
 }
 
 export interface CashSplit {
+  // Stable id of the part, so payments mapped against it survive an edit.
+  key?: string
   name: string
   amount: number
   branch?: string
@@ -79,6 +85,7 @@ export interface CashSplit {
 function cleanSplits(raw: unknown, amount: number): CashSplit[] {
   const parts = (Array.isArray(raw) ? raw : [])
     .map((p: Row) => ({
+      key: String(p?.key || '').trim() || `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`,
       name: String(p?.name || '').trim(),
       amount: round2(n(p?.amount)),
       ...(p?.branch ? { branch: String(p.branch) } : {}),
@@ -106,7 +113,85 @@ function cleanValues(v: Row): Row {
   if (!(amount > 0)) throw new Error('Enter an amount above 0.')
   const party_name = String(v?.party_name || '').replace(/\s+/g, ' ').trim() || null
   if (!party && !party_name) throw new Error('Choose the ledger or type the party.')
-  return { entry_date, party, party_name, side, amount, narration: String(v?.narration || '').trim() || null, splits: cleanSplits(v?.splits, amount) }
+  const against_cash_id = side === 'cr' && n(v?.against_cash_id) > 0 ? n(v.against_cash_id) : null
+  const against_part = against_cash_id ? String(v?.against_part || '').trim() || null : null
+  return { entry_date, party, party_name, side, amount, narration: String(v?.narration || '').trim() || null, splits: cleanSplits(v?.splits, amount), against_cash_id, against_part }
+}
+
+// A part saved before parts had keys reads with one from its place (i0, i1…) — the
+// stored row is not touched; the next save of that entry writes the same key.
+const splitsOf = (r: Row | undefined): CashSplit[] => {
+  try {
+    return (r?.splits ? (JSON.parse(String(r.splits)) as CashSplit[]) : []).map((p, i) => ({ ...p, key: p.key || `i${i}` }))
+  } catch {
+    return []
+  }
+}
+
+// Paid so far against each part of these receipts: `${cashId}|${key}` -> total.
+async function paidOnParts(cashIds: number[], exceptId?: number): Promise<Map<string, number>> {
+  const out = new Map<string, number>()
+  if (!cashIds.length) return out
+  const rows = toPlain(
+    await getClient().execute({
+      sql: `SELECT against_cash_id, against_part, SUM(amount) AS paid FROM cash_register
+             WHERE against_cash_id IN (${cashIds.map(() => '?').join(',')}) AND id <> ? GROUP BY against_cash_id, against_part`,
+      args: [...cashIds, n(exceptId)]
+    })
+  )
+  for (const r of rows) out.set(`${n(r.against_cash_id)}|${String(r.against_part)}`, round2(n(r.paid)))
+  return out
+}
+
+// A token may only go against a part of a cash receipt of the same company, and never past what is left on it.
+async function checkAgainst(cid: number, v: Row, selfId?: number): Promise<void> {
+  if (!v.against_cash_id) return
+  const head = toPlain(await getClient().execute({ sql: 'SELECT * FROM cash_register WHERE id = ?', args: [v.against_cash_id] }))[0]
+  if (!head || n(head.company_id) !== cid || head.side !== 'dr') throw new Error('That received entry is no longer there.')
+  const part = splitsOf(head).find((p) => p.key === v.against_part)
+  if (!part) throw new Error('That part of the received entry is no longer there.')
+  const paid = (await paidOnParts([v.against_cash_id], selfId)).get(`${v.against_cash_id}|${part.key}`) || 0
+  const left = round2(n(part.amount) - paid)
+  if (v.amount - left > 0.005) throw new Error(`Only ₹${left.toLocaleString('en-IN')} is left on ${part.name}'s part (₹${n(part.amount).toLocaleString('en-IN')}, ₹${paid.toLocaleString('en-IN')} paid).`)
+}
+
+// An edit of a receipt may not drop a part already paid against, nor cut it below what is paid.
+async function checkPartsKept(id: number, splits: CashSplit[]): Promise<void> {
+  const paid = await paidOnParts([id])
+  const old = splitsOf(toPlain(await getClient().execute({ sql: 'SELECT splits FROM cash_register WHERE id = ?', args: [id] }))[0])
+  for (const p of old) {
+    const got = paid.get(`${id}|${p.key}`) || 0
+    if (got <= 0.004) continue
+    const now = splits.find((x) => x.key === p.key)
+    if (!now) throw new Error(`${p.name}'s part has ₹${got.toLocaleString('en-IN')} paid against it — it cannot be removed.`)
+    if (got - n(now.amount) > 0.005) throw new Error(`${p.name}'s part has ₹${got.toLocaleString('en-IN')} paid against it — it cannot go below that.`)
+  }
+}
+
+/** Parts of cash receipts with something still to pay — for a cash-out to go against. */
+export async function listOpenCashParts(args: { companyId?: number; exceptId?: number } = {}): Promise<Row[]> {
+  await ensure()
+  const cid = Number(args.companyId) || getActiveCompanyId()
+  const heads = toPlain(
+    await getClient().execute({ sql: `SELECT * FROM cash_register WHERE company_id = ? AND side = 'dr' AND splits IS NOT NULL ORDER BY entry_date DESC, id DESC`, args: [cid] })
+  )
+  const paid = await paidOnParts(heads.map((h) => n(h.id)), n(args.exceptId))
+  const mine = n(args.exceptId)
+    ? toPlain(await getClient().execute({ sql: 'SELECT against_cash_id, against_part FROM cash_register WHERE id = ?', args: [n(args.exceptId)] }))[0]
+    : undefined
+  const out: Row[] = []
+  for (const h of heads) {
+    for (const p of splitsOf(h)) {
+      if (!p.key) continue
+      const got = paid.get(`${n(h.id)}|${p.key}`) || 0
+      const left = round2(n(p.amount) - got)
+      const isMine = mine && n(mine.against_cash_id) === n(h.id) && String(mine.against_part) === p.key
+      if (left > 0.004 || isMine) {
+        out.push({ cash_id: n(h.id), key: p.key, name: p.name, amount: n(p.amount), paid: got, left, entry_date: h.entry_date, from: h.party_name || h.party })
+      }
+    }
+  }
+  return out
 }
 
 // A typed party joins the company's list, once (case ignored).
@@ -163,16 +248,41 @@ export async function listCashRegister(args: { companyId?: number; from?: string
     : []
   const byCash = new Map<number, Row[]>()
   for (const l of links) byCash.set(n(l.cash_id), [...(byCash.get(n(l.cash_id)) || []), l])
+  // TOKENS: cash paid out against each part of a receipt — read whatever their dates.
+  const ids = rows.map((r) => n(r.id))
+  const tokens = ids.length
+    ? toPlain(
+        await c.execute({
+          sql: `SELECT id, entry_date, amount, party_name, against_cash_id, against_part FROM cash_register
+                 WHERE against_cash_id IN (${ids.map(() => '?').join(',')}) ORDER BY entry_date, id`,
+          args: ids
+        })
+      )
+    : []
+  const tokensOf = new Map<string, Row[]>()
+  for (const t of tokens) {
+    const k = `${n(t.against_cash_id)}|${String(t.against_part)}`
+    tokensOf.set(k, [...(tokensOf.get(k) || []), { id: n(t.id), entry_date: t.entry_date, amount: n(t.amount) }])
+  }
+  // A token's own receipt and part, for the line under it.
+  const againstIds = [...new Set(rows.map((r) => n(r.against_cash_id)).filter((x) => x > 0))]
+  const againstHeads = againstIds.length
+    ? toPlain(await c.execute({ sql: `SELECT id, entry_date, party, party_name, splits FROM cash_register WHERE id IN (${againstIds.map(() => '?').join(',')})`, args: againstIds }))
+    : []
+  const headOf = new Map(againstHeads.map((h) => [n(h.id), h]))
   return {
     opening: round2(opening),
     rows: rows.map((r) => {
-      let splits: CashSplit[] = []
-      try {
-        splits = r.splits ? JSON.parse(String(r.splits)) : []
-      } catch {
-        splits = []
-      }
-      return { ...r, amount: n(r.amount), splits, links: byCash.get(n(r.id)) || [] }
+      const splits = splitsOf(r)
+      const withPaid = splits.map((p) => {
+        const tk = p.key ? tokensOf.get(`${n(r.id)}|${p.key}`) || [] : []
+        const paid = round2(tk.reduce((t, x) => t + n(x.amount), 0))
+        return { ...p, tokens: tk, paid, left: round2(n(p.amount) - paid) }
+      })
+      const ah = r.against_cash_id ? headOf.get(n(r.against_cash_id)) : undefined
+      const ap = ah ? splitsOf(ah).find((p) => p.key === r.against_part) : undefined
+      const against = ah ? { cash_id: n(ah.id), entry_date: ah.entry_date, from: ah.party_name || ah.party, part: ap?.name || '(part removed)' } : null
+      return { ...r, amount: n(r.amount), splits: withPaid, links: byCash.get(n(r.id)) || [], against }
     })
   }
 }
@@ -181,29 +291,37 @@ export async function createCashEntry(values: Row): Promise<{ id: number }> {
   await ensure()
   const v = cleanValues(values)
   const cid = Number(values?.company_id) || getActiveCompanyId()
+  await checkAgainst(cid, v)
   const r = await getClient().execute({
-    sql: `INSERT INTO cash_register (company_id, entry_date, party, party_name, side, amount, narration, splits, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    args: [cid, v.entry_date, v.party, v.party_name, v.side, v.amount, v.narration, v.splits.length ? JSON.stringify(v.splits) : null, getCurrentUser().username || null]
+    sql: `INSERT INTO cash_register (company_id, entry_date, party, party_name, side, amount, narration, splits, against_cash_id, against_part, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    args: [cid, v.entry_date, v.party, v.party_name, v.side, v.amount, v.narration, v.splits.length ? JSON.stringify(v.splits) : null, v.against_cash_id, v.against_part, getCurrentUser().username || null]
   })
   await rememberParty(cid, v.party_name)
+  for (const p of v.splits) await rememberParty(cid, p.name)
   return { id: Number(r.lastInsertRowid) }
 }
 
 export async function updateCashEntry(id: number, values: Row): Promise<{ id: number }> {
   await ensure()
   const v = cleanValues(values)
-  const r = await getClient().execute({
-    sql: `UPDATE cash_register SET entry_date = ?, party = ?, party_name = ?, side = ?, amount = ?, narration = ?, splits = ?, updated_at = datetime('now') WHERE id = ?`,
-    args: [v.entry_date, v.party, v.party_name, v.side, v.amount, v.narration, v.splits.length ? JSON.stringify(v.splits) : null, Number(id)]
-  })
-  if (!r.rowsAffected) throw new Error('That cash entry is no longer there.')
   const head = toPlain(await getClient().execute({ sql: 'SELECT company_id FROM cash_register WHERE id = ?', args: [Number(id)] }))[0]
-  await rememberParty(n(head?.company_id), v.party_name)
+  if (!head) throw new Error('That cash entry is no longer there.')
+  if (v.against_cash_id === Number(id)) throw new Error('An entry cannot be paid against itself.')
+  await checkPartsKept(Number(id), v.side === 'dr' ? v.splits : [])
+  await checkAgainst(n(head.company_id), v, Number(id))
+  await getClient().execute({
+    sql: `UPDATE cash_register SET entry_date = ?, party = ?, party_name = ?, side = ?, amount = ?, narration = ?, splits = ?, against_cash_id = ?, against_part = ?, updated_at = datetime('now') WHERE id = ?`,
+    args: [v.entry_date, v.party, v.party_name, v.side, v.amount, v.narration, v.splits.length ? JSON.stringify(v.splits) : null, v.against_cash_id, v.against_part, Number(id)]
+  })
+  await rememberParty(n(head.company_id), v.party_name)
+  for (const p of v.splits) await rememberParty(n(head.company_id), p.name)
   return { id: Number(id) }
 }
 
 export async function deleteCashEntry(id: number): Promise<{ id: number }> {
   await ensure()
+  const mapped = n(toPlain(await getClient().execute({ sql: 'SELECT COUNT(*) AS k FROM cash_register WHERE against_cash_id = ?', args: [Number(id)] }))[0]?.k)
+  if (mapped) throw new Error(`${mapped} payment${mapped === 1 ? ' is' : 's are'} mapped against this entry's parts — delete those or take them off first.`)
   // A fresh getClient() inside: it hands back the transaction's client.
   await withDbTransaction(async () => {
     await getClient().execute({ sql: 'DELETE FROM cash_register_links WHERE cash_id = ?', args: [Number(id)] })

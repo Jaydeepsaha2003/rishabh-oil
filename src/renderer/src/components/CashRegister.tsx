@@ -57,6 +57,7 @@ const QUICK: { k: string; label: string; range: () => [string, string] }[] = [
 ]
 
 interface SplitRow {
+  key?: string
   name: string
   amount: string
   branch?: string
@@ -72,8 +73,10 @@ interface Form {
   amount: string
   narration: string
   splits: SplitRow[]
+  // A cash-out paid against one party's part of a receipt: "<cash id>|<part key>", or ''.
+  against: string
 }
-const blankForm = (): Form => ({ entry_date: todayISO(), party: '', party_name: '', side: 'cr', amount: '', narration: '', splits: [] })
+const blankForm = (): Form => ({ entry_date: todayISO(), party: '', party_name: '', side: 'cr', amount: '', narration: '', splits: [], against: '' })
 
 // THE CASH REGISTER. A hand-kept cash book: date, party, Dr (cash in) or Cr
 // (cash out), amount — each entry broken into parts if wanted, and linked to
@@ -216,7 +219,8 @@ export function CashRegister({
       side: r.side === 'dr' ? 'dr' : 'cr',
       amount: String(r.amount),
       narration: String(r.narration || ''),
-      splits: (r.splits as Row[]).map((p) => ({ name: String(p.name || ''), amount: String(p.amount ?? ''), branch: p.branch, color: p.color, remark: p.remark }))
+      splits: (r.splits as Row[]).map((p) => ({ key: p.key, name: String(p.name || ''), amount: String(p.amount ?? ''), branch: p.branch, color: p.color, remark: p.remark })),
+      against: r.against_cash_id ? `${String(r.against_cash_id)}|${String(r.against_part || '')}` : ''
     })
   const remove = async (r: Row): Promise<void> => {
     if (!window.confirm(`Delete the cash entry of ${formatINR(n(r.amount))} for ${r.party || r.party_name} on ${formatDate(String(r.entry_date))}? Its voucher links go with it.`)) return
@@ -246,7 +250,9 @@ export function CashRegister({
       side: form.side,
       amount: n(form.amount),
       narration: form.narration,
-      splits: form.splits.map((p) => ({ ...p, amount: n(p.amount) }))
+      splits: form.splits.map((p) => ({ ...p, amount: n(p.amount) })),
+      against_cash_id: form.side === 'cr' && form.against ? Number(form.against.split('|')[0]) : null,
+      against_part: form.side === 'cr' && form.against ? form.against.split('|').slice(1).join('|') : null
     }
     setBusy(true)
     try {
@@ -453,6 +459,14 @@ export function CashRegister({
                           {String(r.party_name)}
                         </span>
                       )}
+                      {!!r.against && (
+                        <span
+                          className="mt-0.5 inline-block max-w-full truncate rounded-[3px] border border-[#C6DAF0] bg-[#F4F8FD] px-1.5 text-[10px] font-bold text-[#1B4E82]"
+                          title={`Paid against ${String(r.against.part)}'s part of the cash received on ${formatDate(String(r.against.entry_date))} from ${String(r.against.from || '')}`}
+                        >
+                          Against {String(r.against.from || '')} · {formatDate(String(r.against.entry_date))}
+                        </span>
+                      )}
                     </span>
                   </span>
                   <span className="truncate px-2 text-[12px] text-[#5A6B62]" title={String(r.narration || '')}>
@@ -514,7 +528,7 @@ export function CashRegister({
                 </div>
                 {isOpen && parts.length > 0 && (
                   <div className="border-b border-[#E4ECE3] bg-[#FAFCF8] px-10 py-2.5">
-                    <div className="grid grid-cols-[repeat(auto-fill,minmax(190px,1fr))] gap-2">
+                    <div className="grid grid-cols-[repeat(auto-fill,minmax(250px,1fr))] gap-2">
                       {parts.map((p, pi) => (
                         <div key={pi} className="rounded-[6px] border border-[#E4ECE3] bg-white px-3 py-2" title={p.remark || undefined}>
                           <div className="flex items-center gap-1.5">
@@ -523,6 +537,21 @@ export function CashRegister({
                           </div>
                           <span className={cn('mt-0.5 inline-block rounded-[2px] border border-transparent px-1 text-[13px] font-bold tabular-nums text-[#33473E]', splitBox(p.color))}>{formatINR(n(p.amount))}</span>
                           {p.remark && <div className="mt-0.5 truncate text-[10.5px] italic text-[#7A8C82]">{p.remark}</div>}
+                          {/* Paid against this part so far, token by token, and what is left. */}
+                          {r.side === 'dr' && (
+                            <div className="mt-1.5 border-t border-[#EEF3EE] pt-1 text-[10.5px] font-semibold tabular-nums">
+                              <div className="flex justify-between gap-2 whitespace-nowrap">
+                                <span className="text-[#B3261E]">Paid {formatINR(n(p.paid))}</span>
+                                <span className={n(p.left) > 0.004 ? 'text-[#8A5300]' : 'text-[#0B6B45]'}>{n(p.left) > 0.004 ? `Left ${formatINR(n(p.left))}` : 'Settled'}</span>
+                              </div>
+                              {((p.tokens as Row[]) || []).map((t) => (
+                                <div key={n(t.id)} className="flex justify-between text-[#7A8C82]">
+                                  <span>{formatDate(String(t.entry_date))}</span>
+                                  <span>{formatINR(n(t.amount))}</span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       ))}
                       {left > 0.004 && (
@@ -601,6 +630,29 @@ function EntryDialog({
     }
   }, [companyId])
   const setPart = (i: number, patch: Partial<SplitRow>): void => set({ splits: form.splits.map((p, j) => (j === i ? { ...p, ...patch } : p)) })
+  // Parts of cash received with something still to pay — a cash-out can go against one.
+  const [openParts, setOpenParts] = useState<Row[]>([])
+  useEffect(() => {
+    if (form.side !== 'cr') return
+    let live = true
+    window.api.cashRegister
+      .parts({ companyId, exceptId: form.id })
+      .then((l) => live && setOpenParts(l))
+      .catch(() => undefined)
+    return () => {
+      live = false
+    }
+  }, [companyId, form.side, form.id])
+  const pickAgainst = (v: string): void => {
+    if (v === '__none') return set({ against: '' })
+    const p = openParts.find((x) => `${String(x.cash_id)}|${String(x.key)}` === v)
+    set({
+      against: v,
+      // The token is for that party: name and (when blank) the amount still left are filled in.
+      party_name: form.party_name || String(p?.name || ''),
+      amount: form.amount || (p ? String(p.left) : '')
+    })
+  }
   const amt = n(form.amount)
   const splitTot = r2(form.splits.reduce((t, p) => t + n(p.amount), 0))
   const left = r2(amt - splitTot)
@@ -659,6 +711,26 @@ function EntryDialog({
             </label>
           </div>
 
+          {/* A TOKEN: this cash-out paid against one party's part of cash received. */}
+          {form.side === 'cr' && (
+            <div className="mt-3 flex flex-col gap-1">
+              <span className={cap}>Against cash received — party's part (optional)</span>
+              <Select value={form.against || '__none'} onValueChange={pickAgainst}>
+                <SelectTrigger className={cn(inp, 'text-left font-semibold normal-case [&>span]:text-left')}>
+                  <SelectValue placeholder="Not against a received part" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__none">Not against a received part</SelectItem>
+                  {openParts.map((p) => (
+                    <SelectItem key={`${String(p.cash_id)}|${String(p.key)}`} value={`${String(p.cash_id)}|${String(p.key)}`}>
+                      {`${String(p.name)} · left ${formatINR(n(p.left))} of ${formatINR(n(p.amount))} · from ${String(p.from || '')} ${formatDate(String(p.entry_date))}`}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
+
           {/* THE SPLIT: what the amount is made of. */}
           <div className="mt-4 rounded-[8px] border border-[#DCE6DC]">
             <div className="flex items-center gap-2 border-b border-[#EEF3EE] bg-[#F7FAF6] px-3 py-2">
@@ -677,7 +749,10 @@ function EntryDialog({
             {form.splits.length === 0 && <div className="px-3 py-3 text-[12px] italic text-[#7A8C82]">Not split — the whole amount is one figure.</div>}
             {form.splits.map((p, i) => (
               <div key={i} className="flex flex-wrap items-center gap-1.5 border-b border-[#F1F5F0] px-3 py-2 last:border-b-0">
-                <input value={p.name} onChange={(e) => setPart(i, { name: e.target.value })} placeholder="Part name" className={cn(inp, 'h-8 min-w-[140px] flex-1')} />
+                {/* A part can be a party: the same typed-party list as the Party field. */}
+                <div className="min-w-[160px] flex-1">
+                  <PartyInput value={p.name} onChange={(v) => setPart(i, { name: v })} names={partyList} className={cn(inp, 'h-8')} placeholder="Part / party name" />
+                </div>
                 <select value={p.branch || ''} onChange={(e) => setPart(i, { branch: e.target.value || undefined })} className={cn(inp, 'h-8 w-[118px] px-1.5 text-[11.5px]')} aria-label="Unit">
                   <option value="">No unit</option>
                   {BRANCHES.map((b) => (
@@ -830,7 +905,7 @@ function LinkDialog({ entry, companyId, onClose, onDone }: { entry: Row; company
  * PARTY: typed freely; names used before are offered as you type (the house
  * dropdown look) — pick one or keep typing a new one. Arrow keys + Enter pick.
  */
-function PartyInput({ value, onChange, names, className }: { value: string; onChange: (v: string) => void; names: string[]; className: string }): React.JSX.Element {
+function PartyInput({ value, onChange, names, className, placeholder }: { value: string; onChange: (v: string) => void; names: string[]; className: string; placeholder?: string }): React.JSX.Element {
   const [open, setOpen] = useState(false)
   const [hi, setHi] = useState(0)
   const t = value.trim().toLowerCase()
@@ -866,7 +941,7 @@ function PartyInput({ value, onChange, names, className }: { value: string; onCh
             setOpen(false)
           }
         }}
-        placeholder="Type a name — not a ledger"
+        placeholder={placeholder || 'Type a name — not a ledger'}
         className={cn(className, 'font-semibold')}
         autoComplete="off"
       />
