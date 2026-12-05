@@ -36547,11 +36547,11 @@ async function cashflowRegister(from, to, companyId, onlySplits = false, vchType
     if (!allocsOf.has(k)) allocsOf.set(k, []);
     allocsOf.get(k).push({ method: String(a.method || ""), ref: String(a.ref_name || ""), amount: round227(n57(a.amount)) });
   }
-  const splitsOf = /* @__PURE__ */ new Map();
+  const splitsOf2 = /* @__PURE__ */ new Map();
   for (const s7 of splits) {
     const k = n57(s7.line_id);
-    if (!splitsOf.has(k)) splitsOf.set(k, []);
-    splitsOf.get(k).push({ name: String(s7.name || ""), amount: round227(n57(s7.amount)), note: s7.note ? String(s7.note) : "", branch: s7.branch ? String(s7.branch) : "", color: s7.color ? String(s7.color) : "", remark: s7.remark ? String(s7.remark) : "" });
+    if (!splitsOf2.has(k)) splitsOf2.set(k, []);
+    splitsOf2.get(k).push({ name: String(s7.name || ""), amount: round227(n57(s7.amount)), note: s7.note ? String(s7.note) : "", branch: s7.branch ? String(s7.branch) : "", color: s7.color ? String(s7.color) : "", remark: s7.remark ? String(s7.remark) : "" });
   }
   const linesOf = /* @__PURE__ */ new Map();
   for (const l of lines) {
@@ -36568,7 +36568,7 @@ async function cashflowRegister(from, to, companyId, onlySplits = false, vchType
       side: dr > 0 ? "dr" : "cr",
       amount: dr > 0 ? dr : cr,
       refs: allocsOf.get(n57(l.id)) || [],
-      splits: splitsOf.get(n57(l.id)) || []
+      splits: splitsOf2.get(n57(l.id)) || []
     });
   }
   const owned = await (await Promise.resolve().then(() => (init_voucherOwnership(), voucherOwnership_exports))).ownedVoucherIds().catch(() => /* @__PURE__ */ new Set());
@@ -36650,6 +36650,7 @@ __export(cashRegister_exports, {
   linkCashVouchers: () => linkCashVouchers,
   listCashParties: () => listCashParties,
   listCashRegister: () => listCashRegister,
+  listOpenCashParts: () => listOpenCashParts,
   unlinkCashVoucher: () => unlinkCashVoucher,
   updateCashEntry: () => updateCashEntry
 });
@@ -36686,6 +36687,8 @@ async function ensure4() {
   )`);
   const cols = new Set(toPlain40(await c.execute("PRAGMA table_info(cash_register)")).map((r) => String(r.name)));
   if (!cols.has("party_name")) await c.execute("ALTER TABLE cash_register ADD COLUMN party_name TEXT");
+  if (!cols.has("against_cash_id")) await c.execute("ALTER TABLE cash_register ADD COLUMN against_cash_id INTEGER");
+  if (!cols.has("against_part")) await c.execute("ALTER TABLE cash_register ADD COLUMN against_part TEXT");
   await c.execute(`CREATE TABLE IF NOT EXISTS cash_parties (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     company_id INTEGER NOT NULL,
@@ -36697,6 +36700,7 @@ async function ensure4() {
 }
 function cleanSplits(raw, amount2) {
   const parts = (Array.isArray(raw) ? raw : []).map((p) => ({
+    key: String(p?.key || "").trim() || `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`,
     name: String(p?.name || "").trim(),
     amount: round228(n58(p?.amount)),
     ...p?.branch ? { branch: String(p.branch) } : {},
@@ -36721,7 +36725,65 @@ function cleanValues(v) {
   if (!(amount2 > 0)) throw new Error("Enter an amount above 0.");
   const party_name = String(v?.party_name || "").replace(/\s+/g, " ").trim() || null;
   if (!party && !party_name) throw new Error("Choose the ledger or type the party.");
-  return { entry_date, party, party_name, side, amount: amount2, narration: String(v?.narration || "").trim() || null, splits: cleanSplits(v?.splits, amount2) };
+  const against_cash_id = side === "cr" && n58(v?.against_cash_id) > 0 ? n58(v.against_cash_id) : null;
+  const against_part = against_cash_id ? String(v?.against_part || "").trim() || null : null;
+  return { entry_date, party, party_name, side, amount: amount2, narration: String(v?.narration || "").trim() || null, splits: cleanSplits(v?.splits, amount2), against_cash_id, against_part };
+}
+async function paidOnParts(cashIds, exceptId) {
+  const out = /* @__PURE__ */ new Map();
+  if (!cashIds.length) return out;
+  const rows2 = toPlain40(
+    await getClient().execute({
+      sql: `SELECT against_cash_id, against_part, SUM(amount) AS paid FROM cash_register
+             WHERE against_cash_id IN (${cashIds.map(() => "?").join(",")}) AND id <> ? GROUP BY against_cash_id, against_part`,
+      args: [...cashIds, n58(exceptId)]
+    })
+  );
+  for (const r of rows2) out.set(`${n58(r.against_cash_id)}|${String(r.against_part)}`, round228(n58(r.paid)));
+  return out;
+}
+async function checkAgainst(cid, v, selfId) {
+  if (!v.against_cash_id) return;
+  const head = toPlain40(await getClient().execute({ sql: "SELECT * FROM cash_register WHERE id = ?", args: [v.against_cash_id] }))[0];
+  if (!head || n58(head.company_id) !== cid || head.side !== "dr") throw new Error("That received entry is no longer there.");
+  const part = splitsOf(head).find((p) => p.key === v.against_part);
+  if (!part) throw new Error("That part of the received entry is no longer there.");
+  const paid = (await paidOnParts([v.against_cash_id], selfId)).get(`${v.against_cash_id}|${part.key}`) || 0;
+  const left = round228(n58(part.amount) - paid);
+  if (v.amount - left > 5e-3) throw new Error(`Only \u20B9${left.toLocaleString("en-IN")} is left on ${part.name}'s part (\u20B9${n58(part.amount).toLocaleString("en-IN")}, \u20B9${paid.toLocaleString("en-IN")} paid).`);
+}
+async function checkPartsKept(id, splits) {
+  const paid = await paidOnParts([id]);
+  const old = splitsOf(toPlain40(await getClient().execute({ sql: "SELECT splits FROM cash_register WHERE id = ?", args: [id] }))[0]);
+  for (const p of old) {
+    const got = paid.get(`${id}|${p.key}`) || 0;
+    if (got <= 4e-3) continue;
+    const now = splits.find((x) => x.key === p.key);
+    if (!now) throw new Error(`${p.name}'s part has \u20B9${got.toLocaleString("en-IN")} paid against it \u2014 it cannot be removed.`);
+    if (got - n58(now.amount) > 5e-3) throw new Error(`${p.name}'s part has \u20B9${got.toLocaleString("en-IN")} paid against it \u2014 it cannot go below that.`);
+  }
+}
+async function listOpenCashParts(args = {}) {
+  await ensure4();
+  const cid = Number(args.companyId) || getActiveCompanyId();
+  const heads = toPlain40(
+    await getClient().execute({ sql: `SELECT * FROM cash_register WHERE company_id = ? AND side = 'dr' AND splits IS NOT NULL ORDER BY entry_date DESC, id DESC`, args: [cid] })
+  );
+  const paid = await paidOnParts(heads.map((h) => n58(h.id)), n58(args.exceptId));
+  const mine = n58(args.exceptId) ? toPlain40(await getClient().execute({ sql: "SELECT against_cash_id, against_part FROM cash_register WHERE id = ?", args: [n58(args.exceptId)] }))[0] : void 0;
+  const out = [];
+  for (const h of heads) {
+    for (const p of splitsOf(h)) {
+      if (!p.key) continue;
+      const got = paid.get(`${n58(h.id)}|${p.key}`) || 0;
+      const left = round228(n58(p.amount) - got);
+      const isMine = mine && n58(mine.against_cash_id) === n58(h.id) && String(mine.against_part) === p.key;
+      if (left > 4e-3 || isMine) {
+        out.push({ cash_id: n58(h.id), key: p.key, name: p.name, amount: n58(p.amount), paid: got, left, entry_date: h.entry_date, from: h.party_name || h.party });
+      }
+    }
+  }
+  return out;
 }
 async function rememberParty(cid, name) {
   if (name) await getClient().execute({ sql: "INSERT OR IGNORE INTO cash_parties (company_id, name) VALUES (?, ?)", args: [cid, name] });
@@ -36768,16 +36830,35 @@ async function listCashRegister(args = {}) {
   ) : [];
   const byCash = /* @__PURE__ */ new Map();
   for (const l of links) byCash.set(n58(l.cash_id), [...byCash.get(n58(l.cash_id)) || [], l]);
+  const ids = rows2.map((r) => n58(r.id));
+  const tokens2 = ids.length ? toPlain40(
+    await c.execute({
+      sql: `SELECT id, entry_date, amount, party_name, against_cash_id, against_part FROM cash_register
+                 WHERE against_cash_id IN (${ids.map(() => "?").join(",")}) ORDER BY entry_date, id`,
+      args: ids
+    })
+  ) : [];
+  const tokensOf = /* @__PURE__ */ new Map();
+  for (const t of tokens2) {
+    const k = `${n58(t.against_cash_id)}|${String(t.against_part)}`;
+    tokensOf.set(k, [...tokensOf.get(k) || [], { id: n58(t.id), entry_date: t.entry_date, amount: n58(t.amount) }]);
+  }
+  const againstIds = [...new Set(rows2.map((r) => n58(r.against_cash_id)).filter((x) => x > 0))];
+  const againstHeads = againstIds.length ? toPlain40(await c.execute({ sql: `SELECT id, entry_date, party, party_name, splits FROM cash_register WHERE id IN (${againstIds.map(() => "?").join(",")})`, args: againstIds })) : [];
+  const headOf = new Map(againstHeads.map((h) => [n58(h.id), h]));
   return {
     opening: round228(opening),
     rows: rows2.map((r) => {
-      let splits = [];
-      try {
-        splits = r.splits ? JSON.parse(String(r.splits)) : [];
-      } catch {
-        splits = [];
-      }
-      return { ...r, amount: n58(r.amount), splits, links: byCash.get(n58(r.id)) || [] };
+      const splits = splitsOf(r);
+      const withPaid = splits.map((p) => {
+        const tk = p.key ? tokensOf.get(`${n58(r.id)}|${p.key}`) || [] : [];
+        const paid = round228(tk.reduce((t, x) => t + n58(x.amount), 0));
+        return { ...p, tokens: tk, paid, left: round228(n58(p.amount) - paid) };
+      });
+      const ah = r.against_cash_id ? headOf.get(n58(r.against_cash_id)) : void 0;
+      const ap = ah ? splitsOf(ah).find((p) => p.key === r.against_part) : void 0;
+      const against = ah ? { cash_id: n58(ah.id), entry_date: ah.entry_date, from: ah.party_name || ah.party, part: ap?.name || "(part removed)" } : null;
+      return { ...r, amount: n58(r.amount), splits: withPaid, links: byCash.get(n58(r.id)) || [], against };
     })
   };
 }
@@ -36785,27 +36866,35 @@ async function createCashEntry(values) {
   await ensure4();
   const v = cleanValues(values);
   const cid = Number(values?.company_id) || getActiveCompanyId();
+  await checkAgainst(cid, v);
   const r = await getClient().execute({
-    sql: `INSERT INTO cash_register (company_id, entry_date, party, party_name, side, amount, narration, splits, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    args: [cid, v.entry_date, v.party, v.party_name, v.side, v.amount, v.narration, v.splits.length ? JSON.stringify(v.splits) : null, getCurrentUser().username || null]
+    sql: `INSERT INTO cash_register (company_id, entry_date, party, party_name, side, amount, narration, splits, against_cash_id, against_part, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    args: [cid, v.entry_date, v.party, v.party_name, v.side, v.amount, v.narration, v.splits.length ? JSON.stringify(v.splits) : null, v.against_cash_id, v.against_part, getCurrentUser().username || null]
   });
   await rememberParty(cid, v.party_name);
+  for (const p of v.splits) await rememberParty(cid, p.name);
   return { id: Number(r.lastInsertRowid) };
 }
 async function updateCashEntry(id, values) {
   await ensure4();
   const v = cleanValues(values);
-  const r = await getClient().execute({
-    sql: `UPDATE cash_register SET entry_date = ?, party = ?, party_name = ?, side = ?, amount = ?, narration = ?, splits = ?, updated_at = datetime('now') WHERE id = ?`,
-    args: [v.entry_date, v.party, v.party_name, v.side, v.amount, v.narration, v.splits.length ? JSON.stringify(v.splits) : null, Number(id)]
-  });
-  if (!r.rowsAffected) throw new Error("That cash entry is no longer there.");
   const head = toPlain40(await getClient().execute({ sql: "SELECT company_id FROM cash_register WHERE id = ?", args: [Number(id)] }))[0];
-  await rememberParty(n58(head?.company_id), v.party_name);
+  if (!head) throw new Error("That cash entry is no longer there.");
+  if (v.against_cash_id === Number(id)) throw new Error("An entry cannot be paid against itself.");
+  await checkPartsKept(Number(id), v.side === "dr" ? v.splits : []);
+  await checkAgainst(n58(head.company_id), v, Number(id));
+  await getClient().execute({
+    sql: `UPDATE cash_register SET entry_date = ?, party = ?, party_name = ?, side = ?, amount = ?, narration = ?, splits = ?, against_cash_id = ?, against_part = ?, updated_at = datetime('now') WHERE id = ?`,
+    args: [v.entry_date, v.party, v.party_name, v.side, v.amount, v.narration, v.splits.length ? JSON.stringify(v.splits) : null, v.against_cash_id, v.against_part, Number(id)]
+  });
+  await rememberParty(n58(head.company_id), v.party_name);
+  for (const p of v.splits) await rememberParty(n58(head.company_id), p.name);
   return { id: Number(id) };
 }
 async function deleteCashEntry(id) {
   await ensure4();
+  const mapped = n58(toPlain40(await getClient().execute({ sql: "SELECT COUNT(*) AS k FROM cash_register WHERE against_cash_id = ?", args: [Number(id)] }))[0]?.k);
+  if (mapped) throw new Error(`${mapped} payment${mapped === 1 ? " is" : "s are"} mapped against this entry's parts \u2014 delete those or take them off first.`);
   await withDbTransaction(async () => {
     await getClient().execute({ sql: "DELETE FROM cash_register_links WHERE cash_id = ?", args: [Number(id)] });
     await getClient().execute({ sql: "DELETE FROM cash_register WHERE id = ?", args: [Number(id)] });
@@ -36863,7 +36952,7 @@ async function cashVoucherChoices(args = {}) {
     return [r.vch_no, r.vch_type, r.narration, r.dr_accounts, r.cr_accounts].some((f) => String(f || "").toLowerCase().includes(q));
   }).slice(0, 300);
 }
-var n58, round228, ISO, ready7;
+var n58, round228, ISO, ready7, splitsOf;
 var init_cashRegister = __esm({
   "src/main/cashRegister.ts"() {
     init_db();
@@ -36874,6 +36963,13 @@ var init_cashRegister = __esm({
     round228 = (v) => Math.round(v * 100) / 100;
     ISO = /^\d{4}-\d{2}-\d{2}$/;
     ready7 = false;
+    splitsOf = (r) => {
+      try {
+        return (r?.splits ? JSON.parse(String(r.splits)) : []).map((p, i) => ({ ...p, key: p.key || `i${i}` }));
+      } catch {
+        return [];
+      }
+    };
   }
 });
 
@@ -48274,7 +48370,7 @@ async function recordAudit(channel, args, result) {
   );
 }
 function registerIpc() {
-  const READONLY = /:list$|:get$|:items$|:issuances$|:sheet$|:outstanding$|:all$|:summary$|:transfers$|:fyTaxable$|:needs$|:breakdown$|:nextNo$|:liveUsers$|:ips$|:logs$|:dispatchableSales$|:mine$|:pendingCount$|:pending$|:lots$|:unmapped$|:unmappedCount$|:bargainLines$|:bargainNotes$|:bargainInterest$|:consignmentDraws$|^access:heartbeat$|^db:ping$|^db:snapshot$|^app:revision$|^auth:login$|^journal:booksFrom$|^tally:map$|^journal:openings$|^journal:opening$|^journal:accounts$|^journal:statement$|^journal:partyGsts$|^journal:splitNames$|^journal:mergePreview$|^bd:splits$|^notes:relinkCandidates$|^hostinger:status$|^hostinger:plans$|^hostinger:alert$|^journal:releasePreview$|^journal:provisional$|^journal:trialBalance$|^journal:groups$|^journal:groupNames$|^journal:groupTree$|^journal:ledgerMap$|^journal:pendingRefs$|^journal:billsOutstanding$|^journal:tradingAccount$|^dashboard:stats$|^vouchers:nextCode$|^vouchers:forDocument$|^vouchers:subtypes$|^vouchers:alterInfo$|^tfreight:kpis$|^dashboard:position$|^dashboard:layout$|^dashboard:saveLayout$|^productMerge:preview$|^skuRates:parties$|^skuRates:partyCounts$|^consignment:openingLog$|^tags:list$|^tags:for$|^tags:contents$|^consignment:openingLots$|^consignment:invoices$|^tankers:quality$|^tankers:qualityMany$|^tankers:ffaHistory$|^orders:quality$|^gate:partyCategories$|^gate:mncHoldings$|^consignment:outGateChoices$|^gate:waivedOuts$|^gate:forRecord$|^notify:rules$|^notify:list$|^notify:run$|^notify:preview$|^notify:people$|^notify:mutes$|^treasury:alerts$|^treasury:paymentTracker$|^facility:exposures$|^facility:headroom$|^company:setActive$|^company:getActive$|^factory:active$|^factory:companies$|^session:setUser$|^lc:repayments$|^lc:parts$|^lc:parts$|^lc:allRepayments$|^lc:getLimit$|^lc:bankLimits$|^lc:commission$|^lc:commissionCandidates$|^lc:refund$|^lc:refundCandidates$|^journal:accountNames$|^lc:paymentIns$|^lc:openTradingInvoices$|^files:pickDocument$|^files:openDocument$|^bankRecon:imports$|^bankRecon:list$|^bankRecon:suggest$|^bd:kpis$|^bd:limits$|^skuStock:adjustments$|^skuOpening:list$|^skuOpening:date$|^stockCount:previous$|^orders:intercompanySource$|^stockOpening:list$|^stockOpening:date$|^stockOpening:sets$|^stockOpening:setLines$|^stockOpening:ppStages$|^stockOpening:ppFreeTotals$|^production:ppDraws$|^bargains:linkedInvoices$|^bargains:linkedVouchers$|^bargains:voucherChoices$|^cashRegister:voucherChoices$|^cashRegister:parties$|^salesBargains:linkedVouchers$|^salesBargains:voucherChoices$|^bargains:adjustments$|^history:list$|^stockOpening:ppVessels$|^stockOpening:ppReceivers$|^stockOpening:ppWriteoffs$|^work:board$|^work:cutoff$|^work:processes$|^formulationSubcategory:list$|^formulations:versions$|^facility:limitHistory$|^bd:limitReductions$|^bd:allRepayments$|^bd:interestSchedule$|^bd:interestWindow$|^bd:interestPayments$|^bd:linkedOrders$|^bd:salesInvoices$|^bd:parties$|^bd:allParties$|^bd:openTradingInvoices$|^bd:paymentIns$|^bd:partyPayments$|^bd:receiptParts$|^access:entryWindows$|^access:entityHistory$|^trading:list$|^sales:series$|^sales:invoiceGaps$|^salesBargains:returns$|^salesBargains:linkedInvoices$|^salesBargains:unattributedReturns$|^tbill:orphans$|^tbill:rcmRegister$|^production:report$|^production:mix$|^repairs:splitTanker:list$|^vouchers:cashflow$|^repairs:paisa:list$|^tallyNotes:(preview|salesCheck|salesPreview|registerCheck|registerPreview|health|batches|companyBanks|bankSuggest|bankCheck|bankPreview|drafts|bankBooks|bankBook|lineNotes)$|^sales:(tdsPreview|tdsMap|cancelledNos|shortageNotes|shortageNoteMap)$|^orders:(dnNotes|dnNoteMap)$|^suppliers:tdsRecalc$|^(bd|lc):refund(Dues|Totals)$/;
+  const READONLY = /:list$|:get$|:items$|:issuances$|:sheet$|:outstanding$|:all$|:summary$|:transfers$|:fyTaxable$|:needs$|:breakdown$|:nextNo$|:liveUsers$|:ips$|:logs$|:dispatchableSales$|:mine$|:pendingCount$|:pending$|:lots$|:unmapped$|:unmappedCount$|:bargainLines$|:bargainNotes$|:bargainInterest$|:consignmentDraws$|^access:heartbeat$|^db:ping$|^db:snapshot$|^app:revision$|^auth:login$|^journal:booksFrom$|^tally:map$|^journal:openings$|^journal:opening$|^journal:accounts$|^journal:statement$|^journal:partyGsts$|^journal:splitNames$|^journal:mergePreview$|^bd:splits$|^notes:relinkCandidates$|^hostinger:status$|^hostinger:plans$|^hostinger:alert$|^journal:releasePreview$|^journal:provisional$|^journal:trialBalance$|^journal:groups$|^journal:groupNames$|^journal:groupTree$|^journal:ledgerMap$|^journal:pendingRefs$|^journal:billsOutstanding$|^journal:tradingAccount$|^dashboard:stats$|^vouchers:nextCode$|^vouchers:forDocument$|^vouchers:subtypes$|^vouchers:alterInfo$|^tfreight:kpis$|^dashboard:position$|^dashboard:layout$|^dashboard:saveLayout$|^productMerge:preview$|^skuRates:parties$|^skuRates:partyCounts$|^consignment:openingLog$|^tags:list$|^tags:for$|^tags:contents$|^consignment:openingLots$|^consignment:invoices$|^tankers:quality$|^tankers:qualityMany$|^tankers:ffaHistory$|^orders:quality$|^gate:partyCategories$|^gate:mncHoldings$|^consignment:outGateChoices$|^gate:waivedOuts$|^gate:forRecord$|^notify:rules$|^notify:list$|^notify:run$|^notify:preview$|^notify:people$|^notify:mutes$|^treasury:alerts$|^treasury:paymentTracker$|^facility:exposures$|^facility:headroom$|^company:setActive$|^company:getActive$|^factory:active$|^factory:companies$|^session:setUser$|^lc:repayments$|^lc:parts$|^lc:parts$|^lc:allRepayments$|^lc:getLimit$|^lc:bankLimits$|^lc:commission$|^lc:commissionCandidates$|^lc:refund$|^lc:refundCandidates$|^journal:accountNames$|^lc:paymentIns$|^lc:openTradingInvoices$|^files:pickDocument$|^files:openDocument$|^bankRecon:imports$|^bankRecon:list$|^bankRecon:suggest$|^bd:kpis$|^bd:limits$|^skuStock:adjustments$|^skuOpening:list$|^skuOpening:date$|^stockCount:previous$|^orders:intercompanySource$|^stockOpening:list$|^stockOpening:date$|^stockOpening:sets$|^stockOpening:setLines$|^stockOpening:ppStages$|^stockOpening:ppFreeTotals$|^production:ppDraws$|^bargains:linkedInvoices$|^bargains:linkedVouchers$|^bargains:voucherChoices$|^cashRegister:voucherChoices$|^cashRegister:parties$|^cashRegister:parts$|^salesBargains:linkedVouchers$|^salesBargains:voucherChoices$|^bargains:adjustments$|^history:list$|^stockOpening:ppVessels$|^stockOpening:ppReceivers$|^stockOpening:ppWriteoffs$|^work:board$|^work:cutoff$|^work:processes$|^formulationSubcategory:list$|^formulations:versions$|^facility:limitHistory$|^bd:limitReductions$|^bd:allRepayments$|^bd:interestSchedule$|^bd:interestWindow$|^bd:interestPayments$|^bd:linkedOrders$|^bd:salesInvoices$|^bd:parties$|^bd:allParties$|^bd:openTradingInvoices$|^bd:paymentIns$|^bd:partyPayments$|^bd:receiptParts$|^access:entryWindows$|^access:entityHistory$|^trading:list$|^sales:series$|^sales:invoiceGaps$|^salesBargains:returns$|^salesBargains:linkedInvoices$|^salesBargains:unattributedReturns$|^tbill:orphans$|^tbill:rcmRegister$|^production:report$|^production:mix$|^repairs:splitTanker:list$|^vouchers:cashflow$|^repairs:paisa:list$|^tallyNotes:(preview|salesCheck|salesPreview|registerCheck|registerPreview|health|batches|companyBanks|bankSuggest|bankCheck|bankPreview|drafts|bankBooks|bankBook|lineNotes)$|^sales:(tdsPreview|tdsMap|cancelledNos|shortageNotes|shortageNoteMap)$|^orders:(dnNotes|dnNoteMap)$|^suppliers:tdsRecalc$|^(bd|lc):refund(Dues|Totals)$/;
   const AUDIT_SKIP = /* @__PURE__ */ new Set(["config:get", "config:save", "session:setUser", "hostinger:setToken"]);
   const handle = (channel, fn) => {
     ipcMain.handle(channel, async (e, args) => {
@@ -48813,6 +48909,7 @@ function registerIpc() {
   handle("cashRegister:delete", async (_e, { id }) => (await Promise.resolve().then(() => (init_cashRegister(), cashRegister_exports))).deleteCashEntry(Number(id)));
   handle("cashRegister:link", async (_e, { id, entryIds }) => (await Promise.resolve().then(() => (init_cashRegister(), cashRegister_exports))).linkCashVouchers(Number(id), entryIds));
   handle("cashRegister:unlink", async (_e, { id, entryId }) => (await Promise.resolve().then(() => (init_cashRegister(), cashRegister_exports))).unlinkCashVoucher(Number(id), Number(entryId)));
+  handle("cashRegister:parts", async (_e, args) => (await Promise.resolve().then(() => (init_cashRegister(), cashRegister_exports))).listOpenCashParts(args || {}));
   handle("cashRegister:parties", async (_e, args) => (await Promise.resolve().then(() => (init_cashRegister(), cashRegister_exports))).listCashParties(args || {}));
   handle("cashRegister:voucherChoices", async (_e, args) => (await Promise.resolve().then(() => (init_cashRegister(), cashRegister_exports))).cashVoucherChoices(args || {}));
   handle("vouchers:get", (_e, { id }) => getVoucher(id));
