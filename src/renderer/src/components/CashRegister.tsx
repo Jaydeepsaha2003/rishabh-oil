@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
-import { ArrowDownLeft, ArrowUpRight, ChevronRight, Link2, Pencil, Plus, Search, Split, Trash2, Wallet, X } from 'lucide-react'
+import { ArrowDownLeft, ArrowUpRight, ChevronRight, FileSpreadsheet, Landmark, Link2, Pencil, Plus, Scale, Search, Split, Trash2, Wallet, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -7,6 +7,7 @@ import { DatePicker } from '@/components/ui/date-picker'
 import { SplitPartTools, splitBox } from '@/components/SplitPartTools'
 import { colFilter, useColFilterStore } from '@/lib/colFilters'
 import { formatDate, formatINR, todayISO } from '@/lib/format'
+import { exportRowsToExcel, NUM_MONEY } from '@/lib/excel'
 import { cn } from '@/lib/utils'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -22,6 +23,37 @@ const plusDays = (iso: string, d: number): string => {
   t.setDate(t.getDate() + d)
   return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`
 }
+
+const iso = (d: Date): string => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+// The quick periods on the toolbar.
+const QUICK: { k: string; label: string; range: () => [string, string] }[] = [
+  { k: 'today', label: 'Today', range: () => [todayISO(), todayISO()] },
+  {
+    k: 'month',
+    label: 'This month',
+    range: () => {
+      const d = new Date()
+      return [iso(new Date(d.getFullYear(), d.getMonth(), 1)), iso(new Date(d.getFullYear(), d.getMonth() + 1, 0))]
+    }
+  },
+  {
+    k: 'last',
+    label: 'Last month',
+    range: () => {
+      const d = new Date()
+      return [iso(new Date(d.getFullYear(), d.getMonth() - 1, 1)), iso(new Date(d.getFullYear(), d.getMonth(), 0))]
+    }
+  },
+  {
+    k: 'fy',
+    label: 'This FY',
+    range: () => {
+      const d = new Date()
+      const y = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1
+      return [`${y}-04-01`, `${y + 1}-03-31`]
+    }
+  }
+]
 
 interface SplitRow {
   name: string
@@ -68,6 +100,8 @@ export function CashRegister({
   const [form, setForm] = useState<Form | null>(null)
   const [busy, setBusy] = useState(false)
   const [linkFor, setLinkFor] = useState<Row | null>(null)
+  // All, or only cash in (Dr) / cash out (Cr).
+  const [side, setSide] = useState<'all' | 'dr' | 'cr'>('all')
   const colF = useColFilterStore()
 
   const load = useCallback(async () => {
@@ -101,7 +135,8 @@ export function CashRegister({
       )
     )
   }, [rows, q])
-  const cf = colFilter(colF, 'cashreg', searched, [
+  const sided = useMemo(() => (side === 'all' ? searched : searched.filter((r) => r.side === side)), [searched, side])
+  const cf = colFilter(colF, 'cashreg', sided, [
     { key: 'date', get: (r) => formatDate(String(r.entry_date)), sort: 'num' },
     { key: 'party', get: (r) => r.party },
     { key: 'narration', get: (r) => r.narration || '' },
@@ -118,6 +153,55 @@ export function CashRegister({
   const closing = r2(opening + rows.reduce((t, r) => t + (r.side === 'dr' ? n(r.amount) : -n(r.amount)), 0))
   const narrowed = shown.length !== rows.length
   const drcr = (v: number): string => (Math.abs(v) < 0.005 ? 'Nil' : `${formatINR(Math.abs(v))} ${v > 0 ? 'Dr' : 'Cr'}`)
+  const countIn = searched.filter((r) => r.side === 'dr').length
+  const countOut = searched.length - countIn
+  const quickOn = QUICK.find((x) => {
+    const [a, b] = x.range()
+    return a === from && b === to
+  })?.k
+
+  // EXCEL: the entries as shown (search, Dr/Cr and column filters applied),
+  // each followed by its split parts, which fold under it in Excel.
+  const exportExcel = async (): Promise<void> => {
+    if (!shown.length) {
+      toast.error('Nothing to export — no entry is shown.')
+      return
+    }
+    const out: Row[] = []
+    for (const r of shown) {
+      out.push({ ...r, _head: true })
+      const parts = r.splits as Row[]
+      for (const p of parts) out.push({ _part: true, party: `   ${p.name}`, part_amt: n(p.amount), branch: p.branch || '', narration: p.remark || '' })
+      const left = r2(n(r.amount) - parts.reduce((t, p) => t + n(p.amount), 0))
+      if (parts.length && left > 0.004) out.push({ _part: true, party: '   Not split', part_amt: left })
+    }
+    const name = companyName.replace(/[^\w]+/g, '-').replace(/^-|-$/g, '').toLowerCase()
+    try {
+      await exportRowsToExcel({
+        filename: `cash-register-${name}-${from || 'start'}-to-${to || 'end'}`,
+        sheetName: 'Cash register',
+        title: `Cash Register — ${companyName}`,
+        subtitle: `${from ? formatDate(from) : 'start'} to ${to ? formatDate(to) : 'end'} · ${shown.length} entries · opening ${drcr(opening)} · closing ${drcr(closing)}${narrowed ? ' · filtered' : ''}`,
+        columns: [
+          { header: 'Date', key: 'date', width: 12, value: (r) => (r._head ? formatDate(String(r.entry_date)) : '') },
+          { header: 'Party / part', key: 'party', width: 30, value: (r) => r.party },
+          { header: 'Narration / remark', key: 'narration', width: 34, value: (r) => r.narration || '' },
+          { header: 'Dr (cash in)', key: 'dr', width: 15, align: 'right', numFmt: NUM_MONEY, total: 'sum', value: (r) => (r._head && r.side === 'dr' ? n(r.amount) : '') },
+          { header: 'Cr (cash out)', key: 'cr', width: 15, align: 'right', numFmt: NUM_MONEY, total: 'sum', value: (r) => (r._head && r.side === 'cr' ? n(r.amount) : '') },
+          { header: 'Balance', key: 'bal', width: 18, align: 'right', value: (r) => (r._head ? drcr(balAfter.get(n(r.id)) || 0) : '') },
+          { header: 'Split part ₹', key: 'part_amt', width: 14, align: 'right', numFmt: NUM_MONEY, value: (r) => (r._part ? r.part_amt : '') },
+          { header: 'Unit', key: 'branch', width: 12, value: (r) => r.branch || '' },
+          { header: 'Linked vouchers', key: 'links', width: 30, value: (r) => (r._head ? (r.links as Row[]).map((v) => `${vchCode(v)} (${formatDate(String(v.entry_date))})`).join(', ') : '') }
+        ],
+        rows: out,
+        isGroup: (r) => !!r._head,
+        outlineDetail: true,
+        totalLabel: 'Total'
+      })
+    } catch (e) {
+      toast.error((e as Error).message)
+    }
+  }
 
   const edit = (r: Row): void =>
     setForm({
@@ -172,64 +256,117 @@ export function CashRegister({
     }
   }
 
-  const GRID = '28px 112px minmax(180px,1.2fr) minmax(160px,1fr) 132px 132px 96px minmax(170px,1fr) 150px 96px'
+  const GRID = '28px 108px minmax(190px,1.3fr) minmax(170px,1.1fr) 136px 136px 100px minmax(180px,1fr) 156px 72px'
+  const tab = (on: boolean): string =>
+    cn('flex h-8 items-center gap-1.5 rounded-[6px] px-3 text-[12px] font-extrabold transition-colors', on ? 'bg-[#0B3D2E] text-white shadow-sm' : 'text-[#33473E] hover:bg-[#EEF4EC]')
+  const pill = (on: boolean): string => cn('rounded-[5px] px-1.5 text-[10.5px] font-extrabold tabular-nums', on ? 'bg-white/15 text-[#C7F03F]' : 'bg-[#EEF3EC] text-[#5A6B62]')
   return (
-    <div className="flex flex-col gap-3 p-4">
-      {/* Head: what this is, the period, search, add. */}
-      <div className="flex flex-wrap items-center gap-3 rounded-[8px] border border-[#DCE6DC] bg-white px-4 py-3">
-        <span className="flex h-9 w-9 items-center justify-center rounded-[8px] bg-[#0B3D2E] text-[#C7F03F]">
-          <Wallet className="h-[18px] w-[18px]" />
-        </span>
-        <div className="flex flex-col">
-          <span className="text-[14px] font-extrabold text-[#0A1F17]">Cash Register</span>
-          <span className="text-[11px] font-semibold text-[#5A6B62]">{companyName} · kept by hand, split and linked to vouchers — posts nothing</span>
-        </div>
-        <span className="flex-1" />
-        <div className="flex items-center gap-1.5">
-          <span className={cap}>From</span>
-          <DatePicker value={from} onChange={(v) => setFrom(v || '')} className="h-8 w-[136px]" />
-          <span className={cap}>To</span>
-          <DatePicker value={to} onChange={(v) => setTo(v || '')} className="h-8 w-[136px]" />
-        </div>
-        <label className="flex h-8 w-[240px] items-center gap-2 rounded-[6px] border border-[#DCE6DC] bg-[#FBFDFA] px-2.5">
-          <Search className="h-3.5 w-3.5 text-[#8FA79B]" />
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search party, narration, amount, voucher…" className="min-w-0 flex-1 bg-transparent text-[12px] outline-none" />
-          {q && (
-            <button type="button" onClick={() => setQ('')} aria-label="Clear search">
-              <X className="h-3.5 w-3.5 text-[#8FA79B]" />
-            </button>
-          )}
-        </label>
-        {rights.create && (
+    // A light paper panel the height of the screen — the register reads on it
+    // the way the other registers do, not floating on the dark backdrop.
+    <div className="m-3 flex min-h-[calc(100dvh-150px)] flex-col gap-3 rounded-[14px] bg-[#F3F6F1] p-4 shadow-[inset_0_0_0_1px_#E1EAE0]">
+      {/* HEAD: the name and the two actions, then the toolbar. */}
+      <div className="rounded-[12px] border border-[#DCE6DC] bg-white shadow-[0_1px_2px_rgba(10,31,23,.04)]">
+        <div className="flex flex-wrap items-center gap-3 px-5 py-4">
+          <span className="flex h-11 w-11 items-center justify-center rounded-[10px] bg-gradient-to-br from-[#0B3D2E] to-[#12553F] text-[#C7F03F] shadow-[0_6px_14px_-6px_rgba(11,61,46,.6)]">
+            <Wallet className="h-5 w-5" />
+          </span>
+          <div className="flex min-w-0 flex-col">
+            <span className="text-[17px] font-extrabold tracking-[-0.01em] text-[#0A1F17]">Cash Register</span>
+            <span className="text-[11.5px] font-semibold text-[#5A6B62]">
+              {companyName} <span className="text-[#B7CDBF]">·</span> cash kept by hand, split into parts and linked to its vouchers <span className="text-[#B7CDBF]">·</span> posts nothing to the books
+            </span>
+          </div>
+          <span className="flex-1" />
           <button
             type="button"
-            onClick={() => setForm(blankForm())}
-            className="flex h-8 items-center gap-1.5 rounded-[6px] bg-[#C7F03F] px-3 text-[12px] font-extrabold text-[#0A1F17] hover:bg-[#B9E22F]"
+            onClick={() => void exportExcel()}
+            title="Download the entries shown, with their split parts, as an Excel sheet"
+            className="flex h-9 items-center gap-1.5 rounded-[8px] border border-[#BFDCC9] bg-[#F1F9F3] px-3.5 text-[12.5px] font-extrabold text-[#0B6B45] hover:bg-[#E3F3E8]"
           >
-            <Plus className="h-4 w-4" /> New cash entry
+            <FileSpreadsheet className="h-4 w-4" /> Excel
           </button>
-        )}
+          {rights.create && (
+            <button
+              type="button"
+              onClick={() => setForm(blankForm())}
+              className="flex h-9 items-center gap-1.5 rounded-[8px] bg-[#C7F03F] px-4 text-[12.5px] font-extrabold text-[#0A1F17] shadow-[0_6px_14px_-8px_rgba(120,160,20,.9)] hover:bg-[#B9E22F]"
+            >
+              <Plus className="h-4 w-4" /> New cash entry
+            </button>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-3 border-t border-[#EEF3EE] bg-[#FBFDFA] px-5 py-2.5">
+          {/* Dr / Cr */}
+          <div className="flex items-center gap-0.5 rounded-[8px] border border-[#DCE6DC] bg-white p-0.5">
+            <button type="button" onClick={() => setSide('all')} className={tab(side === 'all')}>
+              All <span className={pill(side === 'all')}>{searched.length}</span>
+            </button>
+            <button type="button" onClick={() => setSide('dr')} className={tab(side === 'dr')}>
+              <ArrowDownLeft className="h-3.5 w-3.5" /> Cash in <span className={pill(side === 'dr')}>{countIn}</span>
+            </button>
+            <button type="button" onClick={() => setSide('cr')} className={tab(side === 'cr')}>
+              <ArrowUpRight className="h-3.5 w-3.5" /> Cash out <span className={pill(side === 'cr')}>{countOut}</span>
+            </button>
+          </div>
+          {/* The period */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {QUICK.map((x) => (
+              <button
+                key={x.k}
+                type="button"
+                onClick={() => {
+                  const [a, b] = x.range()
+                  setFrom(a)
+                  setTo(b)
+                }}
+                className={cn('h-8 rounded-[6px] border px-2.5 text-[11.5px] font-bold', quickOn === x.k ? 'border-[#0B6B45] bg-[#E9F5EE] text-[#0B6B45]' : 'border-[#DCE6DC] bg-white text-[#33473E] hover:border-[#9FC2AC]')}
+              >
+                {x.label}
+              </button>
+            ))}
+            <span className="mx-1 h-5 w-px bg-[#DCE6DC]" />
+            <DatePicker value={from} onChange={(v) => setFrom(v || '')} className="h-8 w-[132px]" />
+            <span className="text-[11px] font-bold text-[#7A8C82]">to</span>
+            <DatePicker value={to} onChange={(v) => setTo(v || '')} className="h-8 w-[132px]" />
+          </div>
+          <span className="flex-1" />
+          <label className="flex h-8 w-[280px] items-center gap-2 rounded-[6px] border border-[#DCE6DC] bg-white px-2.5 focus-within:border-[#0B6B45]">
+            <Search className="h-3.5 w-3.5 text-[#8FA79B]" />
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search party, narration, amount, part, voucher…" className="min-w-0 flex-1 bg-transparent text-[12px] outline-none" />
+            {q && (
+              <button type="button" onClick={() => setQ('')} aria-label="Clear search">
+                <X className="h-3.5 w-3.5 text-[#8FA79B]" />
+              </button>
+            )}
+          </label>
+        </div>
       </div>
 
-      {/* The position: brought forward, in, out, balance. */}
-      <div className="grid grid-cols-2 overflow-hidden rounded-[8px] border border-[#DCE6DC] bg-white md:grid-cols-4">
+      {/* THE POSITION: brought forward, in, out, where it stands. */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {[
-          { k: 'Opening', v: drcr(opening), tone: 'text-[#0A1F17]', bg: '' },
-          { k: narrowed ? 'Cash in (shown)' : 'Cash in · Dr', v: formatINR(tIn), tone: 'text-[#0B6B45]', bg: 'bg-[#F4FAF5]' },
-          { k: narrowed ? 'Cash out (shown)' : 'Cash out · Cr', v: formatINR(tOut), tone: 'text-[#B3261E]', bg: 'bg-[#FDF6F5]' },
-          { k: 'Closing', v: drcr(closing), tone: 'text-[#C7F03F]', bg: 'bg-[#0B3D2E]' }
-        ].map((x, i) => (
-          <div key={x.k} className={cn('px-5 py-3', x.bg, i > 0 && 'border-l border-[#EEF3EE]')}>
-            <div className={cn(cap, x.bg === 'bg-[#0B3D2E]' && '!text-[#9FC2AC]')}>{x.k}</div>
-            <div className={cn('text-[18px] font-extrabold tabular-nums', x.tone)}>{x.v}</div>
+          { k: 'Opening balance', sub: from ? `as on ${formatDate(from)}` : 'before the period', v: drcr(opening), icon: Landmark, ring: 'border-[#DCE6DC] bg-white', ic: 'bg-[#EEF3EC] text-[#33473E]', tone: 'text-[#0A1F17]' },
+          { k: narrowed ? 'Cash in · shown' : 'Cash in · Dr', sub: `${shown.filter((r) => r.side === 'dr').length} entries`, v: formatINR(tIn), icon: ArrowDownLeft, ring: 'border-[#CFE8D7] bg-[#F5FBF6]', ic: 'bg-[#DDF1E4] text-[#0B6B45]', tone: 'text-[#0B6B45]' },
+          { k: narrowed ? 'Cash out · shown' : 'Cash out · Cr', sub: `${shown.filter((r) => r.side === 'cr').length} entries`, v: formatINR(tOut), icon: ArrowUpRight, ring: 'border-[#F2D5D1] bg-[#FDF7F6]', ic: 'bg-[#FBE3E0] text-[#B3261E]', tone: 'text-[#B3261E]' },
+          { k: 'Closing balance', sub: to ? `as on ${formatDate(to)}` : 'to date', v: drcr(closing), icon: Scale, ring: 'border-[#0B3D2E] bg-gradient-to-br from-[#0B3D2E] to-[#145A43]', ic: 'bg-white/10 text-[#C7F03F]', tone: 'text-[#C7F03F]' }
+        ].map((x) => (
+          <div key={x.k} className={cn('flex items-center gap-3 rounded-[12px] border px-4 py-3.5', x.ring)}>
+            <span className={cn('flex h-10 w-10 flex-none items-center justify-center rounded-[10px]', x.ic)}>
+              <x.icon className="h-[18px] w-[18px]" />
+            </span>
+            <div className="min-w-0">
+              <div className={cn(cap, x.k.startsWith('Closing') && '!text-[#9FC2AC]')}>{x.k}</div>
+              <div className={cn('truncate text-[20px] font-extrabold tabular-nums tracking-[-0.02em]', x.tone)}>{x.v}</div>
+              <div className={cn('text-[10.5px] font-semibold', x.k.startsWith('Closing') ? 'text-[#9FC2AC]' : 'text-[#7A8C82]')}>{x.sub}</div>
+            </div>
           </div>
         ))}
       </div>
 
-      {/* The register. */}
-      <div className="overflow-x-auto rounded-[8px] border border-[#DCE6DC] bg-white">
-        <div style={{ minWidth: 1180 }}>
-          <div className="grid items-center bg-[#0B3D2E] text-[9.5px] font-extrabold uppercase tracking-[.1em] text-[#DCEFE4]" style={{ gridTemplateColumns: GRID, minHeight: 40 }}>
+      {/* THE REGISTER — takes the rest of the panel; the head stays put while it scrolls. */}
+      <div className="flex min-h-[320px] flex-1 flex-col overflow-auto rounded-[12px] border border-[#DCE6DC] bg-white">
+        <div className="flex flex-1 flex-col" style={{ minWidth: 1180 }}>
+          <div className="sticky top-0 z-10 grid items-center bg-[#0B3D2E] text-[9.5px] font-extrabold uppercase tracking-[.1em] text-[#DCEFE4]" style={{ gridTemplateColumns: GRID, minHeight: 42 }}>
             <span />
             <span className="px-2">{cf.head('date', 'Date', { onDark: true })}</span>
             <span className="px-2">{cf.head('party', 'Party', { onDark: true })}</span>
@@ -243,13 +380,24 @@ export function CashRegister({
           </div>
           {!data && <div className="py-10 text-center text-[12.5px] font-semibold text-[#5A6B62]">Loading…</div>}
           {data && !rows.length && (
-            <div className="flex flex-col items-center gap-2 py-12 text-center">
-              <Wallet className="h-7 w-7 text-[#B7CDBF]" />
-              <span className="text-[13px] font-bold text-[#33473E]">No cash entry in this period</span>
-              {rights.create && <span className="text-[12px] text-[#5A6B62]">Press “New cash entry” to add the first one.</span>}
+            <div className="flex flex-1 flex-col items-center justify-center gap-2 py-16 text-center">
+              <span className="flex h-14 w-14 items-center justify-center rounded-full bg-[#EEF5EE] text-[#7FA88E]">
+                <Wallet className="h-7 w-7" />
+              </span>
+              <span className="mt-1 text-[14px] font-extrabold text-[#0A1F17]">No cash entry in this period</span>
+              <span className="max-w-[420px] text-[12px] text-[#5A6B62]">Record cash received or paid by hand, break it into parts, and link it to the voucher that books it.</span>
+              {rights.create && (
+                <button
+                  type="button"
+                  onClick={() => setForm(blankForm())}
+                  className="mt-2 flex h-9 items-center gap-1.5 rounded-[8px] bg-[#0B3D2E] px-4 text-[12.5px] font-extrabold text-white hover:bg-[#12553F]"
+                >
+                  <Plus className="h-4 w-4" /> Add the first entry
+                </button>
+              )}
             </div>
           )}
-          {data && rows.length > 0 && !shown.length && <div className="py-10 text-center text-[12.5px] font-semibold text-[#5A6B62]">No entry matches the search or the column filters.</div>}
+          {data && rows.length > 0 && !shown.length && <div className="py-10 text-center text-[12.5px] font-semibold text-[#5A6B62]">No entry matches the search, the Dr / Cr choice or the column filters.</div>}
           {shown.map((r, i) => {
             const id = n(r.id)
             const parts = r.splits as Row[]
