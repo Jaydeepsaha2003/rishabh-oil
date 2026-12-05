@@ -611,7 +611,7 @@ export async function stockLevels(
 }
 
 // The rate the physical count is valued at (₹ per stock unit): the LAST
-// PURCHASE rate of the product, else its LAST SALE rate. Inter-company bills
+// PURCHASE INVOICE rate (as billed — not the adjusted rate, not the bargain) of the product, else its LAST SALE rate. Inter-company bills
 // (a purchase from or sale to the other company of the group) are not a market
 // rate and are skipped. Intermediates are not valued at all — work in
 // progress is not accounted for.
@@ -631,11 +631,11 @@ export async function productValuationBasis(): Promise<Map<number, { rate: numbe
     }
   }
   await latest(
-    `SELECT o.oil_type_id AS pid, COALESCE(NULLIF(o.adjusted_rate, 0), NULLIF(o.invoice_rate, 0), o.bargain_rate) AS rate
+    `SELECT o.oil_type_id AS pid, o.invoice_rate AS rate
        FROM orders o
        JOIN products p ON p.id = o.oil_type_id
        LEFT JOIN suppliers su ON su.id = o.supplier_id
-      WHERE COALESCE(NULLIF(o.adjusted_rate, 0), NULLIF(o.invoice_rate, 0), o.bargain_rate) > 0
+      WHERE o.invoice_rate > 0
         AND COALESCE(p.category, '') <> 'intermediate'
         AND o.intercompany_sale_id IS NULL AND su.company_link_id IS NULL
       ORDER BY (o.company_id = ?) DESC, COALESCE(o.received_date, o.order_date) DESC, o.id DESC`,
