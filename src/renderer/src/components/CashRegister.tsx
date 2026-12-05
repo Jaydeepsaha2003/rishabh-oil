@@ -67,12 +67,13 @@ interface Form {
   id?: number
   entry_date: string
   party: string
+  party_name: string
   side: 'dr' | 'cr'
   amount: string
   narration: string
   splits: SplitRow[]
 }
-const blankForm = (): Form => ({ entry_date: todayISO(), party: '', side: 'cr', amount: '', narration: '', splits: [] })
+const blankForm = (): Form => ({ entry_date: todayISO(), party: '', party_name: '', side: 'cr', amount: '', narration: '', splits: [] })
 
 // THE CASH REGISTER. A hand-kept cash book: date, party, Dr (cash in) or Cr
 // (cash out), amount — each entry broken into parts if wanted, and linked to
@@ -131,7 +132,7 @@ export function CashRegister({
     const s = q.trim().toLowerCase()
     if (!s) return rows
     return rows.filter((r) =>
-      [r.party, r.narration, formatINR(n(r.amount)), String(r.amount), ...(r.splits as Row[]).map((p) => p.name), ...(r.links as Row[]).map(vchCode)].some((f) =>
+      [r.party, r.party_name, r.narration, formatINR(n(r.amount)), String(r.amount), ...(r.splits as Row[]).map((p) => p.name), ...(r.links as Row[]).map(vchCode)].some((f) =>
         String(f || '').toLowerCase().includes(s)
       )
     )
@@ -140,6 +141,7 @@ export function CashRegister({
   const cf = colFilter(colF, 'cashreg', sided, [
     { key: 'date', get: (r) => formatDate(String(r.entry_date)), sort: 'num' },
     { key: 'party', get: (r) => r.party },
+    { key: 'pname', get: (r) => r.party_name || '' },
     { key: 'narration', get: (r) => r.narration || '' },
     { key: 'dr', get: (r) => (r.side === 'dr' ? formatINR(n(r.amount)) : ''), sort: 'num' },
     { key: 'cr', get: (r) => (r.side === 'cr' ? formatINR(n(r.amount)) : ''), sort: 'num' },
@@ -186,6 +188,7 @@ export function CashRegister({
         columns: [
           { header: 'Date', key: 'date', width: 12, value: (r) => (r._head ? formatDate(String(r.entry_date)) : '') },
           { header: 'Ledger / part', key: 'party', width: 30, value: (r) => r.party },
+          { header: 'Party', key: 'pname', width: 24, value: (r) => (r._head ? r.party_name || '' : '') },
           { header: 'Narration / remark', key: 'narration', width: 34, value: (r) => r.narration || '' },
           { header: 'Dr (cash in)', key: 'dr', width: 15, align: 'right', numFmt: NUM_MONEY, total: 'sum', value: (r) => (r._head && r.side === 'dr' ? n(r.amount) : '') },
           { header: 'Cr (cash out)', key: 'cr', width: 15, align: 'right', numFmt: NUM_MONEY, total: 'sum', value: (r) => (r._head && r.side === 'cr' ? n(r.amount) : '') },
@@ -209,6 +212,7 @@ export function CashRegister({
       id: n(r.id),
       entry_date: String(r.entry_date),
       party: String(r.party || ''),
+      party_name: String(r.party_name || ''),
       side: r.side === 'dr' ? 'dr' : 'cr',
       amount: String(r.amount),
       narration: String(r.narration || ''),
@@ -238,6 +242,7 @@ export function CashRegister({
       company_id: companyId,
       entry_date: form.entry_date,
       party: form.party,
+      party_name: form.party_name,
       side: form.side,
       amount: n(form.amount),
       narration: form.narration,
@@ -370,7 +375,10 @@ export function CashRegister({
           <div className="sticky top-0 z-10 grid items-center bg-[#0B3D2E] text-[9.5px] font-extrabold uppercase tracking-[.1em] text-[#DCEFE4]" style={{ gridTemplateColumns: GRID, minHeight: 42 }}>
             <span />
             <span className="px-2">{cf.head('date', 'Date', { onDark: true })}</span>
-            <span className="px-2">{cf.head('party', 'Ledger', { onDark: true })}</span>
+            <span className="flex items-center gap-3 px-2">
+              {cf.head('party', 'Ledger', { onDark: true })}
+              {cf.head('pname', 'Party', { onDark: true })}
+            </span>
             <span className="px-2">{cf.head('narration', 'Narration', { onDark: true })}</span>
             <span className="px-2 text-right">{cf.head('dr', 'Dr · in', { onDark: true, align: 'end' })}</span>
             <span className="px-2 text-right">{cf.head('cr', 'Cr · out', { onDark: true, align: 'end' })}</span>
@@ -435,8 +443,15 @@ export function CashRegister({
                     <span className={cn('flex h-5 w-5 flex-none items-center justify-center rounded-full', r.side === 'dr' ? 'bg-[#E6F5EC] text-[#0B6B45]' : 'bg-[#FDECEA] text-[#B3261E]')}>
                       {r.side === 'dr' ? <ArrowDownLeft className="h-3 w-3" /> : <ArrowUpRight className="h-3 w-3" />}
                     </span>
-                    <span className="truncate font-extrabold text-[#0A1F17]" title={String(r.party)}>
-                      {r.party}
+                    <span className="min-w-0">
+                      <span className="block truncate font-extrabold text-[#0A1F17]" title={String(r.party)}>
+                        {r.party}
+                      </span>
+                      {!!r.party_name && (
+                        <span className="block truncate text-[11px] font-semibold text-[#5A6B62]" title={`Party: ${String(r.party_name)}`}>
+                          {String(r.party_name)}
+                        </span>
+                      )}
                     </span>
                   </span>
                   <span className="truncate px-2 text-[12px] text-[#5A6B62]" title={String(r.narration || '')}>
@@ -539,7 +554,7 @@ export function CashRegister({
         </div>
       </div>
 
-      {form && <EntryDialog form={form} setForm={setForm} busy={busy} onSave={save} partyNames={partyNames} />}
+      {form && <EntryDialog form={form} setForm={setForm} busy={busy} onSave={save} partyNames={partyNames} companyId={companyId} />}
       {linkFor && (
         <LinkDialog
           entry={linkFor}
@@ -561,15 +576,29 @@ function EntryDialog({
   setForm,
   busy,
   onSave,
-  partyNames
+  partyNames,
+  companyId
 }: {
   form: Form
   setForm: (f: Form | null) => void
   busy: boolean
   onSave: () => Promise<void>
   partyNames: string[]
+  companyId?: number
 }): React.JSX.Element {
   const set = (patch: Partial<Form>): void => setForm({ ...form, ...patch })
+  // The typed parties (a list of their own, not ledgers).
+  const [partyList, setPartyList] = useState<string[]>([])
+  useEffect(() => {
+    let live = true
+    window.api.cashRegister
+      .parties({ companyId })
+      .then((l) => live && setPartyList(l))
+      .catch(() => undefined)
+    return () => {
+      live = false
+    }
+  }, [companyId])
   const setPart = (i: number, patch: Partial<SplitRow>): void => set({ splits: form.splits.map((p, j) => (j === i ? { ...p, ...patch } : p)) })
   const amt = n(form.amount)
   const splitTot = r2(form.splits.reduce((t, p) => t + n(p.amount), 0))
@@ -619,7 +648,11 @@ function EntryDialog({
               <span className={cap}>Amount (₹)</span>
               <input inputMode="decimal" value={form.amount} onChange={(e) => set({ amount: e.target.value.replace(/[^\d.]/g, '') })} placeholder="0.00" className={cn(inp, 'text-right font-bold tabular-nums')} />
             </label>
-            <label className="flex flex-col gap-1 sm:col-span-2">
+            <div className="flex flex-col gap-1">
+              <span className={cap}>Party</span>
+              <PartyInput value={form.party_name} onChange={(v) => set({ party_name: v })} names={partyList} className={inp} />
+            </div>
+            <label className="flex flex-col gap-1">
               <span className={cap}>Narration</span>
               <input value={form.narration} onChange={(e) => set({ narration: e.target.value })} placeholder="optional" className={inp} />
             </label>
@@ -792,3 +825,68 @@ function LinkDialog({ entry, companyId, onClose, onDone }: { entry: Row; company
   )
 }
 
+/**
+ * PARTY: typed freely; names used before are offered as you type (the house
+ * dropdown look) — pick one or keep typing a new one. Arrow keys + Enter pick.
+ */
+function PartyInput({ value, onChange, names, className }: { value: string; onChange: (v: string) => void; names: string[]; className: string }): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+  const [hi, setHi] = useState(0)
+  const t = value.trim().toLowerCase()
+  const matches = names.filter((x) => !t || x.toLowerCase().includes(t)).filter((x) => x.toLowerCase() !== t).slice(0, 50)
+  const pick = (v: string): void => {
+    onChange(v)
+    setOpen(false)
+  }
+  return (
+    <div className="relative">
+      <input
+        value={value}
+        onChange={(e) => {
+          onChange(e.target.value)
+          setOpen(true)
+          setHi(0)
+        }}
+        onFocus={() => setOpen(true)}
+        onBlur={() => setTimeout(() => setOpen(false), 120)}
+        onKeyDown={(e) => {
+          if (!open || !matches.length) return
+          if (e.key === 'ArrowDown') {
+            e.preventDefault()
+            setHi((h) => Math.min(matches.length - 1, h + 1))
+          } else if (e.key === 'ArrowUp') {
+            e.preventDefault()
+            setHi((h) => Math.max(0, h - 1))
+          } else if (e.key === 'Enter') {
+            e.preventDefault()
+            pick(matches[hi] ?? value)
+          } else if (e.key === 'Escape') {
+            e.stopPropagation()
+            setOpen(false)
+          }
+        }}
+        placeholder="Type a name — not a ledger"
+        className={cn(className, 'font-semibold')}
+        autoComplete="off"
+      />
+      {open && matches.length > 0 && (
+        <div className="absolute left-0 right-0 top-[calc(100%+4px)] z-50 max-h-[220px] overflow-y-auto rounded-[6px] border border-[#DCE6DC] bg-white py-1 shadow-[0_10px_30px_rgba(10,31,23,.16)]">
+          {matches.map((x, i) => (
+            <button
+              key={x}
+              type="button"
+              onMouseDown={(e) => {
+                e.preventDefault()
+                pick(x)
+              }}
+              onMouseEnter={() => setHi(i)}
+              className={cn('block w-full truncate px-3 py-1.5 text-left text-[13px]', i === hi ? 'bg-[#F0F4FA] text-[#0A1F17]' : 'text-[#33473E]')}
+            >
+              {x}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}

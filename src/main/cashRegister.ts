@@ -53,6 +53,17 @@ async function ensure(): Promise<void> {
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (cash_id, entry_id)
   )`)
+  // PARTY: a name typed by hand (who handed over / took the cash), apart from
+  // the ledger. Its own list per company — never a ledger.
+  const cols = new Set(toPlain(await c.execute('PRAGMA table_info(cash_register)')).map((r) => String(r.name)))
+  if (!cols.has('party_name')) await c.execute('ALTER TABLE cash_register ADD COLUMN party_name TEXT')
+  await c.execute(`CREATE TABLE IF NOT EXISTS cash_parties (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL,
+    name TEXT NOT NULL COLLATE NOCASE,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (company_id, name)
+  )`)
   ready = true
 }
 
@@ -93,7 +104,20 @@ function cleanValues(v: Row): Row {
   if (side !== 'dr' && side !== 'cr') throw new Error('Choose Dr (cash in) or Cr (cash out).')
   const amount = round2(n(v?.amount))
   if (!(amount > 0)) throw new Error('Enter an amount above 0.')
-  return { entry_date, party, side, amount, narration: String(v?.narration || '').trim() || null, splits: cleanSplits(v?.splits, amount) }
+  const party_name = String(v?.party_name || '').replace(/\s+/g, ' ').trim() || null
+  return { entry_date, party, party_name, side, amount, narration: String(v?.narration || '').trim() || null, splits: cleanSplits(v?.splits, amount) }
+}
+
+// A typed party joins the company's list, once (case ignored).
+async function rememberParty(cid: number, name: string | null): Promise<void> {
+  if (name) await getClient().execute({ sql: 'INSERT OR IGNORE INTO cash_parties (company_id, name) VALUES (?, ?)', args: [cid, name] })
+}
+
+/** The company's typed parties, A→Z — offered as the Party field is typed. */
+export async function listCashParties(args: { companyId?: number } = {}): Promise<string[]> {
+  await ensure()
+  const cid = Number(args.companyId) || getActiveCompanyId()
+  return toPlain(await getClient().execute({ sql: 'SELECT name FROM cash_parties WHERE company_id = ? ORDER BY name COLLATE NOCASE', args: [cid] })).map((r) => String(r.name))
 }
 
 // The period's entries, the balance brought forward and each entry's links.
@@ -157,9 +181,10 @@ export async function createCashEntry(values: Row): Promise<{ id: number }> {
   const v = cleanValues(values)
   const cid = Number(values?.company_id) || getActiveCompanyId()
   const r = await getClient().execute({
-    sql: `INSERT INTO cash_register (company_id, entry_date, party, side, amount, narration, splits, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    args: [cid, v.entry_date, v.party, v.side, v.amount, v.narration, v.splits.length ? JSON.stringify(v.splits) : null, getCurrentUser().username || null]
+    sql: `INSERT INTO cash_register (company_id, entry_date, party, party_name, side, amount, narration, splits, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    args: [cid, v.entry_date, v.party, v.party_name, v.side, v.amount, v.narration, v.splits.length ? JSON.stringify(v.splits) : null, getCurrentUser().username || null]
   })
+  await rememberParty(cid, v.party_name)
   return { id: Number(r.lastInsertRowid) }
 }
 
@@ -167,10 +192,12 @@ export async function updateCashEntry(id: number, values: Row): Promise<{ id: nu
   await ensure()
   const v = cleanValues(values)
   const r = await getClient().execute({
-    sql: `UPDATE cash_register SET entry_date = ?, party = ?, side = ?, amount = ?, narration = ?, splits = ?, updated_at = datetime('now') WHERE id = ?`,
-    args: [v.entry_date, v.party, v.side, v.amount, v.narration, v.splits.length ? JSON.stringify(v.splits) : null, Number(id)]
+    sql: `UPDATE cash_register SET entry_date = ?, party = ?, party_name = ?, side = ?, amount = ?, narration = ?, splits = ?, updated_at = datetime('now') WHERE id = ?`,
+    args: [v.entry_date, v.party, v.party_name, v.side, v.amount, v.narration, v.splits.length ? JSON.stringify(v.splits) : null, Number(id)]
   })
   if (!r.rowsAffected) throw new Error('That cash entry is no longer there.')
+  const head = toPlain(await getClient().execute({ sql: 'SELECT company_id FROM cash_register WHERE id = ?', args: [Number(id)] }))[0]
+  await rememberParty(n(head?.company_id), v.party_name)
   return { id: Number(id) }
 }
 

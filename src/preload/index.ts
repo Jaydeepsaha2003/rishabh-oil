@@ -1010,7 +1010,8 @@ const api = {
     remove: (id: number): Promise<{ id: number }> => ipcRenderer.invoke('cashRegister:delete', { id }),
     link: (id: number, entryIds: number[]): Promise<{ linked: number }> => ipcRenderer.invoke('cashRegister:link', { id, entryIds }),
     unlink: (id: number, entryId: number): Promise<{ id: number }> => ipcRenderer.invoke('cashRegister:unlink', { id, entryId }),
-    voucherChoices: (args: { companyId?: number; from?: string; to?: string; q?: string }): Promise<Row[]> => ipcRenderer.invoke('cashRegister:voucherChoices', args)
+    voucherChoices: (args: { companyId?: number; from?: string; to?: string; q?: string }): Promise<Row[]> => ipcRenderer.invoke('cashRegister:voucherChoices', args),
+    parties: (args: { companyId?: number }): Promise<string[]> => ipcRenderer.invoke('cashRegister:parties', args)
   },
   fd: {
     list: (): Promise<Row[]> => ipcRenderer.invoke('fd:list'),
