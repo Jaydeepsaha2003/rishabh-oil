@@ -20606,6 +20606,8 @@ Delete ${doc}?`)) return
                                 <TooltipTrigger asChild>
                                   <span
                                     onClick={(e) => e.stopPropagation()}
+                                    // Empty title: the row's own "Open …" tooltip otherwise pops up over this card.
+                                    title=""
                                     style={{ fontStyle: 'normal', fontSize: 9, fontWeight: 900, letterSpacing: '.06em', color: '#fff', background: tint, borderRadius: 3, padding: '1px 6px', whiteSpace: 'nowrap', cursor: 'help' }}
                                   >
                                     SPLIT · {parts.length} bills
