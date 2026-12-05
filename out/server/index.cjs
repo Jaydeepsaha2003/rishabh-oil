@@ -36648,6 +36648,7 @@ __export(cashRegister_exports, {
   createCashEntry: () => createCashEntry,
   deleteCashEntry: () => deleteCashEntry,
   linkCashVouchers: () => linkCashVouchers,
+  listCashParties: () => listCashParties,
   listCashRegister: () => listCashRegister,
   unlinkCashVoucher: () => unlinkCashVoucher,
   updateCashEntry: () => updateCashEntry
@@ -36683,6 +36684,15 @@ async function ensure4() {
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (cash_id, entry_id)
   )`);
+  const cols = new Set(toPlain40(await c.execute("PRAGMA table_info(cash_register)")).map((r) => String(r.name)));
+  if (!cols.has("party_name")) await c.execute("ALTER TABLE cash_register ADD COLUMN party_name TEXT");
+  await c.execute(`CREATE TABLE IF NOT EXISTS cash_parties (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL,
+    name TEXT NOT NULL COLLATE NOCASE,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (company_id, name)
+  )`);
   ready7 = true;
 }
 function cleanSplits(raw, amount2) {
@@ -36705,12 +36715,21 @@ function cleanValues(v) {
   const entry_date = String(v?.entry_date || v?.date || "").slice(0, 10);
   if (!ISO.test(entry_date)) throw new Error("Pick the transaction date.");
   const party = String(v?.party || "").trim();
-  if (!party) throw new Error("Enter the party.");
+  if (!party) throw new Error("Choose the ledger.");
   const side = String(v?.side || "").toLowerCase();
   if (side !== "dr" && side !== "cr") throw new Error("Choose Dr (cash in) or Cr (cash out).");
   const amount2 = round228(n58(v?.amount));
   if (!(amount2 > 0)) throw new Error("Enter an amount above 0.");
-  return { entry_date, party, side, amount: amount2, narration: String(v?.narration || "").trim() || null, splits: cleanSplits(v?.splits, amount2) };
+  const party_name = String(v?.party_name || "").replace(/\s+/g, " ").trim() || null;
+  return { entry_date, party, party_name, side, amount: amount2, narration: String(v?.narration || "").trim() || null, splits: cleanSplits(v?.splits, amount2) };
+}
+async function rememberParty(cid, name) {
+  if (name) await getClient().execute({ sql: "INSERT OR IGNORE INTO cash_parties (company_id, name) VALUES (?, ?)", args: [cid, name] });
+}
+async function listCashParties(args = {}) {
+  await ensure4();
+  const cid = Number(args.companyId) || getActiveCompanyId();
+  return toPlain40(await getClient().execute({ sql: "SELECT name FROM cash_parties WHERE company_id = ? ORDER BY name COLLATE NOCASE", args: [cid] })).map((r) => String(r.name));
 }
 async function listCashRegister(args = {}) {
   await ensure4();
@@ -36767,19 +36786,22 @@ async function createCashEntry(values) {
   const v = cleanValues(values);
   const cid = Number(values?.company_id) || getActiveCompanyId();
   const r = await getClient().execute({
-    sql: `INSERT INTO cash_register (company_id, entry_date, party, side, amount, narration, splits, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    args: [cid, v.entry_date, v.party, v.side, v.amount, v.narration, v.splits.length ? JSON.stringify(v.splits) : null, getCurrentUser().username || null]
+    sql: `INSERT INTO cash_register (company_id, entry_date, party, party_name, side, amount, narration, splits, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    args: [cid, v.entry_date, v.party, v.party_name, v.side, v.amount, v.narration, v.splits.length ? JSON.stringify(v.splits) : null, getCurrentUser().username || null]
   });
+  await rememberParty(cid, v.party_name);
   return { id: Number(r.lastInsertRowid) };
 }
 async function updateCashEntry(id, values) {
   await ensure4();
   const v = cleanValues(values);
   const r = await getClient().execute({
-    sql: `UPDATE cash_register SET entry_date = ?, party = ?, side = ?, amount = ?, narration = ?, splits = ?, updated_at = datetime('now') WHERE id = ?`,
-    args: [v.entry_date, v.party, v.side, v.amount, v.narration, v.splits.length ? JSON.stringify(v.splits) : null, Number(id)]
+    sql: `UPDATE cash_register SET entry_date = ?, party = ?, party_name = ?, side = ?, amount = ?, narration = ?, splits = ?, updated_at = datetime('now') WHERE id = ?`,
+    args: [v.entry_date, v.party, v.party_name, v.side, v.amount, v.narration, v.splits.length ? JSON.stringify(v.splits) : null, Number(id)]
   });
   if (!r.rowsAffected) throw new Error("That cash entry is no longer there.");
+  const head = toPlain40(await getClient().execute({ sql: "SELECT company_id FROM cash_register WHERE id = ?", args: [Number(id)] }))[0];
+  await rememberParty(n58(head?.company_id), v.party_name);
   return { id: Number(id) };
 }
 async function deleteCashEntry(id) {
@@ -48252,7 +48274,7 @@ async function recordAudit(channel, args, result) {
   );
 }
 function registerIpc() {
-  const READONLY = /:list$|:get$|:items$|:issuances$|:sheet$|:outstanding$|:all$|:summary$|:transfers$|:fyTaxable$|:needs$|:breakdown$|:nextNo$|:liveUsers$|:ips$|:logs$|:dispatchableSales$|:mine$|:pendingCount$|:pending$|:lots$|:unmapped$|:unmappedCount$|:bargainLines$|:bargainNotes$|:bargainInterest$|:consignmentDraws$|^access:heartbeat$|^db:ping$|^db:snapshot$|^app:revision$|^auth:login$|^journal:booksFrom$|^tally:map$|^journal:openings$|^journal:opening$|^journal:accounts$|^journal:statement$|^journal:partyGsts$|^journal:splitNames$|^journal:mergePreview$|^bd:splits$|^notes:relinkCandidates$|^hostinger:status$|^hostinger:plans$|^hostinger:alert$|^journal:releasePreview$|^journal:provisional$|^journal:trialBalance$|^journal:groups$|^journal:groupNames$|^journal:groupTree$|^journal:ledgerMap$|^journal:pendingRefs$|^journal:billsOutstanding$|^journal:tradingAccount$|^dashboard:stats$|^vouchers:nextCode$|^vouchers:forDocument$|^vouchers:subtypes$|^vouchers:alterInfo$|^tfreight:kpis$|^dashboard:position$|^dashboard:layout$|^dashboard:saveLayout$|^productMerge:preview$|^skuRates:parties$|^skuRates:partyCounts$|^consignment:openingLog$|^tags:list$|^tags:for$|^tags:contents$|^consignment:openingLots$|^consignment:invoices$|^tankers:quality$|^tankers:qualityMany$|^tankers:ffaHistory$|^orders:quality$|^gate:partyCategories$|^gate:mncHoldings$|^consignment:outGateChoices$|^gate:waivedOuts$|^gate:forRecord$|^notify:rules$|^notify:list$|^notify:run$|^notify:preview$|^notify:people$|^notify:mutes$|^treasury:alerts$|^treasury:paymentTracker$|^facility:exposures$|^facility:headroom$|^company:setActive$|^company:getActive$|^factory:active$|^factory:companies$|^session:setUser$|^lc:repayments$|^lc:parts$|^lc:parts$|^lc:allRepayments$|^lc:getLimit$|^lc:bankLimits$|^lc:commission$|^lc:commissionCandidates$|^lc:refund$|^lc:refundCandidates$|^journal:accountNames$|^lc:paymentIns$|^lc:openTradingInvoices$|^files:pickDocument$|^files:openDocument$|^bankRecon:imports$|^bankRecon:list$|^bankRecon:suggest$|^bd:kpis$|^bd:limits$|^skuStock:adjustments$|^skuOpening:list$|^skuOpening:date$|^stockCount:previous$|^orders:intercompanySource$|^stockOpening:list$|^stockOpening:date$|^stockOpening:sets$|^stockOpening:setLines$|^stockOpening:ppStages$|^stockOpening:ppFreeTotals$|^production:ppDraws$|^bargains:linkedInvoices$|^bargains:linkedVouchers$|^bargains:voucherChoices$|^cashRegister:voucherChoices$|^salesBargains:linkedVouchers$|^salesBargains:voucherChoices$|^bargains:adjustments$|^history:list$|^stockOpening:ppVessels$|^stockOpening:ppReceivers$|^stockOpening:ppWriteoffs$|^work:board$|^work:cutoff$|^work:processes$|^formulationSubcategory:list$|^formulations:versions$|^facility:limitHistory$|^bd:limitReductions$|^bd:allRepayments$|^bd:interestSchedule$|^bd:interestWindow$|^bd:interestPayments$|^bd:linkedOrders$|^bd:salesInvoices$|^bd:parties$|^bd:allParties$|^bd:openTradingInvoices$|^bd:paymentIns$|^bd:partyPayments$|^bd:receiptParts$|^access:entryWindows$|^access:entityHistory$|^trading:list$|^sales:series$|^sales:invoiceGaps$|^salesBargains:returns$|^salesBargains:linkedInvoices$|^salesBargains:unattributedReturns$|^tbill:orphans$|^tbill:rcmRegister$|^production:report$|^production:mix$|^repairs:splitTanker:list$|^vouchers:cashflow$|^repairs:paisa:list$|^tallyNotes:(preview|salesCheck|salesPreview|registerCheck|registerPreview|health|batches|companyBanks|bankSuggest|bankCheck|bankPreview|drafts|bankBooks|bankBook|lineNotes)$|^sales:(tdsPreview|tdsMap|cancelledNos|shortageNotes|shortageNoteMap)$|^orders:(dnNotes|dnNoteMap)$|^suppliers:tdsRecalc$|^(bd|lc):refund(Dues|Totals)$/;
+  const READONLY = /:list$|:get$|:items$|:issuances$|:sheet$|:outstanding$|:all$|:summary$|:transfers$|:fyTaxable$|:needs$|:breakdown$|:nextNo$|:liveUsers$|:ips$|:logs$|:dispatchableSales$|:mine$|:pendingCount$|:pending$|:lots$|:unmapped$|:unmappedCount$|:bargainLines$|:bargainNotes$|:bargainInterest$|:consignmentDraws$|^access:heartbeat$|^db:ping$|^db:snapshot$|^app:revision$|^auth:login$|^journal:booksFrom$|^tally:map$|^journal:openings$|^journal:opening$|^journal:accounts$|^journal:statement$|^journal:partyGsts$|^journal:splitNames$|^journal:mergePreview$|^bd:splits$|^notes:relinkCandidates$|^hostinger:status$|^hostinger:plans$|^hostinger:alert$|^journal:releasePreview$|^journal:provisional$|^journal:trialBalance$|^journal:groups$|^journal:groupNames$|^journal:groupTree$|^journal:ledgerMap$|^journal:pendingRefs$|^journal:billsOutstanding$|^journal:tradingAccount$|^dashboard:stats$|^vouchers:nextCode$|^vouchers:forDocument$|^vouchers:subtypes$|^vouchers:alterInfo$|^tfreight:kpis$|^dashboard:position$|^dashboard:layout$|^dashboard:saveLayout$|^productMerge:preview$|^skuRates:parties$|^skuRates:partyCounts$|^consignment:openingLog$|^tags:list$|^tags:for$|^tags:contents$|^consignment:openingLots$|^consignment:invoices$|^tankers:quality$|^tankers:qualityMany$|^tankers:ffaHistory$|^orders:quality$|^gate:partyCategories$|^gate:mncHoldings$|^consignment:outGateChoices$|^gate:waivedOuts$|^gate:forRecord$|^notify:rules$|^notify:list$|^notify:run$|^notify:preview$|^notify:people$|^notify:mutes$|^treasury:alerts$|^treasury:paymentTracker$|^facility:exposures$|^facility:headroom$|^company:setActive$|^company:getActive$|^factory:active$|^factory:companies$|^session:setUser$|^lc:repayments$|^lc:parts$|^lc:parts$|^lc:allRepayments$|^lc:getLimit$|^lc:bankLimits$|^lc:commission$|^lc:commissionCandidates$|^lc:refund$|^lc:refundCandidates$|^journal:accountNames$|^lc:paymentIns$|^lc:openTradingInvoices$|^files:pickDocument$|^files:openDocument$|^bankRecon:imports$|^bankRecon:list$|^bankRecon:suggest$|^bd:kpis$|^bd:limits$|^skuStock:adjustments$|^skuOpening:list$|^skuOpening:date$|^stockCount:previous$|^orders:intercompanySource$|^stockOpening:list$|^stockOpening:date$|^stockOpening:sets$|^stockOpening:setLines$|^stockOpening:ppStages$|^stockOpening:ppFreeTotals$|^production:ppDraws$|^bargains:linkedInvoices$|^bargains:linkedVouchers$|^bargains:voucherChoices$|^cashRegister:voucherChoices$|^cashRegister:parties$|^salesBargains:linkedVouchers$|^salesBargains:voucherChoices$|^bargains:adjustments$|^history:list$|^stockOpening:ppVessels$|^stockOpening:ppReceivers$|^stockOpening:ppWriteoffs$|^work:board$|^work:cutoff$|^work:processes$|^formulationSubcategory:list$|^formulations:versions$|^facility:limitHistory$|^bd:limitReductions$|^bd:allRepayments$|^bd:interestSchedule$|^bd:interestWindow$|^bd:interestPayments$|^bd:linkedOrders$|^bd:salesInvoices$|^bd:parties$|^bd:allParties$|^bd:openTradingInvoices$|^bd:paymentIns$|^bd:partyPayments$|^bd:receiptParts$|^access:entryWindows$|^access:entityHistory$|^trading:list$|^sales:series$|^sales:invoiceGaps$|^salesBargains:returns$|^salesBargains:linkedInvoices$|^salesBargains:unattributedReturns$|^tbill:orphans$|^tbill:rcmRegister$|^production:report$|^production:mix$|^repairs:splitTanker:list$|^vouchers:cashflow$|^repairs:paisa:list$|^tallyNotes:(preview|salesCheck|salesPreview|registerCheck|registerPreview|health|batches|companyBanks|bankSuggest|bankCheck|bankPreview|drafts|bankBooks|bankBook|lineNotes)$|^sales:(tdsPreview|tdsMap|cancelledNos|shortageNotes|shortageNoteMap)$|^orders:(dnNotes|dnNoteMap)$|^suppliers:tdsRecalc$|^(bd|lc):refund(Dues|Totals)$/;
   const AUDIT_SKIP = /* @__PURE__ */ new Set(["config:get", "config:save", "session:setUser", "hostinger:setToken"]);
   const handle = (channel, fn) => {
     ipcMain.handle(channel, async (e, args) => {
@@ -48791,6 +48813,7 @@ function registerIpc() {
   handle("cashRegister:delete", async (_e, { id }) => (await Promise.resolve().then(() => (init_cashRegister(), cashRegister_exports))).deleteCashEntry(Number(id)));
   handle("cashRegister:link", async (_e, { id, entryIds }) => (await Promise.resolve().then(() => (init_cashRegister(), cashRegister_exports))).linkCashVouchers(Number(id), entryIds));
   handle("cashRegister:unlink", async (_e, { id, entryId }) => (await Promise.resolve().then(() => (init_cashRegister(), cashRegister_exports))).unlinkCashVoucher(Number(id), Number(entryId)));
+  handle("cashRegister:parties", async (_e, args) => (await Promise.resolve().then(() => (init_cashRegister(), cashRegister_exports))).listCashParties(args || {}));
   handle("cashRegister:voucherChoices", async (_e, args) => (await Promise.resolve().then(() => (init_cashRegister(), cashRegister_exports))).cashVoucherChoices(args || {}));
   handle("vouchers:get", (_e, { id }) => getVoucher(id));
   handle(
