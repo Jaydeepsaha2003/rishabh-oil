@@ -38,7 +38,8 @@ export const ACCOUNTS_SECTIONS = [
   { key: 'accountsTallyImport', label: 'Accounting · Tally file updation' },
   { key: 'accountsCashflow', label: 'Accounting · Cashflow Register' },
   { key: 'accountsPayReg', label: 'Accounting · Payment / Receipt Register' },
-  { key: 'accountsJvReg', label: 'Accounting · Journal Register' }
+  { key: 'accountsJvReg', label: 'Accounting · Journal Register' },
+  { key: 'accountsCashRegister', label: 'Accounting · Cash Register' }
 ] as const
 
 export type AccountsSectionKey = (typeof ACCOUNTS_SECTIONS)[number]['key']

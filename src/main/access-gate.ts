@@ -81,6 +81,9 @@ const CHANNEL_RULES: Record<string, Rule> = {
   lc: { module: 'treasuryLc', label: 'Letters of Credit' },
   // FDs are the LC desk's security, so they answer to the same grant.
   fd: { module: 'treasuryLc', label: 'Fixed deposits' },
+  // Accounting's hand-kept cash book: its own section row. Linking or
+  // unlinking a voucher is an edit of the cash entry.
+  cashRegister: { module: 'accountsCashRegister', label: 'Accounting · Cash Register', table: 'cash_register', dateCol: 'entry_date' },
   bd: { module: 'treasuryBd', label: 'Bill Discounting' },
   billDiscounts: { module: 'treasuryBd', label: 'Bill discounts' },
   production: { module: 'production', label: 'Production', table: 'production', dateCol: 'prod_date' },

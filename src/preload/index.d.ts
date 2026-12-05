@@ -690,6 +690,15 @@ export interface Api {
     unreconcile: (lineId: number) => Promise<{ id: number }>
     setSubEntry: (lineId: number, values: Row) => Promise<{ id: number }>
   }
+  cashRegister: {
+    list(args: { companyId?: number; from?: string; to?: string }): Promise<{ opening: number; rows: Row[] }>
+    create(values: Row): Promise<{ id: number }>
+    update(id: number, values: Row): Promise<{ id: number }>
+    remove(id: number): Promise<{ id: number }>
+    link(id: number, entryIds: number[]): Promise<{ linked: number }>
+    unlink(id: number, entryId: number): Promise<{ id: number }>
+    voucherChoices(args: { companyId?: number; from?: string; to?: string; q?: string }): Promise<Row[]>
+  }
   fd: {
     list: () => Promise<Row[]>
     lcLiens: (lcId: number) => Promise<Row[]>

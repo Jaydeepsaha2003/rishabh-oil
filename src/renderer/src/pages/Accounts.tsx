@@ -106,6 +106,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '
 import { TallyLedgers } from '@/components/TallyLedgers'
 import { TallyNotesImport } from '@/components/TallyNotesImport'
 import { CashflowRegister } from '@/components/CashflowRegister'
+import { CashRegister } from '@/components/CashRegister'
 import { PayReceiptRegister } from '@/components/PayReceiptRegister'
 import { JournalRegister } from '@/components/JournalRegister'
 import { RcmRegister } from '@/components/RcmRegister'
@@ -595,7 +596,7 @@ function AmountInput({
 // The Trading Account screen (U) was taken out at the client's request on
 // 30 Sep 2026; journal:tradingAccount on the server is left for any report
 // that wants the roll-up.
-type Screen = 'gateway' | 'voucher' | 'daybook' | 'ledger' | 'trial' | 'purchreg' | 'salesreg' | 'notesreg' | 'tfpur' | 'tfsal' | 'openings' | 'masters' | 'tallyimport' | 'cashflow' | 'payreg' | 'jvreg' | 'rcmreg' | 'bankverify'
+type Screen = 'gateway' | 'voucher' | 'daybook' | 'ledger' | 'trial' | 'purchreg' | 'salesreg' | 'notesreg' | 'tfpur' | 'tfsal' | 'openings' | 'masters' | 'tallyimport' | 'cashflow' | 'payreg' | 'jvreg' | 'rcmreg' | 'bankverify' | 'cashreg'
 type VchType = 'CONTRA' | 'PAYMENT' | 'RECEIPT' | 'JOURNAL' | 'SALE' | 'PURCHASE' | 'DEBIT NOTE' | 'CREDIT NOTE'
 
 // `label` names the VOUCHER TYPE and is used wherever one is named — the tab
@@ -640,6 +641,7 @@ const SCREEN_SECTION: Record<Screen, AccountsSectionKey | null> = {
   payreg: 'accountsPayReg',
   jvreg: 'accountsJvReg',
   rcmreg: 'accountsRcmReg',
+  cashreg: 'accountsCashRegister',
   // Admin only — gated on the role below, not a User Access row.
   bankverify: null
 }
@@ -661,12 +663,13 @@ const SCREEN_LABEL: Record<Screen, string> = {
   payreg: 'the Payment / Receipt Register',
   jvreg: 'the Journal Register',
   rcmreg: 'the RCM Register',
-  bankverify: 'Bank Book Verification'
+  bankverify: 'Bank Book Verification',
+  cashreg: 'the Cash Register'
 }
 // The gateway letters that open a screen ('V' opens a voucher instead).
 const GATE_SCREEN: Record<string, Screen> = {
   P: 'purchreg', S: 'salesreg', D: 'daybook', N: 'notesreg', C: 'notesreg', R: 'tfpur', O: 'tfsal',
-  L: 'ledger', T: 'trial', B: 'openings', M: 'masters', U: 'tallyimport', F: 'cashflow', Y: 'payreg', J: 'jvreg', G: 'rcmreg', Q: 'bankverify'
+  L: 'ledger', T: 'trial', B: 'openings', M: 'masters', U: 'tallyimport', F: 'cashflow', Y: 'payreg', J: 'jvreg', G: 'rcmreg', Q: 'bankverify', H: 'cashreg'
 }
 // Combine ledger: the colour of each numbered ledger (1 = the one opened).
 const LG_COMBINE_TONES = [
@@ -2604,7 +2607,7 @@ export function Accounts({
   // drill-through return uses. replaceState, not pushState: moving about
   // inside Accounting should not fill the browser's Back button with steps.
   // An unsaved voucher's lines are not in the URL — only which voucher it is.
-  const ACCT_SCREENS: Screen[] = ['gateway', 'voucher', 'daybook', 'ledger', 'trial', 'purchreg', 'salesreg', 'notesreg', 'tfpur', 'tfsal', 'openings', 'masters', 'cashflow', 'payreg', 'jvreg', 'rcmreg', 'bankverify']
+  const ACCT_SCREENS: Screen[] = ['gateway', 'voucher', 'daybook', 'ledger', 'trial', 'purchreg', 'salesreg', 'notesreg', 'tfpur', 'tfsal', 'openings', 'masters', 'cashflow', 'payreg', 'jvreg', 'rcmreg', 'bankverify', 'cashreg']
   const urlVoucher = useRef<{ t: string; id: number } | null>(null)
   const urlRead = useRef(false)
   if (__WEB__ && !urlRead.current) {
@@ -5907,6 +5910,8 @@ Delete ${doc}?`)) return
       { key: 'J', label: 'Journal Register', icon: ScrollText, go: () => setScreen('jvreg') },
       // Reverse-charge GST on unregistered transporters' freight bills.
       { key: 'G', label: 'RCM Register', icon: Truck, go: () => setScreen('rcmreg') },
+      // Hand-kept cash entries — split, and linked to the vouchers that book them.
+      { key: 'H', label: 'Cash Register', icon: Wallet, go: () => setScreen('cashreg') },
       // Admin only: verify each bank payment / receipt and its Agst Ref.
       ...(me?.role === 'admin' ? [{ key: 'Q', label: 'Bank Book Verification', icon: Banknote, go: () => setScreen('bankverify') }] : []),
       ...(__WEB__
@@ -23152,6 +23157,7 @@ Delete ${doc}?`)) return
         { k: 'Y', label: 'Pay / Receipt', on: screen === 'payreg', go: () => setScreen('payreg'), hide: !mayScreen('payreg') },
         { k: 'J', label: 'Journals', on: screen === 'jvreg', go: () => setScreen('jvreg'), hide: !mayScreen('jvreg') },
         { k: 'G', label: 'RCM', on: screen === 'rcmreg', go: () => setScreen('rcmreg'), hide: !mayScreen('rcmreg') },
+        { k: 'H', label: 'Cash', on: screen === 'cashreg', go: () => setScreen('cashreg'), hide: !mayScreen('cashreg') },
         // Admin only: check each bank payment / receipt, set its Agst Ref, mark done.
         { k: 'Q', label: 'Bank verify', on: screen === 'bankverify', go: () => setScreen('bankverify'), hide: me?.role !== 'admin' },
         {
@@ -23249,6 +23255,7 @@ Delete ${doc}?`)) return
     const onPayreg = !!company && screen === 'payreg'
     const onJvreg = !!company && screen === 'jvreg'
     const onRcmreg = !!company && screen === 'rcmreg'
+    const onCashreg = !!company && screen === 'cashreg'
     const onBankVerify = !!company && screen === 'bankverify' && me?.role === 'admin'
     const chip: React.CSSProperties = {
       height: 34,
@@ -23509,6 +23516,15 @@ Delete ${doc}?`)) return
             companyName={String(company?.name || '')}
             onOpen={(v) => openRowSource(v, null)}
           />
+        ) : onCashreg ? (
+          <CashRegister
+            period={{ from: dbFrom, to: dbTo }}
+            companyId={company ? Number(company.id) : undefined}
+            companyName={String(company?.name || '')}
+            rights={rightsIn('accountsCashRegister')}
+            partyNames={accounts.map((a) => String(a.name || '')).filter(Boolean)}
+            onOpen={(v) => openRowSource(v, null)}
+          />
         ) : onJvreg ? (
           <JournalRegister
             period={{ from: dbFrom, to: dbTo }}
@@ -23693,6 +23709,16 @@ Delete ${doc}?`)) return
                 period={{ from: dbFrom, to: dbTo }}
                 companyId={company ? Number(company.id) : undefined}
                 companyName={String(company?.name || '')}
+                onOpen={(v) => openRowSource(v, null)}
+              />
+            )}
+            {screen === 'cashreg' && (
+              <CashRegister
+                period={{ from: dbFrom, to: dbTo }}
+                companyId={company ? Number(company.id) : undefined}
+                companyName={String(company?.name || '')}
+                rights={rightsIn('accountsCashRegister')}
+                partyNames={accounts.map((a) => String(a.name || '')).filter(Boolean)}
                 onOpen={(v) => openRowSource(v, null)}
               />
             )}

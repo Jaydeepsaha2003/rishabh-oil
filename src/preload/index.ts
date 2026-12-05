@@ -1003,6 +1003,15 @@ const api = {
     setSubEntry: (lineId: number, values: Row): Promise<{ id: number }> =>
       ipcRenderer.invoke('bankRecon:setSubEntry', { lineId, values })
   },
+  cashRegister: {
+    list: (args: { companyId?: number; from?: string; to?: string }): Promise<{ opening: number; rows: Row[] }> => ipcRenderer.invoke('cashRegister:list', args),
+    create: (values: Row): Promise<{ id: number }> => ipcRenderer.invoke('cashRegister:create', { values }),
+    update: (id: number, values: Row): Promise<{ id: number }> => ipcRenderer.invoke('cashRegister:update', { id, values }),
+    remove: (id: number): Promise<{ id: number }> => ipcRenderer.invoke('cashRegister:delete', { id }),
+    link: (id: number, entryIds: number[]): Promise<{ linked: number }> => ipcRenderer.invoke('cashRegister:link', { id, entryIds }),
+    unlink: (id: number, entryId: number): Promise<{ id: number }> => ipcRenderer.invoke('cashRegister:unlink', { id, entryId }),
+    voucherChoices: (args: { companyId?: number; from?: string; to?: string; q?: string }): Promise<Row[]> => ipcRenderer.invoke('cashRegister:voucherChoices', args)
+  },
   fd: {
     list: (): Promise<Row[]> => ipcRenderer.invoke('fd:list'),
     lcLiens: (lcId: number): Promise<Row[]> => ipcRenderer.invoke('fdLc:list', { lcId }),
