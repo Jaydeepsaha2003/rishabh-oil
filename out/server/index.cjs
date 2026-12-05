@@ -3937,6 +3937,7 @@ function accruedToday(fd) {
 }
 function lienState(l) {
   if (l.released_date) return { active: false, released_on: iso(l.released_date), why: "released" };
+  if (l.lc_row_id == null) return { active: false, released_on: null, why: "LC deleted" };
   if (String(l.lc_workflow || "") === "rejected") return { active: false, released_on: null, why: "LC rejected" };
   if (l.lc_closed) return { active: false, released_on: iso(l.lc_closed), why: "LC closed" };
   return { active: true, released_on: null, why: "" };
@@ -4043,7 +4044,8 @@ async function deleteFd(id) {
   return withDbTransaction(async () => {
     const fd = (await listFds()).find((x) => n4(x.id) === n4(id));
     if (!fd) throw new Error("That FD no longer exists");
-    if (n4(fd.lien_amount) > 4e-3) throw new Error(`${fd.fd_no} still secures an LC \u2014 release the lien first`);
+    const settled = fd.liens.find((l) => l.repayment_id != null);
+    if (settled) throw new Error(`${fd.fd_no}'s lien on ${settled.lc_no || "an LC"} was settled by that LC's repayment / preclosure \u2014 undo that first`);
     await getClient().execute({ sql: "DELETE FROM fd_liens WHERE fd_id = ?", args: [n4(id)] });
     await getClient().execute({ sql: "DELETE FROM fixed_deposits WHERE id = ?", args: [n4(id)] });
     return { id: n4(id) };
@@ -4194,7 +4196,7 @@ var init_fixedDeposits = __esm({
     iso = (v) => String(v || "").slice(0, 10);
     daysBetween = (a, b) => Math.round(((/* @__PURE__ */ new Date(`${b}T00:00:00`)).getTime() - (/* @__PURE__ */ new Date(`${a}T00:00:00`)).getTime()) / 864e5);
     ready2 = false;
-    LIEN_SQL = `SELECT f.*, l.lc_no, l.bank AS lc_bank, l.amount AS lc_amount, l.expiry_date AS lc_maturity,
+    LIEN_SQL = `SELECT f.*, l.id AS lc_row_id, l.lc_no, l.bank AS lc_bank, l.amount AS lc_amount, l.expiry_date AS lc_maturity,
                          l.preclosed_date AS lc_closed, l.workflow_status AS lc_workflow, l.margin_pct AS lc_margin_pct,
                          ROUND(CASE WHEN COALESCE(l.margin_pct, 0) > 0 THEN l.amount * l.margin_pct / 100 +
                            COALESCE((SELECT SUM(p.amount * (p.margin_pct - COALESCE(l.margin_pct, 0)) / 100) FROM lc_parts p
@@ -14457,6 +14459,7 @@ async function deleteLC(id) {
     await c.execute({ sql: "DELETE FROM lc_repayments WHERE lc_id = ?", args: [id] });
     await c.execute({ sql: "DELETE FROM lc_payment_ins WHERE lc_id = ?", args: [id] });
     await c.execute({ sql: "DELETE FROM lc_linked_orders WHERE lc_id = ?", args: [id] });
+    await c.execute({ sql: "DELETE FROM fd_liens WHERE lc_id = ?", args: [id] }).catch(() => void 0);
     await linkTradingDealsToLc(id, []);
     await c.execute({ sql: "DELETE FROM letters_of_credit WHERE id = ?", args: [id] });
     return { id };
