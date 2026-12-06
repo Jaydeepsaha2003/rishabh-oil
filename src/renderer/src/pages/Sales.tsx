@@ -429,6 +429,8 @@ function SalesTab({
   const [productType, setProductType] = useState<string[]>([])
   // Rejected invoices: shown with the rest, hidden, or only those.
   const [rejView, setRejView] = useState<'show' | 'hide' | 'only'>('show')
+  // Purchase returns (billed to a supplier): shown with the rest → hidden → only those.
+  const [retView, setRetView] = useState<'show' | 'hide' | 'only'>('show')
   // Which numbers the invoice series has skipped. A number nobody used is a
   // number somebody has to account for — a cancelled bill, a spoiled form, or
   // one written and never keyed — so it is worth being able to ask.
@@ -913,6 +915,7 @@ function SalesTab({
         return false
       }
       if (rejView !== 'show' && (rejView === 'only') !== !!inv.first.rejected_at) return false
+      if (retView !== 'show' && (retView === 'only') !== !!inv.first.return_supplier_id) return false
       // The dashboard's production rule, line by line (same as the card's sum).
       if (prodScope) {
         const cats = (prodScope.cats as string[]) || []
@@ -934,6 +937,7 @@ function SalesTab({
         ...inv.lines.map((r) => r.product_name),
         // "rejected" and the reason find a rejected invoice.
         ...(inv.first.rejected_at ? ['rejected', inv.first.rejected_reason] : []),
+        ...(inv.first.return_supplier_id ? ['purchase return'] : []),
         // A quantity typed finds it: each line's, and the invoice's total.
         ...inv.lines.map((r) => String(Number(r.qty) || 0)),
         String(Math.round(inv.lines.reduce((t, r) => t + (Number(r.qty) || 0), 0) * 1000) / 1000)
@@ -943,7 +947,7 @@ function SalesTab({
         .toLowerCase()
       return hay.includes(q)
     })
-  }, [invoices, dateFrom, dateTo, search, productType, dispatchedOn, prodScope, rejView])
+  }, [invoices, dateFrom, dateTo, search, productType, dispatchedOn, prodScope, rejView, retView])
 
   // The invoice-register columns that carry a header filter, and how each one
   // reads its value off a grouped invoice. Money/qty format the same way the
@@ -2349,6 +2353,40 @@ function SalesTab({
             <span className="rounded-full bg-[#FDF0EE] px-1.5 text-[11px] font-extrabold tabular-nums text-[#B3261E]">
               {invoices.filter((inv) => !!inv.first.rejected_at).length}
             </span>
+          </button>
+        )}
+        {!unloadOnly && !tdsOnly && (
+          <button
+            type="button"
+            onClick={() => setRetView((v) => (v === 'show' ? 'only' : v === 'only' ? 'hide' : 'show'))}
+            title="Invoices billed to a supplier as a purchase return — click: Shown → Only → Hidden"
+            className={cn(
+              'inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[4px] border px-3 text-[12.5px] font-bold',
+              retView === 'show' ? 'border-[#D6E2D6] bg-white text-[#33473E] hover:bg-[#F7FAF6]' : 'border-[#C98A1B] bg-[#FFF8E9] text-[#8A5300]'
+            )}
+          >
+            <Undo2 className="h-3.5 w-3.5" />
+            Purchase returns {retView === 'show' ? 'shown' : retView === 'hide' ? 'hidden' : 'only'}
+            <span className="rounded-full bg-[#FFF8E9] px-1.5 text-[11px] font-extrabold tabular-nums text-[#8A5300]">
+              {invoices.filter((inv) => !!inv.first.return_supplier_id).length}
+            </span>
+          </button>
+        )}
+        {/* CLEAR: once anything is filtered, one click puts every filter back (dates kept). */}
+        {(Object.values(invCols).some((v) => v.length) || search || productType.length || rejView !== 'show' || retView !== 'show') && (
+          <button
+            type="button"
+            onClick={() => {
+              setInvCols({})
+              setSearch('')
+              setProductType([])
+              setRejView('show')
+              setRetView('show')
+            }}
+            title="Clear the column filters, search, product type and Rejected view (dates stay)"
+            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[4px] border border-[#0B6B45] bg-[#E9F5EE] px-3 text-[12.5px] font-bold text-[#0B6B45] hover:bg-[#DCEFE3]"
+          >
+            <X className="h-3.5 w-3.5" /> Clear filters
           </button>
         )}
         {unloadOnly && (

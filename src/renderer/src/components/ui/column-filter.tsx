@@ -195,7 +195,7 @@ export function ColumnFilter({
             ) : (
               <>
                 <FilterPanelSectionLabel>
-                  {query.trim() ? 'Search results' : 'All values'}
+                  {query.trim() ? `Search results · ${shown.length}` : `All values · ${options.length}`}
                 </FilterPanelSectionLabel>
                 <FilterPanelRow
                   strong

@@ -4200,6 +4200,15 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
                       </TableCell>
                       <TableCell className={cn('whitespace-nowrap text-right font-semibold tabular-nums text-amber-900', __WEB__ && '!text-[14px] !font-bold !text-[#0A1F17]')}>
                         {formatINR(lcsFiltered.reduce((t, l) => t + n(l.paid_to_party ?? l.paid_expected), 0))}
+                        {/* Interest + charges of the drawn LCs — the same "after … int + chg" each row shows, added up. */}
+                        <div className={cn('text-[10px] font-semibold tabular-nums text-muted-foreground', __WEB__ && '!mt-0.5 !text-[11px]')}>
+                          {`after ${formatINR(
+                            lcsFiltered.reduce((t, l) => {
+                              if (l.paid_to_party == null || (n(l.installment_count) > 0 && partyLeft(l) > 0.5)) return t
+                              return t + n(l.amount) - n(n(l.installment_count) > 0 ? l.paid_expected : l.paid_to_party)
+                            }, 0)
+                          )} int + chg`}
+                        </div>
                       </TableCell>
                       <TableCell />
                     </TableRow>

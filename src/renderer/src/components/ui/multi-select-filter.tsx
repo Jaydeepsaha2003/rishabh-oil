@@ -105,7 +105,7 @@ export function MultiSelectFilter({
             <FilterPanelEmpty>No options.</FilterPanelEmpty>
           ) : (
             <>
-              <FilterPanelSectionLabel>{query.trim() ? 'Search results' : 'All values'}</FilterPanelSectionLabel>
+              <FilterPanelSectionLabel>{query.trim() ? `Search results · ${shown.length}` : `All values · ${options.length}`}</FilterPanelSectionLabel>
               <FilterPanelRow
                 strong
                 checked={allShownTicked}
