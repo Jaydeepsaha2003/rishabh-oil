@@ -3299,7 +3299,12 @@ export function Accounts({
     setLgGsts([])
     if (ledgerId) void window.api.journal.partyGsts(ledgerId).then(setLgGsts).catch(() => setLgGsts([]))
   }, [ledgerId])
-  useEffect(() => setLgWith([]), [ledgerId, cid])
+  // HIDDEN COMBINED LEDGERS: still ticked (chip stays, number kept) but left out of the view until shown again.
+  const [lgOff, setLgOff] = useState<string[]>([])
+  useEffect(() => {
+    setLgWith([])
+    setLgOff([])
+  }, [ledgerId, cid])
   const [lgPreBooks, setLgPreBooks] = useState<Row[]>([])
   const [lgBooksFrom, setLgBooksFrom] = useState('')
   // THE OPENING'S DATE: the later of the period's start and the day the books
@@ -3319,6 +3324,7 @@ export function Accounts({
     if (lgWith.length) {
       const extra = await Promise.all(
         lgWith.map(async (k, wi) => {
+          if (lgOff.includes(k)) return { ls: [] as Row[], opening: 0 }
           const { cid: wcid, id } = lgWithOf(k)
           const [ls, o] = await Promise.all([
             window.api.journal.statement(id, wcid).catch(() => [] as Row[]),
@@ -3347,7 +3353,7 @@ export function Accounts({
     setLgOpening(Number(ob.opening) || 0)
     setLgBooksFrom(String(ob.books_from || ''))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [screen, ledgerId, cid, lgProv, lgWith])
+  }, [screen, ledgerId, cid, lgProv, lgWith, lgOff])
   useEffect(() => {
     loadLedger()
   }, [loadLedger])
@@ -5470,9 +5476,14 @@ export function Accounts({
       return
     }
     // ANOTHER COMPANY'S VOUCHER (an Inter Co. ledger combined into this view)
-    // is never opened under this company — switch company (F3) to open it.
+    // is never opened under this company: the book switches to its company
+    // first, then the voucher opens there (the pending-voucher effect).
     if (v.company_id && cid && Number(v.company_id) !== Number(cid)) {
-      toast.info(`This voucher is in ${String(companies.find((c) => Number(c.id) === Number(v.company_id))?.name || 'the other company')} — switch company (F3) to open it.`)
+      const other = companies.find((c) => Number(c.id) === Number(v.company_id))
+      if (!other) return void toast.info('This voucher is in another company — switch company (F3) to open it.')
+      toast.info(`Switched to ${String(other.name)} to open this voucher.`)
+      pendingVoucherRef.current = Number(v.id)
+      setCompany(other)
       return
     }
     // A NOTE ENTERED IN ACCOUNTING IS EDITED HERE, DIRECTLY.
@@ -18526,6 +18537,8 @@ Delete ${doc}?`)) return
     // fractional id so hide / check-off / open work per row.
     const compoundSplit = (r: Row): Row[] => {
       if (lgReco) return [r]
+      // An invoice or note is one bill: its tax lines (CGST/SGST) are not split off it.
+      if (/^(SALE|PURCHASE|DEBIT NOTE|CREDIT NOTE)/i.test(String(r.vch_type || ''))) return [r]
       const ownDr = Number(r.dr) > 0
       const own = ownDr ? Number(r.dr) : Number(r.cr)
       const amt = (g: Row): number => (ownDr ? Number(g.cr) : Number(g.dr)) || 0
@@ -21160,6 +21173,7 @@ Delete ${doc}?`)) return
                       const w = lgWithOf(v)
                       if (!w.id || !w.cid || (w.cid === cid && w.id === ledgerId)) return
                       setLgWith((p) => (p.includes(v) ? p.filter((x) => x !== v) : [...p, v]))
+                      setLgOff((p) => p.filter((x) => x !== v))
                     }}
                   >
                     <SelectTrigger className="h-8 bg-white text-[12px] font-extrabold">
@@ -21220,14 +21234,31 @@ Delete ${doc}?`)) return
                     key={id}
                     data-interco={lgWithOf(id).cid !== cid ? 1 : undefined}
                     className="flex h-8 max-w-[260px] flex-none items-center gap-1.5 rounded-[7px] px-2.5"
-                    style={{ border: '1px solid #C6DAF0', background: '#EAF0FA', fontSize: 11.5, fontWeight: 800, color: '#1B4E82' }}
-                    title={`${wi + 2} · ${lgWithName(id)} — combined into this view, not merged in the books`}
+                    style={{ border: '1px solid #C6DAF0', background: '#EAF0FA', fontSize: 11.5, fontWeight: 800, color: '#1B4E82', opacity: lgOff.includes(id) ? 0.5 : 1 }}
+                    title={`${wi + 2} · ${lgWithName(id)} — ${lgOff.includes(id) ? 'hidden from this view' : 'combined into this view'}, not merged in the books`}
                   >
                     <span className="inline-flex h-[18px] w-[18px] flex-none items-center justify-center rounded-full text-[10px]" style={{ background: LG_COMBINE_TONES[(wi + 1) % LG_COMBINE_TONES.length].bg, color: LG_COMBINE_TONES[(wi + 1) % LG_COMBINE_TONES.length].fg }}>
                       {wi + 2}
                     </span>
-                    <span className="truncate">{lgWithName(id)}</span>
-                    <button type="button" aria-label="Stop combining" onClick={() => setLgWith((p) => p.filter((x) => x !== id))} className="rounded-[4px] px-1 hover:bg-white">
+                    <span className={cn('truncate', lgOff.includes(id) && 'line-through')}>{lgWithName(id)}</span>
+                    <button
+                      type="button"
+                      aria-label={lgOff.includes(id) ? 'Show this ledger again' : 'Hide this ledger'}
+                      title={lgOff.includes(id) ? 'Show its lines again' : 'Hide its lines for now — stays ticked'}
+                      onClick={() => setLgOff((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]))}
+                      className="flex-none rounded-[4px] p-0.5 hover:bg-white"
+                    >
+                      {lgOff.includes(id) ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Stop combining"
+                      onClick={() => {
+                        setLgWith((p) => p.filter((x) => x !== id))
+                        setLgOff((p) => p.filter((x) => x !== id))
+                      }}
+                      className="rounded-[4px] px-1 hover:bg-white"
+                    >
                       ×
                     </button>
                   </span>

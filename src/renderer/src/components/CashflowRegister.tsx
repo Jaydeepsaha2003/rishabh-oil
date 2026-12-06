@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, ArrowDownLeft, ArrowUpRight, CheckCircle2, ChevronRight, ExternalLink, EyeOff, MessageSquareText, Search, SquareParking, X } from 'lucide-react'
 import { DatePicker } from '@/components/ui/date-picker'
+import { ColumnFilter } from '@/components/ui/column-filter'
 import { CashflowExcelDialog } from '@/components/CashflowExcelDialog'
 import { formatDate, formatINR, todayISO } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -49,6 +50,19 @@ const kindIs = (v: Row, k: Kind): boolean => {
 // What was last read for a company, period and view — shown at once on the way
 // back in, and read again behind it.
 const CACHE = new Map<string, { vouchers: Row[]; total: number }>()
+
+// THE COLUMN FILTERS: what each filterable column holds for a voucher.
+const COL_VALUES: Record<string, (v: Row) => string[]> = {
+  date: (v) => [formatDate(v.date)],
+  type: (v) => [String(v.type || '—')],
+  invoice: (v) => [String(v.invoice_no || '—')],
+  party: (v) => [String(v.party || '—')],
+  ledger: (v) => Array.from(new Set(((v.lines as Row[]) || []).map((l) => String(l.account || '—')))),
+  breakdown: (v) => {
+    const xs = ((v.lines as Row[]) || []).flatMap((l) => ((l.splits as Row[]) || []).map((x) => String(x.name || '—')))
+    return xs.length ? Array.from(new Set(xs)) : ['—']
+  }
+}
 
 const REF_WORD: Record<string, string> = { agst_ref: 'Agst Ref', new_ref: 'New Ref', advance: 'Advance', on_account: 'On Account' }
 
@@ -100,6 +114,9 @@ export function CashflowRegister({
   const [showAll, setShowAll] = useState(false)
   const [open, setOpen] = useState<Set<number>>(new Set())
   const [shown, setShown] = useState(200)
+  const [cols, setCols] = useState<Record<string, string[]>>({})
+  // The keyboard cursor: ↑ ↓ move, Enter opens, → / ← open and close the row.
+  const [cur, setCur] = useState(-1)
 
   // ONE ANSWER AT A TIME. The period arrives twice as the page opens (its own
   // default, then the header's) and a slower first read used to land last and
@@ -135,14 +152,17 @@ export function CashflowRegister({
   useEffect(() => {
     void load()
   }, [load])
-  useEffect(() => setShown(200), [q, kind, wrongOnly, balOnly, from, to, showAll])
+  useEffect(() => setShown(200), [q, kind, wrongOnly, balOnly, from, to, showAll, cols])
 
   const hasBreakdown = (v: Row): boolean => (v.lines as Row[]).some((l) => (l.splits as Row[]).length > 0)
   const all = useMemo(() => (data || []).filter((v) => showAll || hasBreakdown(v)), [data, showAll]) // eslint-disable-line react-hooks/exhaustive-deps
   const withBreakdown = useMemo(() => (data || []).filter(hasBreakdown).length, [data]) // eslint-disable-line react-hooks/exhaustive-deps
+  const passCols = (v: Row, skip?: string): boolean =>
+    Object.entries(cols).every(([k, sel]) => k === skip || !sel.length || COL_VALUES[k](v).some((x) => sel.includes(x)))
   const rows = useMemo(() => {
     const s = q.trim().toLowerCase()
     return all.filter((v) => {
+      if (!passCols(v)) return false
       if (!kindIs(v, kind)) return false
       if (wrongOnly && !(v.issues as string[]).length) return false
       if (balOnly && !(v.lines as Row[]).some((l) => (l.splits as Row[]).some(isParked))) return false
@@ -162,7 +182,18 @@ export function CashflowRegister({
         .toLowerCase()
       return hay.includes(s)
     })
-  }, [all, q, kind, wrongOnly, balOnly])
+  }, [all, q, kind, wrongOnly, balOnly, cols]) // eslint-disable-line react-hooks/exhaustive-deps
+  const colOptions = (k: string): { value: string; label: string; count: number }[] => {
+    const seen = new Map<string, number>()
+    for (const v of all) {
+      if (!kindIs(v, kind) || !passCols(v, k)) continue
+      for (const x of COL_VALUES[k](v)) seen.set(x, (seen.get(x) || 0) + 1)
+    }
+    return [...seen.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([value, count]) => ({ value, label: value, count }))
+  }
+  const colHead = (k: string, label: string, align: 'start' | 'end' = 'start'): React.JSX.Element => (
+    <ColumnFilter label={label} options={colOptions(k)} value={cols[k] ?? []} onDark align={align} onApply={(sel) => setCols((p) => ({ ...p, [k]: sel }))} />
+  )
   const sum = (k: string): number => rows.reduce((t, v) => t + n(v[k]), 0)
   // EVERY PART PARKED ON BALANCE in the period (the type tab applies), oldest first.
   const parked = useMemo(
@@ -175,6 +206,42 @@ export function CashflowRegister({
   )
   const parkedTotal = parked.reduce((t, p) => t + n(p.x.amount), 0)
   const wrongCount = useMemo(() => all.filter((v) => kindIs(v, kind) && (v.issues as string[]).length).length, [all, kind])
+
+  useEffect(() => setCur(-1), [rows])
+  const tbodyRef = useRef<HTMLTableSectionElement>(null)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.altKey || e.ctrlKey || e.metaKey || e.defaultPrevented) return
+      const t = e.target as HTMLElement | null
+      if (t && (t.closest('input,textarea,select,[contenteditable="true"]') || t.closest('[role="dialog"],[data-escape-layer]'))) return
+      if (document.querySelector('[role="dialog"],[data-escape-layer]')) return
+      const max = Math.min(rows.length, shown) - 1
+      if (max < 0) return
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault()
+        e.stopPropagation()
+        setCur((c) => (e.key === 'ArrowDown' ? Math.min(max, c + 1) : Math.max(0, c < 0 ? 0 : c - 1)))
+      } else if (cur >= 0 && cur <= max && (e.key === 'Enter' || e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
+        e.preventDefault()
+        e.stopPropagation()
+        const v = rows[cur]
+        if (e.key === 'Enter') onOpen(v)
+        else
+          setOpen((s0) => {
+            const next = new Set(s0)
+            if (e.key === 'ArrowRight') next.add(n(v.id))
+            else next.delete(n(v.id))
+            return next
+          })
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [rows, shown, cur, onOpen])
+  useEffect(() => {
+    if (cur < 0) return
+    tbodyRef.current?.querySelector(`[data-row="${cur}"]`)?.scrollIntoView({ block: 'nearest' })
+  }, [cur])
 
   const toggle = (id: number): void =>
     setOpen((s) => {
@@ -409,19 +476,19 @@ export function CashflowRegister({
             <thead className="bg-[#0B3D2E]">
               <tr>
                 <th className={cn(th, 'w-6')} />
-                <th className={th}>Date</th>
-                <th className={th}>Voucher</th>
-                <th className={th}>Invoice no</th>
+                <th className={th}>{colHead('date', 'Date')}</th>
+                <th className={th}>{colHead('type', 'Voucher')}</th>
+                <th className={th}>{colHead('invoice', 'Invoice no')}</th>
                 <th className={th}>Ref no</th>
-                <th className={th}>Party</th>
-                <th className={th}>Ledgers · Dr → Cr</th>
-                <th className={th}>Breakdown</th>
+                <th className={th}>{colHead('party', 'Party')}</th>
+                <th className={th}>{colHead('ledger', 'Ledgers · Dr → Cr')}</th>
+                <th className={th}>{colHead('breakdown', 'Breakdown')}</th>
                 <th className={cn(th, 'text-right')}>Amount</th>
                 <th className={cn(th, 'text-right')}>In / Out</th>
                 <th className={th}>Check</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody ref={tbodyRef}>
               {loading && !data ? (
                 Array.from({ length: 6 }).map((_, i) => (
                   <tr key={`sk${i}`} className="border-t border-[#EAF0E9]">
@@ -469,11 +536,17 @@ export function CashflowRegister({
                   return (
                     <Fragment key={id}>
                       <tr
-                        onClick={() => toggle(id)}
+                        data-row={i}
+                        onClick={() => {
+                          setCur(i)
+                          toggle(id)
+                        }}
+                        title={v.narration ? String(v.narration) : undefined}
                         className={cn(
                           'cursor-pointer border-t border-[#EAF0E9] hover:bg-[#F7FBF1]',
                           isOpen ? 'bg-[#F4FBF6]' : i % 2 ? 'bg-[#FBFDFA]' : 'bg-white',
-                          issues.length && 'shadow-[inset_3px_0_0_#B3261E]'
+                          issues.length && 'shadow-[inset_3px_0_0_#B3261E]',
+                          i === cur && '!bg-[#EAF5C9] outline outline-1 -outline-offset-1 outline-[#9DBF2E]'
                         )}
                       >
                         <td className={td}>
