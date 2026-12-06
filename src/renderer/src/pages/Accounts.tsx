@@ -21153,6 +21153,7 @@ Delete ${doc}?`)) return
                   {/* MANY IN ONE GO: the list stays open and each pick ticks (or unticks) a ledger. */}
                   <Select
                     searchable
+                    panelClassName="left-auto right-0 w-[680px] max-w-[85vw]"
                     value=""
                     selected={lgWith}
                     onValueChange={(v) => {

@@ -231,16 +231,22 @@ function Select({
       if (clipped) {
         // Fixed to the viewport, at the trigger's own rectangle, so no
         // ancestor can cut it off.
+        // Near the right edge it grows leftward, right edge on the trigger's (as in a dialog).
+        const roomRight = window.innerWidth - t.left - 8
+        const roomLeft = t.right - 8
+        const growLeft = roomRight < 380 && roomLeft > roomRight
+        const tf = `${growLeft ? 'translateX(-100%) ' : ''}${openUp ? 'translateY(-100%)' : ''}`.trim()
         setInlineFlip(null)
         setPortal({
           target: document.body,
           listMaxH: maxH,
           style: {
             position: 'fixed',
-            left: t.left,
+            left: growLeft ? t.right : t.left,
             minWidth: t.width,
-            maxWidth: Math.max(t.width, window.innerWidth - t.left - 8),
-            ...(openUp ? { top: t.top - 4, transform: 'translateY(-100%)' } : { top: t.bottom + 4 })
+            maxWidth: Math.max(t.width, growLeft ? roomLeft : roomRight),
+            ...(openUp ? { top: t.top - 4 } : { top: t.bottom + 4 }),
+            ...(tf ? { transform: tf } : {})
           }
         })
         return
