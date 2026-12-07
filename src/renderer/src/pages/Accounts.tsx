@@ -280,6 +280,16 @@ interface LgMemo {
   // The screen the ledger was opened from (Trial Balance, Day Book…), so Esc
   // still goes back there after the round trip, not out to the Gateway.
   back: string | null
+  // Where the list was and what narrowed it, so Esc from Sales / Purchases
+  // lands on the same row: scroll, search, voucher-type chips, the combined
+  // ledgers (and which are hidden), and the BOOK it was read in — the document
+  // may belong to the other company, and the way back must not follow it there.
+  top: number
+  q: string
+  types: string[]
+  with: string[]
+  off: string[]
+  book: number
 }
 let lgMemo: LgMemo | null = null
 
@@ -2399,7 +2409,10 @@ export function Accounts({
     if (resume.ledgerId != null) setLedgerId(resume.ledgerId)
     // Come back to the book the ledger was being read in, not to whichever the
     // drill-through left the app working in.
-    if (resume.companyId != null) pendingCoRef.current = Number(resume.companyId)
+    // A ledger's own book wins over the document's (see LgMemo.book).
+    const memoBook = resume.screen === 'ledger' && lgMemo && lgMemo.ledgerId === (resume.ledgerId ?? null) ? lgMemo.book : 0
+    if (memoBook) pendingCoRef.current = memoBook
+    else if (resume.companyId != null) pendingCoRef.current = Number(resume.companyId)
   }
   // Purchases → ⋮ Make a purchase return → Debit note: the note to fill in once
   // the bill's company and its ledgers are loaded (the effect further down).
@@ -2549,8 +2562,8 @@ export function Accounts({
   )
   const lgRecoOn = (r: Row): boolean =>
     lgRecoTags.tagsOf(Number(r.entry_id ?? r.id)).some((t) => String(t.name || '').trim().toUpperCase() === 'RECO')
-  const [lgFQuery, setLgFQuery] = useState('')
-  const [lgFTypes, setLgFTypes] = useState<string[]>([])
+  const [lgFQuery, setLgFQuery] = useState(() => lgReturn.current?.q ?? '')
+  const [lgFTypes, setLgFTypes] = useState<string[]>(() => lgReturn.current?.types ?? [])
   // Tanker empty: leave out purchase bills whose tankers are not all emptied.
   // Empty date by default: a purchase sits in the ledger on the day its oil
   // came in; Invoice date is one click away.
@@ -3286,7 +3299,7 @@ export function Accounts({
   // their lines in date order and one running balance. Nothing is changed.
   // Each one is `${companyId}:${ledgerId}` — a ledger of THIS company or of
   // another one (INTER-COMPANY: the same party's ledger in the other book).
-  const [lgWith, setLgWith] = useState<string[]>([])
+  const [lgWith, setLgWith] = useState<string[]>(() => lgReturn.current?.with ?? [])
   const lgWithOf = (k: string): { cid: number; id: number } => ({ cid: Number(k.split(':')[0]), id: Number(k.split(':')[1]) })
   const lgWithName = (k: string): string => {
     const w = lgWithOf(k)
@@ -3300,8 +3313,17 @@ export function Accounts({
     if (ledgerId) void window.api.journal.partyGsts(ledgerId).then(setLgGsts).catch(() => setLgGsts([]))
   }, [ledgerId])
   // HIDDEN COMBINED LEDGERS: still ticked (chip stays, number kept) but left out of the view until shown again.
-  const [lgOff, setLgOff] = useState<string[]>([])
+  const [lgOff, setLgOff] = useState<string[]>(() => lgReturn.current?.off ?? [])
+  // Back from a document: the combination is kept while the same ledger comes
+  // up in the same book (cid is 0 until the company list has loaded).
+  const lgWithKeep = useRef(lgReturn.current?.with.length ? { id: lgReturn.current.ledgerId, book: lgReturn.current.book } : null)
   useEffect(() => {
+    const k = lgWithKeep.current
+    if (k && ledgerId === k.id && (!cid || cid === k.book)) {
+      if (cid) lgWithKeep.current = null
+      return
+    }
+    lgWithKeep.current = null
     setLgWith([])
     setLgOff([])
   }, [ledgerId, cid])
@@ -5109,7 +5131,13 @@ export function Accounts({
       bwDetailed,
       bwSel,
       bwFlip: [...bwFlip],
-      back: lgBack
+      back: lgBack,
+      top: lgPaneRef.current?.scrollTop || 0,
+      q: lgFQuery,
+      types: lgFTypes,
+      with: lgWith,
+      off: lgOff,
+      book: cid
     }
   }
 
@@ -6670,7 +6698,9 @@ Delete ${doc}?`)) return
   // pane unmounts) and Esc came back to the top of it. Where it was scrolled is
   // kept as it scrolls, and put back once the same ledger's lines are on screen
   // in the same view.
-  const lgScroll = useRef<{ id: number | null; view: string; top: number } | null>(null)
+  const lgScroll = useRef<{ id: number | null; view: string; top: number } | null>(
+    lgReturn.current ? { id: lgReturn.current.ledgerId, view: lgReturn.current.view, top: lgReturn.current.top } : null
+  )
   // Read at the click or key that leaves — before the list empties on the way
   // out and the browser snaps the pane to the top.
   useEffect(() => {
@@ -21219,50 +21249,83 @@ Delete ${doc}?`)) return
                     </SelectContent>
                   </Select>
                 </div>
-                {lgWith.length > 0 && (
-                  <span
-                    className="flex h-8 flex-none items-center gap-1.5 rounded-[7px] px-2.5"
-                    style={{ border: '1px solid #DCE7DB', background: '#fff', fontSize: 11.5, fontWeight: 800, color: '#33473E' }}
-                    title={String(accounts.find((a2) => Number(a2.id) === ledgerId)?.name || '')}
-                  >
-                    <span className="inline-flex h-[18px] w-[18px] items-center justify-center rounded-full text-[10px]" style={{ background: LG_COMBINE_TONES[0].bg, color: LG_COMBINE_TONES[0].fg }}>1</span>
-                    This ledger
-                  </span>
-                )}
-                {lgWith.map((id, wi) => (
-                  <span
-                    key={id}
-                    data-interco={lgWithOf(id).cid !== cid ? 1 : undefined}
-                    className="flex h-8 max-w-[260px] flex-none items-center gap-1.5 rounded-[7px] px-2.5"
-                    style={{ border: '1px solid #C6DAF0', background: '#EAF0FA', fontSize: 11.5, fontWeight: 800, color: '#1B4E82', opacity: lgOff.includes(id) ? 0.5 : 1 }}
-                    title={`${wi + 2} · ${lgWithName(id)} — ${lgOff.includes(id) ? 'hidden from this view' : 'combined into this view'}, not merged in the books`}
-                  >
-                    <span className="inline-flex h-[18px] w-[18px] flex-none items-center justify-center rounded-full text-[10px]" style={{ background: LG_COMBINE_TONES[(wi + 1) % LG_COMBINE_TONES.length].bg, color: LG_COMBINE_TONES[(wi + 1) % LG_COMBINE_TONES.length].fg }}>
-                      {wi + 2}
-                    </span>
-                    <span className={cn('truncate', lgOff.includes(id) && 'line-through')}>{lgWithName(id)}</span>
-                    <button
-                      type="button"
-                      aria-label={lgOff.includes(id) ? 'Show this ledger again' : 'Hide this ledger'}
-                      title={lgOff.includes(id) ? 'Show its lines again' : 'Hide its lines for now — stays ticked'}
-                      onClick={() => setLgOff((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]))}
-                      className="flex-none rounded-[4px] p-0.5 hover:bg-white"
-                    >
-                      {lgOff.includes(id) ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="Stop combining"
-                      onClick={() => {
-                        setLgWith((p) => p.filter((x) => x !== id))
-                        setLgOff((p) => p.filter((x) => x !== id))
-                      }}
-                      className="rounded-[4px] px-1 hover:bg-white"
-                    >
-                      ×
-                    </button>
-                  </span>
-                ))}
+                {lgWith.length > 0 &&
+                  (() => {
+                    // WHICH BOOK each ledger is read in, as the invoice series says it
+                    // (KRFL / KRFIN) — the first thing to see on a combined view.
+                    // shortcut: series by company name; add a company setting if a third book appears.
+                    const coTag = (co: number): { code: string; bg: string; fg: string } => {
+                      const nm = String(companies.find((c) => Number(c.id) === co)?.name || '').toUpperCase()
+                      const code = /FINMARK/.test(nm) ? 'KRFIN' : /FOODS/.test(nm) ? 'KRFL' : nm.split(/\s+/).map((w) => w[0]).join('').slice(0, 5) || '—'
+                      return code === 'KRFIN' ? { code, bg: '#1B4E82', fg: '#fff' } : { code, bg: '#0B6B45', fg: '#fff' }
+                    }
+                    const chip = (o: { no: number; co: number; name: string; off?: boolean; k?: string }): React.JSX.Element => {
+                      const t = coTag(o.co)
+                      const tone = LG_COMBINE_TONES[(o.no - 1) % LG_COMBINE_TONES.length]
+                      const other = o.co !== cid
+                      return (
+                        <span
+                          key={o.k || 'this'}
+                          data-interco={other ? 1 : undefined}
+                          className="flex h-10 min-w-0 max-w-[340px] flex-none items-center gap-2 rounded-[8px] pl-1.5 pr-1"
+                          style={{
+                            border: `1px solid ${other ? '#9DB8DA' : '#C9DCCB'}`,
+                            background: other ? '#F2F6FC' : '#F5FAF4',
+                            opacity: o.off ? 0.5 : 1
+                          }}
+                          title={`${o.no} · ${o.name} · ${String(companies.find((c) => Number(c.id) === o.co)?.name || '')}${o.k ? (o.off ? ' — hidden from this view' : ' — combined into this view') + ', not merged in the books' : ''}`}
+                        >
+                          <span className="inline-flex h-[22px] w-[22px] flex-none items-center justify-center rounded-full text-[11px] font-extrabold" style={{ background: tone.bg, color: tone.fg }}>
+                            {o.no}
+                          </span>
+                          <span className="flex-none rounded-[4px] px-1.5 py-[3px] text-[11px] font-black leading-none tracking-[.04em]" style={{ background: t.bg, color: t.fg }}>
+                            {t.code}
+                          </span>
+                          <span className="flex min-w-0 flex-col leading-tight">
+                            <span className={cn('truncate text-[12px] font-extrabold text-[#0A1F17]', o.off && 'line-through')}>{o.name}</span>
+                            <span className="truncate text-[9.5px] font-bold uppercase tracking-[.06em] text-[#5A6B62]">
+                              {!o.k ? 'This ledger' : other ? 'Inter Co.' : 'Same book'}
+                              {o.off ? ' · hidden' : ''}
+                            </span>
+                          </span>
+                          {o.k && (
+                            <span className="ml-0.5 flex flex-none items-center">
+                              <button
+                                type="button"
+                                aria-label={o.off ? 'Show this ledger again' : 'Hide this ledger'}
+                                title={o.off ? 'Show its lines again' : 'Hide its lines for now — stays ticked'}
+                                onClick={() => setLgOff((p) => (p.includes(o.k!) ? p.filter((x) => x !== o.k) : [...p, o.k!]))}
+                                className="flex h-7 w-7 items-center justify-center rounded-[5px] text-[#33473E] hover:bg-white"
+                              >
+                                {o.off ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                              </button>
+                              <button
+                                type="button"
+                                aria-label="Stop combining"
+                                title="Take it out of this view"
+                                onClick={() => {
+                                  setLgWith((p) => p.filter((x) => x !== o.k))
+                                  setLgOff((p) => p.filter((x) => x !== o.k))
+                                }}
+                                className="flex h-7 w-7 items-center justify-center rounded-[5px] text-[16px] font-bold text-[#B3261E] hover:bg-white"
+                              >
+                                ×
+                              </button>
+                            </span>
+                          )}
+                        </span>
+                      )
+                    }
+                    return (
+                      <>
+                        {chip({ no: 1, co: cid, name: String(accounts.find((a2) => Number(a2.id) === ledgerId)?.name || '') })}
+                        {lgWith.map((k, wi) => {
+                          const w = lgWithOf(k)
+                          return chip({ no: wi + 2, co: w.cid, name: String(accounts.find((a2) => Number(a2.id) === w.id)?.name || w.id), off: lgOff.includes(k), k })
+                        })}
+                      </>
+                    )
+                  })()}
               </div>
 
               {narrowRail && (

@@ -1241,6 +1241,23 @@ ${pairs.map((x) => String(x.own?.code || '')).join(', ')} stay, and match Tally'
                     <ColumnFilter label="Status" align="end" {...cf.props('status')} />
                   </span>
                 </div>
+                {/* TOTAL of the lines shown — money in and out as filtered. */}
+                {shown.length > 0 && (
+                  <div
+                    className="grid items-center border-b border-[#D6E2D6] bg-[#F7FAF6] px-4 py-2 text-[12px] font-extrabold tabular-nums text-[#0A1F17]"
+                    style={{ gridTemplateColumns: GRID }}
+                  >
+                    <span>Total</span>
+                    <span className="text-[11px] font-semibold text-[#5A6B62]">{shown.length} lines</span>
+                    <span />
+                    <span className="text-right text-[#0B6B45]">
+                      {formatINR(shown.reduce((t, r) => t + (side(r).dir === 'in' ? Number(side(r).amount) || 0 : 0), 0))}
+                    </span>
+                    <span className="text-right text-[#B3261E]">
+                      {formatINR(shown.reduce((t, r) => t + (side(r).dir === 'out' ? Number(side(r).amount) || 0 : 0), 0))}
+                    </span>
+                  </div>
+                )}
                 {elsewhere.length > 0 && (
                   <div className="flex flex-wrap items-center gap-2 border-b border-[#F0E4CB] bg-[#FFF8E9] px-4 py-2 text-[12px] font-semibold text-[#8A5300]">
                     <span>
