@@ -21800,7 +21800,7 @@ async function saveGateWeights(id, gross, tare, awaitingGrossOut, dispatchQty, i
   }
   const nowOut = both && n22(row.awaiting_gross_out) === 1 && !!group;
   const direction = nowOut ? "out" : String(row.direction || "in");
-  const pairClosed = !nowOut && both && n22(row.awaiting_gross_out) !== 1 && !row.out_date;
+  const pairClosed = !nowOut && both && (n22(row.awaiting_gross_out) !== 1 || !group) && !row.out_date;
   const leftOn = nowOut || pairClosed ? String(outDate || "").slice(0, 10) || todayISO() : row.out_date;
   const leftAt = (nowOut || pairClosed) && !row.out_time ? outTime ? String(outTime).slice(0, 5) : nowHHMM() : row.out_time;
   await c.execute({
