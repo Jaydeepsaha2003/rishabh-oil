@@ -576,7 +576,7 @@ export async function saveGateWeights(
   const pairClosed =
     !nowOut &&
     both &&
-    n(row.awaiting_gross_out) !== 1 &&
+    (n(row.awaiting_gross_out) !== 1 || !group) &&
     !row.out_date
   // entry_date stays as the day it arrived; the departure gets its own date so
   // the register can show the visit from both ends.

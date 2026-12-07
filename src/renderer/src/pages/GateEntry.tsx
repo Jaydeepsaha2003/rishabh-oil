@@ -782,8 +782,24 @@ export function GateEntry(): React.JSX.Element {
   const awaitingGross = pending.filter(
     (r) => String(r.direction || 'in') === 'in' && !!r.awaiting_gross_out && r.gross_weight == null
   )
+  const pickMisc = isMisc(awaitingGross.find((r) => String(r.id) === grossPickId)?.rec_type)
   const pendingIn = pending.filter((r) => String(r.direction || 'in') === 'in').length - awaitingGross.length
   const pendingOut = pending.filter((r) => String(r.direction || 'in') === 'out').length + awaitingGross.length
+
+  // ONE VEHICLE, ONE OPEN ENTRY. A vehicle still inside — an IN entry
+  // waiting on its weight — asks before a second IN is made for it (the same
+  // lorry entered five times over is what this stops). Spaces and case ignored.
+  const vehKey = (v: unknown): string => String(v || '').replace(/[^A-Z0-9]/gi, '').toUpperCase()
+  function confirmNotInside(vehicle: string): boolean {
+    const k = vehKey(vehicle)
+    if (!k) return true
+    const open = pending.filter((r) => String(r.direction || 'in') === 'in' && vehKey(r.tanker_no) === k)
+    if (!open.length) return true
+    const list = open.map((r) => `${String(r.gate_entry_no || '')} (in ${formatDate(r.entry_date)}${r.entry_time ? ` ${String(r.entry_time).slice(0, 5)}` : ''})`).join(', ')
+    return window.confirm(
+      `${vehicle} is already inside — ${list} is waiting for its weight.\n\nTo take it out, enter its weight on that entry (or at Gate out → Awaiting Gross).\n\nMake another IN entry for it anyway?`
+    )
+  }
 
   async function saveAwaitingGross(): Promise<void> {
     const row = awaitingGross.find((r) => String(r.id) === grossPickId)
@@ -791,14 +807,15 @@ export function GateEntry(): React.JSX.Element {
     const gross = Number(grossPickValue)
     if (!grossPickValue || !Number.isFinite(gross) || gross <= 0) return void toast.error('Enter the gross weight')
     const mncPick = grossPickMnc ? mncHold.find((h) => `${String(h.supplier_id)}:${String(h.product_id)}` === grossPickMncKey) : null
-    if (grossPickMnc && !mncPick) return void toast.error('Pick whose stock is going out (party · product)')
-    if (!grossPickMnc && !grossPickInvoices.length) return void toast.error('Link the sale invoice this vehicle is carrying')
+    const misc = isMisc(row.rec_type)
+    if (!misc && grossPickMnc && !mncPick) return void toast.error('Pick whose stock is going out (party · product)')
+    if (!misc && !grossPickMnc && !grossPickInvoices.length) return void toast.error('Link the sale invoice this vehicle is carrying')
     if (!grossPickOutDate) return void toast.error('Enter the date the vehicle left')
     if (grossPickOutDate < String(row.entry_date || '').slice(0, 10)) {
       return void toast.error('The vehicle cannot leave before the day it came in')
     }
     setGrossPickSaving(true)
-    if (mncPick) {
+    if (mncPick && !misc) {
       try {
         const r = await window.api.gate.mncOut(row.id, gross, Number(mncPick.supplier_id), Number(mncPick.product_id), grossPickOutDate)
         toast.success(`${String(row.tanker_no || 'Vehicle')} out — ${formatNum(r.net)} MT of ${String(mncPick.supplier_name || '')}'s ${String(mncPick.product_code || mncPick.product_name || '')} taken out`)
@@ -815,7 +832,7 @@ export function GateEntry(): React.JSX.Element {
       return
     }
     try {
-      const r = await window.api.gate.weights(row.id, gross, null, null, null, grossPickInvoices, grossPickOutDate)
+      const r = await window.api.gate.weights(row.id, gross, null, null, null, misc ? null : grossPickInvoices, grossPickOutDate)
       const names = grossPickInvoices
         .map((g) => outgoable.find((x) => String(x.invoice_group) === g)?.invoice_no)
         .filter(Boolean)
@@ -903,6 +920,7 @@ export function GateEntry(): React.JSX.Element {
   async function recordQuick(dir: 'in' | 'out'): Promise<void> {
     if (!String(quick.tanker_no || '').trim()) return void toast.error('Enter the vehicle number')
     if (!String(quick.note || '').trim()) return void toast.error('Say what the vehicle is carrying')
+    if (dir === 'in' && !confirmNotInside(String(quick.tanker_no))) return
     setSavingQuick(true)
     try {
       await window.api.gate.create({
@@ -1035,10 +1053,11 @@ export function GateEntry(): React.JSX.Element {
       toast.error('Select the party this vehicle has come from or gone to')
       return
     }
-    // Miscellaneous is spare parts, empty drums, workshop material — nobody
-    // puts that on the weighbridge, so the gateman just states the quantity
-    // and the entry is complete on the spot.
-    const noWeigh = isMisc(arrival.rec_type) || !!arrival.no_weighment
+    // Miscellaneous goes on the weighbridge too (an empty vehicle in on its
+    // tare, out on its gross). Only an entry marked no-weighment — the
+    // Without weighment quick entry — is complete on the spot.
+    const noWeigh = !!arrival.no_weighment
+    if (!confirmNotInside(String(arrival.tanker_no))) return
     setSavingArrival(true)
     try {
       await window.api.gate.create({
@@ -1119,6 +1138,9 @@ export function GateEntry(): React.JSX.Element {
     const isGateIn = String(row.direction || 'in') === 'in'
     const tareOnlyFirstTime = tare != null && gross == null && row.tare_weight == null && row.gross_weight == null
     if (isGateIn && tareOnlyFirstTime) {
+      // Miscellaneous in empty on its tare always goes out on its gross —
+      // straight to Gate out's Awaiting Gross, no "for sale?" to answer.
+      if (isMisc(row.rec_type)) return void (await doSaveWeight(row, null, tare, true))
       setGrossOutPrompt({ row, tare })
       return
     }
@@ -2879,7 +2901,7 @@ export function GateEntry(): React.JSX.Element {
             {isMisc(arrival.rec_type) && (
               <div className="flex min-w-0 flex-col gap-1">
                 <Label>
-                  Dis. qty <span className="text-[10px] font-normal text-muted-foreground">(no weighment)</span>
+                  Dis. qty <span className="text-[10px] font-normal text-muted-foreground">(per challan, or NA)</span>
                 </Label>
                 <Input
                   value={arrival.dispatch_qty ?? ''}
@@ -2936,7 +2958,7 @@ export function GateEntry(): React.JSX.Element {
                   disabled={savingArrival}
                 >
                   <Truck className="h-[18px] w-[18px]" />
-                  {savingArrival ? 'Saving…' : isMisc(arrival.rec_type) ? 'Record entry' : 'Tanker received'}
+                  {savingArrival ? 'Saving…' : isMisc(arrival.rec_type) ? 'Vehicle received' : 'Tanker received'}
                 </Button>
               </div>
             )}
@@ -2944,7 +2966,7 @@ export function GateEntry(): React.JSX.Element {
           <div className={cn('mt-4 flex justify-end', __WEB__ && '!hidden')}>
             <Button className="h-8 bg-emerald-600 px-4 text-[13px] font-semibold hover:bg-emerald-700" onClick={recordArrival} disabled={savingArrival}>
               <Truck className="h-4 w-4" />
-              {savingArrival ? 'Saving…' : isMisc(arrival.rec_type) ? 'Record entry' : 'Tanker received'}
+              {savingArrival ? 'Saving…' : isMisc(arrival.rec_type) ? 'Vehicle received' : 'Tanker received'}
             </Button>
           </div>
         </section>
@@ -3203,6 +3225,14 @@ export function GateEntry(): React.JSX.Element {
                   </SelectContent>
                 </Select>
               </div>
+              {pickMisc ? (
+                <div className="flex min-w-0 flex-col gap-1">
+                  <Label className="text-[10px] uppercase tracking-wide text-muted-foreground">Invoice</Label>
+                  <div className="flex h-8 items-center rounded-[4px] border border-dashed border-amber-300 bg-white px-2.5 text-[12px] font-semibold text-[#5A6B62] lg:h-[42px]">
+                    Miscellaneous — no invoice needed
+                  </div>
+                </div>
+              ) : (
               <div className="flex min-w-0 flex-col gap-1">
                 <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-extrabold normal-case tracking-normal text-[#3D3179]">
                   <Switch checked={grossPickMnc} onCheckedChange={(v) => { setGrossPickMnc(v); if (!v) setGrossPickMncKey('') }} />
@@ -3288,6 +3318,7 @@ export function GateEntry(): React.JSX.Element {
                 )}
                 </>)}
               </div>
+              )}
               <div className="flex min-w-0 flex-col gap-1">
                 <Label className="text-[10px] uppercase tracking-wide text-muted-foreground">Vehicle out date *</Label>
                 <DatePicker
@@ -3318,7 +3349,7 @@ export function GateEntry(): React.JSX.Element {
                   {!__WEB__ && (
                     <Button
                       className="h-8 shrink-0 bg-amber-600 px-3 text-[12px] hover:bg-amber-700"
-                      disabled={!grossPickId || (grossPickMnc ? !grossPickMncKey : !grossPickInvoices.length) || !grossPickOutDate || grossPickSaving}
+                      disabled={!grossPickId || (!pickMisc && (grossPickMnc ? !grossPickMncKey : !grossPickInvoices.length)) || !grossPickOutDate || grossPickSaving}
                       onClick={() => void saveAwaitingGross()}
                     >
                       {grossPickSaving ? 'Saving…' : 'Complete'}
@@ -3333,7 +3364,7 @@ export function GateEntry(): React.JSX.Element {
                   </Label>
                   <Button
                     className="!h-[42px] !w-full !gap-2 !rounded-[4px] !bg-[#C2700A] !px-5 !text-[12.5px] !font-extrabold !uppercase !tracking-[.04em] !text-white hover:!bg-[#A85F08] disabled:!bg-[#E4C79A] disabled:!text-white"
-                    disabled={!grossPickId || (grossPickMnc ? !grossPickMncKey : !grossPickInvoices.length) || !grossPickOutDate || grossPickSaving}
+                    disabled={!grossPickId || (!pickMisc && (grossPickMnc ? !grossPickMncKey : !grossPickInvoices.length)) || !grossPickOutDate || grossPickSaving}
                     onClick={() => void saveAwaitingGross()}
                   >
                     <Scale className="h-[18px] w-[18px]" />
