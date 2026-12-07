@@ -832,7 +832,7 @@ export function GateEntry(): React.JSX.Element {
       return
     }
     try {
-      const r = await window.api.gate.weights(row.id, gross, null, null, null, misc ? null : grossPickInvoices, grossPickOutDate)
+      const r = await window.api.gate.weights(row.id, gross, null, null, null, misc && !grossPickInvoices.length ? null : grossPickInvoices, grossPickOutDate)
       const names = grossPickInvoices
         .map((g) => outgoable.find((x) => String(x.invoice_group) === g)?.invoice_no)
         .filter(Boolean)
@@ -3225,20 +3225,15 @@ export function GateEntry(): React.JSX.Element {
                   </SelectContent>
                 </Select>
               </div>
-              {pickMisc ? (
-                <div className="flex min-w-0 flex-col gap-1">
-                  <Label className="text-[10px] uppercase tracking-wide text-muted-foreground">Invoice</Label>
-                  <div className="flex h-8 items-center rounded-[4px] border border-dashed border-amber-300 bg-white px-2.5 text-[12px] font-semibold text-[#5A6B62] lg:h-[42px]">
-                    Miscellaneous — no invoice needed
-                  </div>
-                </div>
-              ) : (
               <div className="flex min-w-0 flex-col gap-1">
+                {/* Miscellaneous: the invoice is OPTIONAL (scrap, pipes…) and there is no MNC stock to take out. */}
+                {!pickMisc && (
                 <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-extrabold normal-case tracking-normal text-[#3D3179]">
                   <Switch checked={grossPickMnc} onCheckedChange={(v) => { setGrossPickMnc(v); if (!v) setGrossPickMncKey('') }} />
                   MNC stock out instead
                 </label>
-                {grossPickMnc ? (
+                )}
+                {grossPickMnc && !pickMisc ? (
                   <Select searchable value={grossPickMncKey} onValueChange={setGrossPickMncKey}>
                     <SelectTrigger className="h-8 bg-white text-[13px]"><SelectValue placeholder={mncHold.length ? 'Whose stock — party · product' : 'No party has stock with us'} /></SelectTrigger>
                     <SelectContent className="max-h-72">
@@ -3251,7 +3246,7 @@ export function GateEntry(): React.JSX.Element {
                   </Select>
                 ) : (<>
                 <Label className="flex items-center gap-1 text-[10px] uppercase tracking-wide text-muted-foreground">
-                  Sale invoice{grossPickInvoices.length > 1 ? 's' : ''} *
+                  Sale invoice{grossPickInvoices.length > 1 ? 's' : ''} {pickMisc ? <span className="normal-case tracking-normal">(optional)</span> : '*'}
                   <InfoTip text="One vehicle can carry several bills out on the same trip. Pick each invoice on board — the picker stays open so you can add more, and picking one again takes it off. Every invoice linked here is marked as gone out." />
                 </Label>
                 {/* Picking adds rather than replaces, so a second bill on the
@@ -3267,7 +3262,7 @@ export function GateEntry(): React.JSX.Element {
                   <SelectTrigger className="h-8 bg-white text-[13px]">
                     <span className={cn('truncate', !grossPickInvoices.length && 'text-muted-foreground')}>
                       {grossPickInvoices.length === 0
-                        ? 'Link the invoice'
+                        ? pickMisc ? 'Link an invoice (optional)' : 'Link the invoice'
                         : grossPickInvoices.length === 1
                           ? outgoable.find((x) => String(x.invoice_group) === grossPickInvoices[0])?.invoice_no ||
                             '1 invoice'
@@ -3318,7 +3313,6 @@ export function GateEntry(): React.JSX.Element {
                 )}
                 </>)}
               </div>
-              )}
               <div className="flex min-w-0 flex-col gap-1">
                 <Label className="text-[10px] uppercase tracking-wide text-muted-foreground">Vehicle out date *</Label>
                 <DatePicker
