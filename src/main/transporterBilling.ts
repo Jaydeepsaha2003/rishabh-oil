@@ -149,7 +149,7 @@ export async function listTransporterFreight(
   const res = await c.execute({
     sql: `SELECT l.id, l.transporter_id, l.order_id, l.sale_id, l.entry_date, l.entry_type, l.amount, l.amount_worked, l.note,
                  l.accrued, l.bill_id, l.note_id, l.waived_at, l.waived_by, l.waived_reason,
-                 nt.note_no, nt.note_date,
+                 nt.note_no, nt.note_date, nt.journal_entry_id AS note_entry_id,
                  t.name AS transporter_name, COALESCE(t.gst_registration, 'registered') AS gst_registration,
                  b.bill_no, b.bill_date, b.journal_entry_id AS bill_entry_id, ${doc}
           FROM transporter_ledger l

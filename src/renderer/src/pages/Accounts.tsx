@@ -3807,7 +3807,15 @@ export function Accounts({
   // even be on screen any more.
   useEffect(() => {
     setTfPicked([])
-  }, [screen, tfState, tfFrom, tfTo])
+  }, [tfState, tfFrom, tfTo])
+  // Only a real inward <-> outward switch clears it: back from a debit note
+  // opened off the bill, the ticks (and so the open bill) must still be there.
+  const tfPickSide = useRef<string | null>(null)
+  useEffect(() => {
+    if (screen !== 'tfpur' && screen !== 'tfsal') return
+    if (tfPickSide.current && tfPickSide.current !== screen) setTfPicked([])
+    tfPickSide.current = screen
+  }, [screen])
   // A transporter picked on one side is very likely not on the other — reset
   // only on a real switch inward ↔ outward, not on coming back to the page
   // (a trip to an invoice and back kept losing it).
@@ -9989,6 +9997,40 @@ Delete ${doc}?`)) return
                         {formatINR(dnBase)} + GST {formatINR(dnGst)} = {formatINR(Math.round(dnBase + dnGst))}
                       </span>
                     </div>
+                    {/* Which debit note: each tanker's shortage line, raised (its DN no.) or not yet. */}
+                    {tfRows
+                      .filter((r) => String(r.entry_type) === 'shortage_penalty' && r.waived_at == null && keys.includes(tfTankerKey(r)))
+                      .map((r) => (
+                        <div key={`dn${String(r.id)}`} className="flex items-center justify-between gap-3" style={{ marginTop: 3, fontSize: 10.5 }}>
+                          <span style={{ color: A.muted }}>
+                            {String(r.vehicle_no || '')} · {String(r.doc_no || '')} · {formatINR(Math.abs(n(r.amount)))}
+                          </span>
+                          {r.note_id != null ? (
+                            <button
+                              type="button"
+                              onClick={() => (Number(r.note_entry_id) ? void openForAlter({ id: Number(r.note_entry_id) }) : toast.error('This debit note has no voucher — open it from Debit Notes'))}
+                              title="Open the debit note — Esc comes back to this bill"
+                              style={{ fontFamily: MONO, fontWeight: 800, color: '#1B4E82', textDecoration: 'underline', fontSize: 10.5 }}
+                            >
+                              Debit note {String(r.note_no || `#${String(r.note_id)}`)}
+                              {r.note_date ? ` · ${formatDate(String(r.note_date))}` : ''}
+                            </button>
+                          ) : (
+                            <span className="flex items-center gap-2">
+                              <span style={{ fontWeight: 700, color: '#8A5300' }}>Not raised yet</span>
+                              <button
+                                type="button"
+                                disabled={tfNoting === Number(r.id)}
+                                onClick={() => void tfRaiseNote(r)}
+                                className="rounded-[4px] px-2 py-[1px]"
+                                style={{ border: '1px solid #C3D2C6', background: '#fff', fontSize: 10.5, fontWeight: 800, color: A.frame, fontFamily: 'inherit' }}
+                              >
+                                Raise Dr note
+                              </button>
+                            </span>
+                          )}
+                        </div>
+                      ))}
                     <div className="flex items-baseline justify-between gap-3" style={{ marginTop: 6, paddingTop: 6, borderTop: '2px solid #0B3D2E', fontWeight: 800, color: A.ink }}>
                       <span style={{ fontSize: 11, letterSpacing: '.08em', textTransform: 'uppercase' }}>Net payable to {party} after the debit note</span>
                       <span style={{ fontFamily: MONO, fontSize: 16 }}>{formatINR(Math.round(c.total - Math.round(dnBase + dnGst)))}</span>
