@@ -48,6 +48,25 @@ async function ensureAmountWorked(): Promise<void> {
   amountWorkedReady = true
 }
 
+// HOW A REGISTERED TRANSPORTER'S SHORTAGE MEETS THE GST ON THEIR BILL - the
+// user's choice per bill (transporter_bills.gst_basis):
+//   A  GST on the full freight; the shortage goes on its own debit note (default).
+//   B  shortage (oil value) off the freight BEFORE GST; no debit note.
+//   C  shortage with the oil's GST off the freight before GST; no debit note.
+//   D  GST on the full freight; the shortage with the oil's GST off AFTER GST
+//      (Cr freight + Cr output GST, as the debit note would) - one voucher.
+// taxable_override / gst_override: the figures typed to match the paper bill.
+export type GstBasis = 'A' | 'B' | 'C' | 'D'
+let basisReady = false
+async function ensureBasisColumns(): Promise<void> {
+  if (basisReady) return
+  const cols = (await getClient().execute('PRAGMA table_info(transporter_bills)')).rows.map((r) => String(r.name))
+  for (const [col, type] of [['gst_basis', 'TEXT'], ['taxable_override', 'REAL'], ['gst_override', 'REAL']]) {
+    if (!cols.includes(col)) await getClient().execute(`ALTER TABLE transporter_bills ADD COLUMN ${col} ${type}`)
+  }
+  basisReady = true
+}
+
 // AN ACCIDENT: the shortage is written off as an insurance claim (Tally books
 // the claim and its receipt), and what came back for it - the insurer's
 // receipt, a debit note on the transporter - is linked here, not posted.
@@ -375,6 +394,8 @@ export async function createTransporterBill(v: Row, existingId?: number): Promis
   const lineIds = (Array.isArray(v.line_ids) ? v.line_ids : []).map(n).filter((x) => x > 0)
   if (!lineIds.length) throw new Error('Tick at least one freight line for this bill')
   await ensureRejections()
+  await ensureBasisColumns()
+  const basis: GstBasis = (['B', 'C', 'D'] as const).find((b) => b === String(v.gst_basis || '').toUpperCase()) || 'A'
 
   const ph = lineIds.map(() => '?').join(', ')
   // THE SHORTAGE EDITED ON THE BILL (its value before GST): shared over the
@@ -417,9 +438,16 @@ export async function createTransporterBill(v: Row, existingId?: number): Promis
     args: [...lineIds, cid]
   })
   const reg = await transporterRegistration(transporterId)
-  // Unregistered: each shortage comes off at its value plus the oil's GST.
+  // The basis only means something for a registered transporter.
+  const regBasis: GstBasis = reg === 'registered' ? basis : 'A'
+  // D: the oil's GST on the shortage, credited as output tax after the bill's GST.
+  const dShort = toPlain(linesRes).filter((l) => regBasis === 'D' && String(l.entry_type) === 'shortage_penalty')
+  const dBase = round2(dShort.reduce((t, l) => t + Math.abs(n(l.amount)), 0))
+  const dGst = round2(dShort.reduce((t, l) => t + round2((Math.abs(n(l.amount)) * n(l.oil_gst_pct)) / 100), 0))
+  const dGstPct = dShort.length ? n(dShort[0].oil_gst_pct) : 0
+  // Unregistered (and basis C): each shortage comes off at its value plus the oil's GST.
   const picked = toPlain(linesRes).map((l) =>
-    reg === 'unregistered' && String(l.entry_type) === 'shortage_penalty'
+    (reg === 'unregistered' || regBasis === 'C') && String(l.entry_type) === 'shortage_penalty'
       ? { ...l, amount: shortageRecovered(n(l.amount), n(l.oil_gst_pct)) }
       : l
   )
@@ -442,7 +470,7 @@ export async function createTransporterBill(v: Row, existingId?: number): Promis
     // A REGISTERED transporter's shortage is claimed on a debit note with GST,
     // never netted into the bill. A line already on this bill (an older bill
     // being re-saved) is left as it was booked.
-    if (reg === 'registered' && String(l.entry_type) === 'shortage_penalty' && !(existingId && n(l.bill_id) === n(existingId))) {
+    if (reg === 'registered' && regBasis === 'A' && String(l.entry_type) === 'shortage_penalty' && !(existingId && n(l.bill_id) === n(existingId))) {
       throw new Error('This transporter is GST registered — raise a debit note (NOTE) for the shortage instead of netting it into the bill')
     }
   }
@@ -456,12 +484,18 @@ export async function createTransporterBill(v: Row, existingId?: number): Promis
   // to. It rides on the same expense as the freight it adjusts, so the register
   // and the ledger stay reconcilable.
   const adjustment = round2(n(v.adjustment))
-  const taxable = round2(lineTotal + adjustment)
+  // D: the shortage is not in the taxable value - it comes off after GST.
+  const workedTaxable = round2(lineTotal + adjustment + dBase)
+  // Typed to match the paper bill: the difference rides on the freight expense.
+  const taxableOverride = v.taxable_override == null || String(v.taxable_override).trim() === '' ? null : round2(n(v.taxable_override))
+  const taxable = taxableOverride ?? workedTaxable
+  const overrideDiff = round2(taxable - workedTaxable)
   if (taxable <= 0) throw new Error('The bill nets to zero or less — check the adjustment')
   // Unregistered: no GST on their freight (it is under reverse charge — marked
   // on the voucher, accounted for separately).
   const gstPct = reg === 'unregistered' ? 0 : n(v.gst_pct)
-  const gst = round2((taxable * gstPct) / 100)
+  const gstOverride = reg === 'unregistered' || v.gst_override == null || String(v.gst_override).trim() === '' ? null : round2(Math.max(0, n(v.gst_override)))
+  const gst = gstOverride ?? round2((taxable * gstPct) / 100)
   // Unregistered: the RCM we owe on it (5% unless the bill says otherwise; 0
   // books the freight with no RCM, as every bill before this did).
   const rcmPct = reg === 'unregistered' ? (v.rcm_pct == null || v.rcm_pct === '' ? RCM_DEFAULT_PCT : Math.max(0, n(v.rcm_pct))) : 0
@@ -493,7 +527,7 @@ export async function createTransporterBill(v: Row, existingId?: number): Promis
   const tds = round2((Math.max(0, taxable - othersAmt) * tdsPct) / 100)
   // The first deduction's ledger, kept on the bill row as before.
   const othersLedger = deductions.length ? deductions[0].ledger : null
-  const raw = round2(taxable + gst - tds - othersAmt)
+  const raw = round2(taxable + gst - tds - othersAmt - dBase - dGst)
   if (raw <= 0) throw new Error('After the deductions nothing is left to pay the transporter — check the Others amount')
   const total = Math.round(raw)
   const roundOff = round2(total - raw)
@@ -550,9 +584,12 @@ export async function createTransporterBill(v: Row, existingId?: number): Promis
         // positive as more cost, negative as less.
         // A deduction left on the freight ledger (none picked) just makes the
         // freight smaller — no Cr line of its own.
-        dr: round2(unaccrued + adjustment - frDeds) > 0 ? round2(unaccrued + adjustment - frDeds) : 0,
-        cr: round2(unaccrued + adjustment - frDeds) < 0 ? -round2(unaccrued + adjustment - frDeds) : 0
+        // (D: the shortage lines in unaccrued already take its value off here.)
+        dr: round2(unaccrued + adjustment + overrideDiff - frDeds) > 0 ? round2(unaccrued + adjustment + overrideDiff - frDeds) : 0,
+        cr: round2(unaccrued + adjustment + overrideDiff - frDeds) < 0 ? -round2(unaccrued + adjustment + overrideDiff - frDeds) : 0
       },
+      // D: the oil's GST on the shortage, as the debit note would have credited it.
+      ...gstLines({ side: 'OUTPUT', pct: dGstPct, type: DEFAULT_GST_TYPE, cr: dGst }),
       // A freight bill records no head of its own. A carrier billing this
       // site is in the same state, which is the conservative reading anyway:
       // it splits into central and state tax rather than lumping a state tax
@@ -593,6 +630,10 @@ export async function createTransporterBill(v: Row, existingId?: number): Promis
     billId = Number(ins.lastInsertRowid)
   }
   await c.execute({ sql: 'UPDATE transporter_bills SET tds_ledger = ? WHERE id = ?', args: [tds > 0.004 ? tdsLedger : null, billId] }).catch(() => {})
+  await c.execute({
+    sql: 'UPDATE transporter_bills SET gst_basis = ?, taxable_override = ?, gst_override = ? WHERE id = ?',
+    args: [reg === 'registered' ? regBasis : null, taxableOverride, gstOverride, billId]
+  })
   await c.execute({ sql: `UPDATE transporter_ledger SET bill_id = ? WHERE id IN (${ph})`, args: [billId, ...lineIds] })
   return { id: billId }
 }
@@ -628,6 +669,7 @@ export async function raiseFreightShortageNote(
     throw new Error('Only a shortage line can be raised as a debit note')
   }
   if (line.note_id != null) throw new Error('A debit note has already been raised on this shortage')
+  if (line.bill_id != null) throw new Error('This shortage was netted on a transporter bill — no debit note')
   if (line.waived_at != null) {
     throw new Error('This shortage was written off as not the transporter\'s — undo that first to claim it')
   }

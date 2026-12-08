@@ -2370,7 +2370,7 @@ export function Accounts({
   // freight is a handful of parties.
   const [tfBillRow, setTfBillRow] = useState(0)
   const [tfBillWise, setTfBillWise] = useState<Record<string, Row[]>>({})
-  const [tfBill, setTfBill] = useState<Row>({ bill_no: '', bill_date: todayISO(), gst_pct: '5', tds_pct: '', tds_ledger: 'TDS PAYABLE A/C', adjustment: '', adjustment_note: '', note: '', others_amount: '', others_ledger: '', others_note: '', rcm_pct: '5', shortage_edit: '' })
+  const [tfBill, setTfBill] = useState<Row>({ bill_no: '', bill_date: todayISO(), gst_pct: '5', tds_pct: '', tds_ledger: 'TDS PAYABLE A/C', adjustment: '', adjustment_note: '', note: '', others_amount: '', others_ledger: '', others_note: '', rcm_pct: '5', shortage_edit: '', gst_basis: 'A', taxable_edit: '', gst_edit: '' })
   // The bill's deductions — as many as it has, each to its own ledger.
   // pct: an amount worked out as a % of the freight after shortage (cash discount), until typed over.
   const [tfDeds, setTfDeds] = useState<{ amount: string; ledger: string; note: string; pct?: number }[]>([])
@@ -9082,25 +9082,57 @@ Delete ${doc}?`)) return
     const wantTotal = Math.round(want * (1 + pct / 100) * 100) / 100
     return { has: sh.length > 0, total, base, worked, pct, typed: typed !== '', want, wantTotal, edited: sh.length > 0 && Math.abs(want - worked) > 0.005 }
   })()
+  // GST BASIS (registered): A = GST on full freight, shortage on its own DN;
+  // B = shortage off before GST; C = shortage + its GST off before GST;
+  // D = GST on full freight, shortage + its GST off after. B/C/D net the
+  // picked tankers' shortage lines on this bill (createBill does the same).
+  const tfBasis = (tfUnreg ? 'A' : String(tfBill.gst_basis || 'A')) as 'A' | 'B' | 'C' | 'D'
+  const tfBasisShorts = useMemo(() => {
+    if (tfBasis === 'A') return { rows: [] as Row[], onNote: [] as Row[], base: 0, gst: 0 }
+    const keys = new Set(tfPickedRows.filter((r) => String(r.entry_type) !== 'shortage_penalty').map(tfTankerKey))
+    const seen = new Set<number>()
+    const all = [...tfRows, ...tfEditRows].filter((r) => {
+      const id = Number(r.id)
+      if (seen.has(id)) return false
+      seen.add(id)
+      return String(r.entry_type) === 'shortage_penalty' && keys.has(tfTankerKey(r)) && r.waived_at == null && r.rejected_id == null &&
+        (r.bill_id == null || (tfEditBill != null && Number(r.bill_id) === Number(tfEditBill)))
+    })
+    const rows = all.filter((r) => r.note_id == null)
+    const base = Math.round(rows.reduce((t, r) => t + Math.abs(Number(r.amount) || 0), 0) * 100) / 100
+    const gst = Math.round(rows.reduce((t, r) => t + tfShortGst(r), 0) * 100) / 100
+    return { rows, onNote: all.filter((r) => r.note_id != null), base, gst }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tfBasis, tfPickedRows, tfRows, tfEditRows, tfEditBill])
   const tfBillCalc = (() => {
     // The shortage as typed on the bill, in place of the lines' own.
-    const lines = Math.round((tfPickedTotal + (tfUnreg && tfShort.typed ? tfShort.total - tfShort.wantTotal : 0)) * 100) / 100
+    // (Registered B/C: the picked tankers' shortage comes off before GST.)
+    const bShort = tfBasis === 'B' ? tfBasisShorts.base : tfBasis === 'C' ? tfBasisShorts.base + tfBasisShorts.gst : 0
+    const freightOnly = tfUnreg || tfBasis === 'A' ? tfPickedTotal : tfPickedRows.filter((r) => String(r.entry_type) !== 'shortage_penalty').reduce((t, r) => t + (Number(r.amount) || 0), 0)
+    const lines = Math.round((freightOnly - bShort + (tfUnreg && tfShort.typed ? tfShort.total - tfShort.wantTotal : 0)) * 100) / 100
     // What the transporter actually billed, over or under the tanker lines.
     const adj = Math.round((Number(tfBill.adjustment) || 0) * 100) / 100
-    const taxable = Math.round((lines + adj) * 100) / 100
+    const workedTaxable = Math.round((lines + adj) * 100) / 100
+    // Typed to match the paper bill.
+    const taxTyped = String(tfBill.taxable_edit ?? '').trim() !== ''
+    const taxable = taxTyped ? Math.round((Number(tfBill.taxable_edit) || 0) * 100) / 100 : workedTaxable
     const gstPct = tfUnreg ? 0 : Number(tfBill.gst_pct) || 0
-    const gst = Math.round(taxable * gstPct) / 100
+    const workedGst = Math.round(taxable * gstPct) / 100
+    const gstTyped = !tfUnreg && String(tfBill.gst_edit ?? '').trim() !== ''
+    const gst = gstTyped ? Math.round(Math.max(0, Number(tfBill.gst_edit) || 0) * 100) / 100 : workedGst
+    // D: the shortage and its GST come off after the bill's GST.
+    const dOff = tfBasis === 'D' ? Math.round((tfBasisShorts.base + tfBasisShorts.gst) * 100) / 100 : 0
     // Deductions: recovered on the bill, off what the transporter is paid.
     const others = Math.round(tfDeds.reduce((t, d) => t + Math.max(0, Number(d.amount) || 0), 0) * 100) / 100
     // TDS ON THE NET FREIGHT — after the deductions (cash discount, dala…), the user's rule.
     const tds = Math.round(Math.max(0, taxable - others) * (Number(tfBill.tds_pct) || 0)) / 100
-    const raw = Math.round((taxable + gst - tds - others) * 100) / 100
+    const raw = Math.round((taxable + gst - tds - others - dOff) * 100) / 100
     const total = Math.round(raw)
     // RCM: the tax WE owe on an unregistered transporter's freight — booked
     // as payable and as input credit, so it leaves what they are paid alone.
     const rcmPct = tfUnreg ? Math.max(0, String(tfBill.rcm_pct ?? '') === '' ? 0 : Number(tfBill.rcm_pct) || 0) : 0
     const rcm = Math.round(taxable * rcmPct) / 100
-    return { lines, adj, taxable, gstPct, gst, tds, others, net: Math.round((taxable - others) * 100) / 100, ro: Math.round((total - raw) * 100) / 100, total, rcmPct, rcm }
+    return { lines, adj, taxable, gstPct, gst, tds, others, net: Math.round((taxable - others) * 100) / 100, ro: Math.round((total - raw) * 100) / 100, total, rcmPct, rcm, workedTaxable, taxTyped, workedGst, gstTyped, dOff, overDiff: Math.round((taxable - workedTaxable) * 100) / 100 }
   })()
   // EVERY BILL STARTS WITH THE USUAL DEDUCTIONS (the user's rule): cash discount
   // 0.5% of the freight after shortage, and dala charge ₹150 — each can be
@@ -9153,7 +9185,10 @@ Delete ${doc}?`)) return
         others_ledger: '',
         others_note: '',
         rcm_pct: String(b.rcm_pct ?? '5'),
-        shortage_edit: ''
+        shortage_edit: '',
+        gst_basis: String(b.gst_basis || 'A'),
+        taxable_edit: b.taxable_override == null ? '' : String(b.taxable_override),
+        gst_edit: b.gst_override == null ? '' : String(b.gst_override)
       })
       setTfDeds(deds)
       setTfEditBill(Number(billId))
@@ -9229,14 +9264,21 @@ Delete ${doc}?`)) return
         note: tfBill.note || null,
         rcm_pct: tfBillCalc.rcmPct,
         shortage_edit: tfUnreg && tfShort.typed ? tfShort.want : undefined,
-        line_ids: tfPickedRows.flatMap((r) => (Array.isArray(r.ids) ? (r.ids as number[]) : [Number(r.id)]))
+        gst_basis: tfBasis,
+        taxable_override: tfBillCalc.taxTyped ? tfBillCalc.taxable : null,
+        gst_override: tfBillCalc.gstTyped ? tfBillCalc.gst : null,
+        // B/C/D: the picked tankers' shortage lines are netted on this bill.
+        line_ids: [...new Set([
+          ...tfPickedRows.filter((r) => tfBasis === 'A' || String(r.entry_type) !== 'shortage_penalty').flatMap((r) => (Array.isArray(r.ids) ? (r.ids as number[]) : [Number(r.id)])),
+          ...tfBasisShorts.rows.map((r) => Number(r.id))
+        ])]
       })
       toast.success(`${tfEditBill ? 'Saved' : 'Booked'} ${formatINR(tfBillCalc.total)} to ${tfPickedRows[0].transporter_name}`)
       setTfBillOpen(false)
       setTfEditBill(null)
       setTfEditRows([])
       setTfPicked([])
-      setTfBill({ bill_no: '', bill_date: todayISO(), gst_pct: '5', tds_pct: '', tds_ledger: 'TDS PAYABLE A/C', adjustment: '', adjustment_note: '', note: '', others_amount: '', others_ledger: '', others_note: '', rcm_pct: '5', shortage_edit: '' })
+      setTfBill({ bill_no: '', bill_date: todayISO(), gst_pct: '5', tds_pct: '', tds_ledger: 'TDS PAYABLE A/C', adjustment: '', adjustment_note: '', note: '', others_amount: '', others_ledger: '', others_note: '', rcm_pct: '5', shortage_edit: '', gst_basis: 'A', taxable_edit: '', gst_edit: '' })
       setTfDeds([])
       await loadTFreight()
       loadAccounts()
@@ -9720,12 +9762,15 @@ Delete ${doc}?`)) return
       // makes the freight smaller — no line of its own on any ledger.
       const onFreight = (d: { ledger: string }): boolean => !d.ledger.trim() || d.ledger.trim().toUpperCase() === frName
       const frDeds = Math.round(tfDeds.filter(onFreight).reduce((t, d) => t + Math.max(0, Number(d.amount) || 0), 0) * 100) / 100
-      const expense = Math.round((c.lines - accrued + c.adj - frDeds) * 100) / 100
+      // C: the shortage's oil GST came off inside c.lines; D: the shortage value comes off the freight, its GST is output tax.
+      const expense = Math.round((c.lines - accrued + c.adj + c.overDiff - frDeds - (tfBasis === 'D' ? tfBasisShorts.base : 0)) * 100) / 100
+      if (tfBasis !== 'A' && tfBasisShorts.onNote.length) need.push(`debit note ${tfBasisShorts.onNote.map((r) => String(r.note_no || '')).join(', ')} un-raised (or basis A)`)
       const frLedger = tfPostedName(frName)
       const jr: { side: 'Dr' | 'Cr'; ledger: string; amount: number }[] = []
       if (accrued > 0.004) jr.push({ side: 'Dr', ledger: tfPostedName('FREIGHT PAYABLE A/C'), amount: accrued })
       if (Math.abs(expense) > 0.004) jr.push({ side: expense > 0 ? 'Dr' : 'Cr', ledger: frLedger, amount: Math.abs(expense) })
       if (c.gst > 0.004) jr.push({ side: 'Dr', ledger: `Input GST ${c.gstPct}% (CGST + SGST)`, amount: c.gst })
+      if (tfBasis === 'D' && tfBasisShorts.gst > 0.004) jr.push({ side: 'Cr', ledger: `Output GST ${n(tfBasisShorts.rows[0]?.oil_gst_pct)}% (CGST + SGST)`, amount: tfBasisShorts.gst })
       if (c.rcm > 0.004) {
         jr.push({ side: 'Dr', ledger: `RCM Input GST ${c.rcmPct}% (CGST + SGST)`, amount: c.rcm })
         jr.push({ side: 'Cr', ledger: `RCM Payable GST ${c.rcmPct}% (CGST + SGST)`, amount: c.rcm })
@@ -9996,7 +10041,7 @@ Delete ${doc}?`)) return
               neither changes the payable. Same arithmetic as createBill. */}
           {(() => {
             const frRows = tfPickedRows.filter((r) => String(r.entry_type) !== 'shortage_penalty')
-            const shRows = tfPickedRows.filter((r) => String(r.entry_type) === 'shortage_penalty')
+            const shRows = tfPickedRows.filter((r) => String(r.entry_type) === 'shortage_penalty' && (tfUnreg || tfBasis === 'A'))
             const freight = Math.round(frRows.reduce((t, r) => t + n(r.amount), 0) * 100) / 100
             // Unregistered: on the bill, at the oil rate plus its GST.
             const shTotal = Math.round(shRows.reduce((t, r) => t + Math.abs(n(r.amount)), 0) * 100) / 100
@@ -10005,8 +10050,38 @@ Delete ${doc}?`)) return
             const shPct = shRows.length ? n(shRows[0].oil_gst_pct) : 0
             // Registered: claimed on a debit note, not on this bill.
             const keys = [...new Set(tfPickedRows.map(tfTankerKey))]
-            const dnBase = tfUnreg ? 0 : Math.round(keys.reduce((t, k) => t + (tfByTanker.get(k)?.short || 0), 0) * 100) / 100
-            const dnGst = tfUnreg ? 0 : Math.round(keys.reduce((t, k) => t + (tfByTanker.get(k)?.shortGst || 0), 0) * 100) / 100
+            const dnAll = tfUnreg ? 0 : Math.round(keys.reduce((t, k) => t + (tfByTanker.get(k)?.short || 0), 0) * 100) / 100
+            // Only basis A leaves the shortage on a debit note.
+            const dnBase = tfBasis === 'A' ? dnAll : 0
+            const dnGst = tfUnreg || tfBasis !== 'A' ? 0 : Math.round(keys.reduce((t, k) => t + (tfByTanker.get(k)?.shortGst || 0), 0) * 100) / 100
+            // A figure worked out, typeable to match the paper bill (marked Edited, reset puts it back).
+            const editRow = (label: string, key: 'taxable_edit' | 'gst_edit', v: number, worked: number, typed: boolean, strong: boolean, sign = ''): React.JSX.Element => (
+              <div className="flex items-center justify-between gap-3" style={{ padding: '4px 0' }}>
+                <span style={{ fontSize: 12, fontWeight: strong ? 800 : 600, color: strong ? A.ink : '#33473E' }}>
+                  {label}
+                  {typed && Math.abs(v - worked) > 0.005 && (
+                    <span className="ml-1.5 rounded-[3px] px-1.5 py-[1px] text-[9.5px] font-extrabold uppercase" style={{ background: '#FFF4DD', color: '#8A5300', border: '1px solid #E3C58C' }}>
+                      Edited · worked out {formatINR(worked)}
+                    </span>
+                  )}
+                </span>
+                <span className="flex items-center gap-1" style={{ fontFamily: MONO, fontSize: 12.5, fontWeight: 700 }}>
+                  {sign}
+                  <input
+                    type="number"
+                    value={typed ? String(tfBill[key]) : String(worked)}
+                    onChange={(e) => setTfBill((p) => ({ ...p, [key]: e.target.value }))}
+                    title="Type the figure on the transporter's bill — it is marked Edited"
+                    style={{ width: 120, textAlign: 'right', fontFamily: MONO, fontWeight: strong ? 800 : 700, border: `1px solid ${typed ? '#E3C58C' : '#C3D2C6'}`, borderRadius: 4, padding: '2px 6px', background: typed ? '#FFFBF0' : '#fff' }}
+                  />
+                  {typed && (
+                    <button type="button" onClick={() => setTfBill((p) => ({ ...p, [key]: '' }))} title="Back to the worked-out figure" style={{ fontSize: 10.5, fontWeight: 700, color: '#1B4E82', fontFamily: 'inherit' }}>
+                      reset
+                    </button>
+                  )}
+                </span>
+              </div>
+            )
             const row = (label: React.ReactNode, v: string, tone?: string, strong = false): React.JSX.Element => (
               <div className="flex items-baseline justify-between gap-3" style={{ padding: '4px 0' }}>
                 <span style={{ fontSize: 12, fontWeight: strong ? 800 : 600, color: strong ? A.ink : '#33473E' }}>{label}</span>
@@ -10017,7 +10092,53 @@ Delete ${doc}?`)) return
             return (
               <div className="flex-none rounded-[10px] bg-white" style={{ border: '1px solid #DCE7DB', padding: '10px 14px' }}>
                 <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: '.12em', textTransform: 'uppercase', color: A.muted, marginBottom: 4 }}>Bill summary</div>
+                {!tfUnreg && dnAll > 0.004 && (
+                  <div style={{ marginBottom: 6 }}>
+                    <div style={{ fontSize: 10.5, fontWeight: 700, color: A.muted, marginBottom: 3 }}>How the oil shortage meets the GST</div>
+                    <div className="grid grid-cols-2 gap-1">
+                      {([
+                        ['A', 'GST on full freight · shortage on debit note'],
+                        ['B', 'Shortage off before GST · no DN'],
+                        ['C', 'Shortage + its GST off before GST · no DN'],
+                        ['D', 'GST on full freight · shortage + GST off after']
+                      ] as const).map(([k, t]) => (
+                        <button
+                          key={k}
+                          type="button"
+                          onClick={() => setTfBill((p) => ({ ...p, gst_basis: k, taxable_edit: '', gst_edit: '' }))}
+                          className="rounded-[6px] px-2 py-1 text-left"
+                          style={{
+                            fontSize: 10.5,
+                            fontWeight: 700,
+                            fontFamily: 'inherit',
+                            border: `1px solid ${tfBasis === k ? '#0B3D2E' : '#DCE7DB'}`,
+                            background: tfBasis === k ? '#E9F5EE' : '#fff',
+                            color: tfBasis === k ? A.ink : A.inkMid
+                          }}
+                        >
+                          <b>{k}</b> · {t}
+                        </button>
+                      ))}
+                    </div>
+                    {tfBasis !== 'A' && tfBasisShorts.onNote.map((r) => (
+                      <div key={`on${String(r.id)}`} className="mt-1 flex items-center justify-between gap-2 rounded-[6px] px-2 py-1" style={{ background: '#FFF4DD', border: '1px solid #E3C58C', fontSize: 10.5, fontWeight: 700, color: '#8A5300' }}>
+                        <span>{String(r.vehicle_no || '')} shortage is on debit note {String(r.note_no || '')} — un-raise it to net it here</span>
+                        <button
+                          type="button"
+                          disabled={tfNoting === Number(r.id)}
+                          onClick={() => void tfUnraiseNote(r)}
+                          className="rounded-[4px] px-2 py-[1px]"
+                          style={{ border: '1px solid #C3D2C6', background: '#fff', fontSize: 10.5, fontWeight: 800, color: A.frame, fontFamily: 'inherit' }}
+                        >
+                          Un-raise DN
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 {row('Freight', money(freight))}
+                {(tfBasis === 'B' || tfBasis === 'C') && tfBasisShorts.base > 0.004 && row(<>Oil shortage{small('off before GST')}</>, `− ${formatINR(tfBasisShorts.base)}`, A.cr)}
+                {tfBasis === 'C' && tfBasisShorts.gst > 0.004 && row(<>GST on the shortage{small('off before GST')}</>, `− ${formatINR(tfBasisShorts.gst)}`, A.cr)}
                 {shTotal > 0.004 && (
                   <>
                     <div className="flex items-center justify-between gap-3" style={{ padding: '4px 0' }}>
@@ -10063,7 +10184,7 @@ Delete ${doc}?`)) return
                 )}
                 {!!c.adj && row('Adjustment', `${c.adj > 0 ? '+ ' : '− '}${formatINR(Math.abs(c.adj))}`, c.adj < 0 ? A.cr : undefined)}
                 <div style={{ borderTop: '1px dashed #DCE7DB', margin: '4px 0' }} />
-                {row(tfUnreg ? 'Freight after shortage' : 'Taxable freight', money(c.taxable), undefined, true)}
+                {editRow(tfUnreg ? 'Freight after shortage' : 'Taxable freight', 'taxable_edit', c.taxable, c.workedTaxable, c.taxTyped, true)}
                 {/* Each deduction on its own line, by what it is for. */}
                 {tfDeds
                   .filter((d) => (Number(d.amount) || 0) > 0.004)
@@ -10085,7 +10206,8 @@ Delete ${doc}?`)) return
                     {row('Net freight', money(c.net), undefined, true)}
                   </>
                 )}
-                {!tfUnreg && row(`GST on freight @ ${c.gstPct}%`, `+ ${formatINR(c.gst)}`)}
+                {!tfUnreg && editRow(`GST on freight @ ${c.gstPct}%`, 'gst_edit', c.gst, c.workedGst, c.gstTyped, false, '+ ')}
+                {tfBasis === 'D' && c.dOff > 0.004 && row(<>Oil shortage + GST {small(`${formatINR(tfBasisShorts.base)} + ${formatINR(tfBasisShorts.gst)} off after GST`)}</>, `− ${formatINR(c.dOff)}`, A.cr)}
                 {c.tds > 0.004 && row(<>TDS @ {Number(tfBill.tds_pct) || 0}%{small(`on ${formatINR(c.net)} net freight`)}</>, `− ${formatINR(c.tds)}`, A.cr)}
                 {Math.abs(c.ro) > 0.004 && row('Round off', `${c.ro > 0 ? '+ ' : '− '}${formatINR(Math.abs(c.ro))}`)}
                 <div className="flex items-baseline justify-between gap-3" style={{ borderTop: '2px solid #0B3D2E', marginTop: 4, paddingTop: 6 }}>
@@ -21359,7 +21481,8 @@ Delete ${doc}?`)) return
                 >
                   <AcIcon className="h-[17px] w-[17px]" style={{ color: A.accent }} />
                 </div>
-                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-0.5">
+                {/* A floor width: the buttons and combine chips wrap below rather than squeezing the name to a sliver. */}
+                <div className="flex min-w-[min(100%,340px)] flex-1 flex-wrap items-center gap-x-3 gap-y-0.5">
                   <div className="flex min-w-0 flex-wrap items-center gap-[7px]">
                     <span style={{ fontSize: 15, fontWeight: 800, letterSpacing: '-0.02em' }}>{acName}</span>
                     <span
@@ -21635,14 +21758,15 @@ Delete ${doc}?`)) return
                         </span>
                       )
                     }
+                    // The combined ledgers on a line of their own, under the toolbar.
                     return (
-                      <>
+                      <div className="flex w-full flex-wrap items-center gap-2">
                         {chip({ no: 1, co: cid, name: String(accounts.find((a2) => Number(a2.id) === ledgerId)?.name || '') })}
                         {lgWith.map((k, wi) => {
                           const w = lgWithOf(k)
                           return chip({ no: wi + 2, co: w.cid, name: String(accounts.find((a2) => Number(a2.id) === w.id)?.name || w.id), off: lgOff.includes(k), k })
                         })}
-                      </>
+                      </div>
                     )
                   })()}
               </div>
