@@ -69,6 +69,75 @@ async function ensureRecoveries(): Promise<void> {
   recoveriesReady = true
 }
 
+// REJECTED LINES. A freight row is deleted and re-written whenever its tanker
+// or sale is re-saved, so a rejection cannot live on the row - it is kept here,
+// keyed by what survives a re-save: the document, the entry type, and the
+// note's tanker prefix ("Tanker XX/1234:"; the shortage note's quantities can
+// change). Nothing is posted; the line just leaves the to-bill list.
+const REJ_KEY = (a: string): string =>
+  `COALESCE(NULLIF(SUBSTR(${a}.note, 1, INSTR(${a}.note, ':')), ''), COALESCE(${a}.note, ''))`
+let rejectionsReady = false
+async function ensureRejections(): Promise<void> {
+  if (rejectionsReady) return
+  await getClient().execute(`CREATE TABLE IF NOT EXISTS freight_rejections (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL,
+    order_id INTEGER,
+    sale_id INTEGER,
+    entry_type TEXT NOT NULL,
+    note_key TEXT NOT NULL,
+    amount REAL,
+    reason TEXT NOT NULL,
+    rejected_by TEXT,
+    rejected_at TEXT DEFAULT CURRENT_TIMESTAMP
+  )`)
+  rejectionsReady = true
+}
+const REJ_JOIN = `LEFT JOIN freight_rejections fr ON fr.company_id = l.company_id AND fr.entry_type = l.entry_type
+          AND COALESCE(fr.order_id, 0) = COALESCE(l.order_id, 0) AND COALESCE(fr.sale_id, 0) = COALESCE(l.sale_id, 0)
+          AND fr.note_key = ${REJ_KEY('l')}`
+
+export async function rejectFreightLine(lineId: number, reason: string, companyId?: number): Promise<{ id: number }> {
+  await ensureRejections()
+  const c = getClient()
+  const cid = companyId ? n(companyId) : getActiveCompanyId()
+  const why = String(reason || '').trim()
+  if (!why) throw new Error('Say why this line is rejected')
+  const r = await c.execute({
+    sql: `SELECT l.*, ${REJ_KEY('l')} AS note_key, fr.id AS rejected_id FROM transporter_ledger l ${REJ_JOIN}
+           WHERE l.id = ? AND l.company_id = ?`,
+    args: [n(lineId), cid]
+  })
+  const l = r.rows[0] as unknown as Row | undefined
+  if (!l) throw new Error('That freight line no longer exists')
+  if (l.rejected_id != null) throw new Error('That line is already rejected')
+  if (l.bill_id != null) throw new Error('That line is on a bill — take it off the bill first')
+  if (l.note_id != null) throw new Error('That shortage is on a debit note — un-raise the note first')
+  if (l.waived_at != null) throw new Error('That shortage was written off — undo the write-off first')
+  await c.execute({
+    sql: `INSERT INTO freight_rejections (company_id, order_id, sale_id, entry_type, note_key, amount, reason, rejected_by)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    args: [cid, l.order_id ?? null, l.sale_id ?? null, String(l.entry_type), String(l.note_key), n(l.amount), why, getCurrentUser().username || null]
+  })
+  await bumpRevision()
+  return { id: n(lineId) }
+}
+
+export async function unrejectFreightLine(lineId: number, companyId?: number): Promise<{ id: number }> {
+  await ensureRejections()
+  const c = getClient()
+  const cid = companyId ? n(companyId) : getActiveCompanyId()
+  const r = await c.execute({
+    sql: `SELECT fr.id FROM transporter_ledger l ${REJ_JOIN} WHERE l.id = ? AND l.company_id = ?`,
+    args: [n(lineId), cid]
+  })
+  const id = (r.rows[0] as unknown as Row | undefined)?.id
+  if (id == null) throw new Error('That line is not rejected')
+  await c.execute({ sql: 'DELETE FROM freight_rejections WHERE id = ?', args: [n(id)] })
+  await bumpRevision()
+  return { id: n(lineId) }
+}
+
 // One line per freight entry, with the document behind it and whether a bill
 // has picked it up yet.
 export async function listTransporterFreight(
@@ -78,6 +147,7 @@ export async function listTransporterFreight(
   const c = getClient()
   await ensureAmountWorked()
   await ensureRecoveries()
+  await ensureRejections()
   const cid = opts.companyId ? n(opts.companyId) : getActiveCompanyId()
   const args: (string | number)[] = [cid]
   const where: string[] = ['l.company_id = ?', "l.entry_type IN ('freight', 'shortage_penalty')"]
@@ -102,7 +172,7 @@ export async function listTransporterFreight(
     where.push('l.transporter_id = ?')
     args.push(n(opts.transporterId))
   }
-  if (opts.state === 'unbilled') where.push('l.bill_id IS NULL')
+  if (opts.state === 'unbilled') where.push('l.bill_id IS NULL AND fr.id IS NULL')
   if (opts.state === 'billed') where.push('l.bill_id IS NOT NULL')
 
   const doc =
@@ -174,12 +244,14 @@ export async function listTransporterFreight(
                  nt.note_no, nt.note_date, nt.journal_entry_id AS note_entry_id,
                  (SELECT COALESCE(SUM(sr.amount), 0) FROM shortage_recoveries sr WHERE sr.line_id = l.id) AS recovered,
                  (SELECT COUNT(*) FROM shortage_recoveries sr WHERE sr.line_id = l.id) AS recovery_count,
+                 fr.id AS rejected_id, fr.reason AS rejected_reason, fr.rejected_by, fr.rejected_at,
                  t.name AS transporter_name, COALESCE(t.gst_registration, 'registered') AS gst_registration,
                  b.bill_no, b.bill_date, b.journal_entry_id AS bill_entry_id, ${doc}
           FROM transporter_ledger l
           LEFT JOIN transporters t ON t.id = l.transporter_id
           LEFT JOIN transporter_bills b ON b.id = l.bill_id
           LEFT JOIN notes nt ON nt.id = l.note_id
+          ${REJ_JOIN}
           ${joins}
           WHERE ${where.join(' AND ')}
           ORDER BY COALESCE(l.entry_date, '') DESC, l.id DESC`,
@@ -302,6 +374,7 @@ export async function createTransporterBill(v: Row, existingId?: number): Promis
   const side: FreightSide = v.side === 'sales' ? 'sales' : 'purchase'
   const lineIds = (Array.isArray(v.line_ids) ? v.line_ids : []).map(n).filter((x) => x > 0)
   if (!lineIds.length) throw new Error('Tick at least one freight line for this bill')
+  await ensureRejections()
 
   const ph = lineIds.map(() => '?').join(', ')
   // THE SHORTAGE EDITED ON THE BILL (its value before GST): shared over the
@@ -335,8 +408,9 @@ export async function createTransporterBill(v: Row, existingId?: number): Promis
   }
   const linesRes = await c.execute({
     sql: `SELECT l.id, l.transporter_id, l.amount, l.accrued, l.bill_id, l.note_id, l.waived_at, l.entry_type,
-                 COALESCE(o.gst_pct, sa.gst_pct, 0) AS oil_gst_pct
+                 COALESCE(o.gst_pct, sa.gst_pct, 0) AS oil_gst_pct, fr.id AS rejected_id
           FROM transporter_ledger l
+          ${REJ_JOIN}
           LEFT JOIN orders o ON o.id = l.order_id
           LEFT JOIN sales sa ON sa.id = l.sale_id
           WHERE l.id IN (${ph}) AND l.company_id = ?`,
@@ -353,6 +427,7 @@ export async function createTransporterBill(v: Row, existingId?: number): Promis
   for (const l of picked) {
     if (n(l.transporter_id) !== transporterId) throw new Error('Every line on one bill must belong to the same transporter')
     if (l.bill_id != null && n(l.bill_id) !== n(existingId)) throw new Error('One of those lines is already on another bill')
+    if (l.rejected_id != null && l.bill_id == null) throw new Error('One of those lines was rejected — un-reject it before billing')
     // Claimed on its own debit note, so it has already come off what the
     // transporter is owed. Netting it into the bill as well would recover the
     // same shortage twice.

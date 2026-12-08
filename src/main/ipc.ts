@@ -396,6 +396,8 @@ import {
   unraiseFreightShortageNote,
   waiveFreightShortage,
   unwaiveFreightShortage,
+  rejectFreightLine,
+  unrejectFreightLine,
   shortageRecoveries,
   shortageRecoveryCandidates,
   linkShortageRecovery,
@@ -1587,6 +1589,10 @@ export function registerIpc(): void {
   handle('tfreight:unwaive', (_e, { lineId, companyId }: { lineId: number; companyId?: number }) =>
     unwaiveFreightShortage(lineId, companyId)
   )
+  handle('tfreight:reject', (_e, { lineId, reason, companyId }: { lineId: number; reason: string; companyId?: number }) =>
+    rejectFreightLine(lineId, reason, companyId)
+  )
+  handle('tfreight:unreject', (_e, { lineId, companyId }: { lineId: number; companyId?: number }) => unrejectFreightLine(lineId, companyId))
   handle('tbill:update', (_e, { id, values }: { id: number; values: Row }) => withDbTransaction(() => updateTransporterBill(id, values)))
   handle('tbill:delete', (_e, { id, companyId }: { id: number; companyId?: number }) =>
     deleteTransporterBill(id, companyId)

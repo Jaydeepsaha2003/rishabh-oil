@@ -558,7 +558,7 @@ async function accountsRule(ns: string, op: string, args: unknown): Promise<Rule
     const side = String((op === 'delete' ? stored?.side : a.values?.side ?? stored?.side) || '').toLowerCase()
     return section(side === 'sale' ? 'accountsFrOutward' : 'accountsFrInward', { table: 'transporter_bills', dateCol: 'bill_date' })
   }
-  if (ns === 'tfreight' && ['raiseNote', 'unraiseNote', 'waive', 'unwaive', 'linkRecovery', 'unlinkRecovery'].includes(op)) {
+  if (ns === 'tfreight' && ['raiseNote', 'unraiseNote', 'waive', 'unwaive', 'linkRecovery', 'unlinkRecovery', 'reject', 'unreject'].includes(op)) {
     const line = await one('SELECT sale_id FROM transporter_ledger WHERE id = ?', a.lineId)
     return section(line && Number(line.sale_id) ? 'accountsFrOutward' : 'accountsFrInward')
   }

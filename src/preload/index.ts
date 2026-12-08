@@ -708,7 +708,10 @@ const api = {
       ipcRenderer.invoke('tfreight:linkRecovery', { lineId, entryId, companyId }),
     unlinkRecovery: (id: number, companyId?: number): Promise<{ id: number }> => ipcRenderer.invoke('tfreight:unlinkRecovery', { id, companyId }),
     unwaiveShortage: (lineId: number, companyId?: number): Promise<{ id: number }> =>
-      ipcRenderer.invoke('tfreight:unwaive', { lineId, companyId })
+      ipcRenderer.invoke('tfreight:unwaive', { lineId, companyId }),
+    reject: (lineId: number, reason: string, companyId?: number): Promise<{ id: number }> =>
+      ipcRenderer.invoke('tfreight:reject', { lineId, reason, companyId }),
+    unreject: (lineId: number, companyId?: number): Promise<{ id: number }> => ipcRenderer.invoke('tfreight:unreject', { lineId, companyId })
   },
   notes: {
     list: (companyId?: number): Promise<Row[]> => ipcRenderer.invoke('notes:list', { companyId }),

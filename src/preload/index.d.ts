@@ -485,6 +485,8 @@ export interface Api {
     linkRecovery: (lineId: number, entryId: number, companyId?: number) => Promise<{ id: number }>
     unlinkRecovery: (id: number, companyId?: number) => Promise<{ id: number }>
     unwaiveShortage: (lineId: number, companyId?: number) => Promise<{ id: number }>
+    reject: (lineId: number, reason: string, companyId?: number) => Promise<{ id: number }>
+    unreject: (lineId: number, companyId?: number) => Promise<{ id: number }>
   }
   notes: {
     list: (companyId?: number) => Promise<Row[]>

@@ -2353,7 +2353,7 @@ export function Accounts({
       return {}
     }
   }, [])
-  const [tfState, setTfState] = useState<'all' | 'unbilled' | 'billed'>((tfKept.state as 'all' | 'unbilled' | 'billed') || 'unbilled')
+  const [tfState, setTfState] = useState<'all' | 'unbilled' | 'billed' | 'rejected'>((tfKept.state as 'all' | 'unbilled' | 'billed' | 'rejected') || 'unbilled')
   const [tfFrom, setTfFrom] = useState(String(tfKept.from || ''))
   const [tfTo, setTfTo] = useState(String(tfKept.to || ''))
   const [tfPicked, setTfPicked] = useState<number[]>([])
@@ -3759,7 +3759,7 @@ export function Accounts({
       const [rows, kpi, orphans, otherRows] = await Promise.all([
         // The website reads the whole side and filters on the page, so each
         // state chip can say how many rows it holds.
-        window.api.transporterFreight.list(side, { ...opts, state: __WEB__ ? 'all' : tfState }),
+        window.api.transporterFreight.list(side, { ...opts, state: __WEB__ || tfState === 'rejected' ? 'all' : tfState }),
         window.api.transporterFreight.kpis(side, opts),
         window.api.transporterFreight.orphanBills(cid).catch(() => [] as Row[]),
         __WEB__ ? window.api.transporterFreight.list(other, { ...opts, state: 'unbilled' }).catch(() => [] as Row[]) : Promise.resolve([] as Row[])
@@ -3768,7 +3768,7 @@ export function Accounts({
       setTfKpi(kpi)
       setTfOrphans(orphans)
       if (__WEB__) {
-        const toBill = (list: Row[]): number => list.filter((r) => String(r.entry_type) !== 'shortage_penalty' && r.bill_id == null && r.note_id == null && r.waived_at == null).length
+        const toBill = (list: Row[]): number => list.filter((r) => String(r.entry_type) !== 'shortage_penalty' && r.bill_id == null && r.note_id == null && r.waived_at == null && r.rejected_id == null).length
         setTfSideCounts({ [side]: toBill(rows), [other]: toBill(otherRows) })
       }
     } catch {
@@ -9372,6 +9372,40 @@ Delete ${doc}?`)) return
       setTfNoting(null)
     }
   }
+  async function tfReject(row: Row): Promise<void> {
+    const amt = Math.abs(n(row.amount))
+    const what = `${String(row.entry_type) === 'shortage_penalty' ? 'shortage' : 'freight'} line ${String(row.vehicle_no || '')} on ${String(row.doc_no || '')} (${String(row.transporter_name || '')})`
+    if (amt >= 0.005 && !window.confirm(`Reject the ${what} of ${formatINR(amt)}? It leaves Provisional and is never billed. Nothing is posted.`)) return
+    const reason = window.prompt(`Why is the ${what} rejected?`)?.trim()
+    if (!reason) {
+      if (reason === '') toast.error('A reason is needed to reject')
+      return
+    }
+    setTfNoting(Number(row.id))
+    try {
+      await window.api.transporterFreight.reject(Number(row.id), reason, cid)
+      setTfPicked((s) => s.filter((id) => id !== Number(row.id)))
+      toast.success('Rejected — see it under the Rejected filter')
+      await loadTFreight()
+    } catch (e) {
+      toast.error(errText(e))
+    } finally {
+      setTfNoting(null)
+    }
+  }
+  async function tfUnreject(row: Row): Promise<void> {
+    if (!window.confirm('Un-reject this line? It goes back to Provisional, ready to bill.')) return
+    setTfNoting(Number(row.id))
+    try {
+      await window.api.transporterFreight.unreject(Number(row.id), cid)
+      toast.success('Line restored')
+      await loadTFreight()
+    } catch (e) {
+      toast.error(errText(e))
+    } finally {
+      setTfNoting(null)
+    }
+  }
   async function tfUnwaive(row: Row): Promise<void> {
     if (!window.confirm('Undo this write-off? Its voucher is reversed and the shortage goes back to being a claim.')) return
     setTfNoting(Number(row.id))
@@ -10391,13 +10425,14 @@ Delete ${doc}?`)) return
       return rec > 0 && Math.abs(rec - qtyOf(r)) > 0.0005 ? `rcvd ${q3(rec)}` : ''
     }
     const bookedOf = (r: Row): boolean => r.bill_id != null
-    const settledOf = (r: Row): boolean => !bookedOf(r) && (r.note_id != null || r.waived_at != null)
+    // Rejected lines count as settled: out of Provisional and the to-bill figures.
+    const settledOf = (r: Row): boolean => !bookedOf(r) && (r.note_id != null || r.waived_at != null || r.rejected_id != null)
     const weighedOf = (r: Row): boolean => n(r.provisional) !== 1
     const orphanIds = new Set(tfOrphans.map((o) => Number(o.id)))
     // The register reads the whole side and filters here, so every chip can
     // say how many rows it would show.
-    const stateOk = (r: Row, f: 'all' | 'unbilled' | 'billed'): boolean =>
-      f === 'all' ? true : f === 'billed' ? bookedOf(r) : !bookedOf(r) && !settledOf(r)
+    const stateOk = (r: Row, f: 'all' | 'unbilled' | 'billed' | 'rejected'): boolean =>
+      f === 'all' ? true : f === 'billed' ? bookedOf(r) : f === 'rejected' ? !bookedOf(r) && r.rejected_id != null : !bookedOf(r) && !settledOf(r)
     const query = tfQuery.trim().toLowerCase()
     const matchQ = (r: Row): boolean =>
       !query ||
@@ -10430,9 +10465,11 @@ Delete ${doc}?`)) return
         key: 'bill',
         get: (r) =>
           settledOf(r)
-            ? r.note_id != null
-              ? `Note ${String(r.note_no || '')}`
-              : 'Written off'
+            ? r.rejected_id != null
+              ? 'Rejected'
+              : r.note_id != null
+                ? `Note ${String(r.note_no || '')}`
+                : 'Written off'
             : bookedOf(r)
               ? String(r.bill_no || 'Booked')
               : 'Not billed'
@@ -10449,6 +10486,8 @@ Delete ${doc}?`)) return
     const counts = {
       unbilled: tfRows.filter((r) => inView(r) && stateOk(r, 'unbilled')).length,
       billed: tfRows.filter((r) => inView(r) && stateOk(r, 'billed')).length,
+      // Shortage lines can be rejected on their own, so this counts every line.
+      rejected: tfRows.filter((r) => matchQ(r) && matchTr(r) && tfCf.passes(r) && stateOk(r, 'rejected')).length,
       all: tfRows.filter(inView).length
     }
     // The four figures, off the same rows as the register. A shortage settled
@@ -10806,6 +10845,7 @@ Delete ${doc}?`)) return
                 {([
                   { k: 'unbilled' as const, label: 'Provisional', title: 'Freight with no transporter bill booked against it — provisional' },
                   { k: 'billed' as const, label: 'Booked', title: 'Freight a booked transporter bill has made final' },
+                  { k: 'rejected' as const, label: 'Rejected', title: 'Lines rejected — never to be billed (nothing posted)' },
                   { k: 'all' as const, label: 'All', title: '' }
                 ]).map((w) => {
                   const on = tfState === w.k
@@ -10930,6 +10970,7 @@ Delete ${doc}?`)) return
                   const gSubs = !isShort(r) ? shown.filter((x) => tfTankerKey(x) === gKey && isShort(x)) : []
                   const booked = bookedOf(r)
                   const settled = settledOf(r)
+                  const rejected = r.rejected_id != null
                   // A registered transporter's shortage is claimed on a debit
                   // note, never netted into their bill — so it is not ticked.
                   const canPick = !booked && !settled && !(isShort(r) && String(r.gst_registration || '') !== 'unregistered')
@@ -11127,10 +11168,12 @@ Delete ${doc}?`)) return
                         </div>
                         <div className="flex min-w-0 items-center gap-[5px]" style={{ padding: '0 12px 0 10px' }}>
                           <span
-                            className="min-w-0 truncate"
+                            className={rejected ? 'flex-none' : 'min-w-0 truncate'}
                             title={
                               settled
-                                ? noted
+                                ? rejected
+                                  ? `Rejected by ${String(r.rejected_by || 'someone')}${r.rejected_at ? ` on ${formatDate(String(r.rejected_at).slice(0, 10))}` : ''}: ${String(r.rejected_reason || '')}`
+                                  : noted
                                   ? `Claimed on debit note ${String(r.note_no || '')}`
                                   : `Written off: ${String(r.waived_reason || 'no reason given')}`
                                 : booked
@@ -11139,7 +11182,9 @@ Delete ${doc}?`)) return
                             }
                             style={
                               settled
-                                ? chipStyle(A.inkMid, '#EEF3EC', '#DCE7DB')
+                                ? rejected
+                                  ? chipStyle(A.bad, '#FDF3F2', '#F0D6D4')
+                                  : chipStyle(A.inkMid, '#EEF3EC', '#DCE7DB')
                                 : booked
                                   ? orphan
                                     ? chipStyle(A.bad, '#FDF3F2', '#F0D6D4')
@@ -11148,7 +11193,9 @@ Delete ${doc}?`)) return
                             }
                           >
                             {settled
-                              ? noted
+                              ? rejected
+                                ? 'Rejected'
+                                : noted
                                 ? `Note ${String(r.note_no || '')}`
                                 : tfIsClaim(r)
                                   ? 'Claim'
@@ -11157,7 +11204,12 @@ Delete ${doc}?`)) return
                                 ? `${String(r.bill_no || 'Booked')}${orphan ? ' · no voucher' : ''}`
                                 : 'Not billed'}
                           </span>
-                          {settled && !noted && tfIsClaim(r) && (() => {
+                          {settled && rejected && (
+                            <span className="min-w-0 truncate" title={String(r.rejected_reason || '')} style={{ fontSize: 10.5, fontWeight: 600, color: A.muted }}>
+                              {String(r.rejected_reason || '')}
+                            </span>
+                          )}
+                          {settled && !rejected && !noted && tfIsClaim(r) && (() => {
                             const diff = Math.round((n(r.recovered) - (Math.abs(amt) + tfShortGst(r))) * 100) / 100
                             return (
                               <button
@@ -11212,15 +11264,29 @@ Delete ${doc}?`)) return
                               </button>
                             </>
                           )}
+                          {!booked && !settled && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                void tfReject(r)
+                              }}
+                              title="Reject this line — it leaves Provisional and is never billed (nothing is posted)"
+                              style={miniBtn(A.bad, '#F0D6D4')}
+                            >
+                              REJECT
+                            </button>
+                          )}
                           {settled && (
                             <button
                               type="button"
                               disabled={busy}
                               onClick={(e) => {
                                 e.stopPropagation()
-                                void (noted ? tfUnraiseNote(r) : tfUnwaive(r))
+                                void (rejected ? tfUnreject(r) : noted ? tfUnraiseNote(r) : tfUnwaive(r))
                               }}
-                              title={noted ? 'Delete the debit note and put the shortage back to claim' : 'Reverse the write-off'}
+                              title={rejected ? 'Un-reject — put the line back to be billed' : noted ? 'Delete the debit note and put the shortage back to claim' : 'Reverse the write-off'}
                               className="flex h-6 w-6 flex-none items-center justify-center rounded-[5px]"
                               style={{ border: '1px solid #DCE7DB', background: '#fff' }}
                             >
@@ -11237,7 +11303,7 @@ Delete ${doc}?`)) return
                 {shown.length === 0 && (
                   <div style={{ padding: '44px 16px', textAlign: 'center', fontSize: 12, fontWeight: 600, color: A.muted }}>
                     No {inward ? 'inward' : 'outward'} freight{' '}
-                    {tfState === 'unbilled' ? 'waiting to be booked' : tfState === 'billed' ? 'booked yet' : 'in this period'}
+                    {tfState === 'unbilled' ? 'waiting to be booked' : tfState === 'billed' ? 'booked yet' : tfState === 'rejected' ? 'rejected' : 'in this period'}
                     {query || tfTr !== 'all' ? ' under these filters' : ''}.
                   </div>
                 )}
