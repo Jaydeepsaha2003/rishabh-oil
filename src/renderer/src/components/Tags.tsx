@@ -482,7 +482,9 @@ export async function setVoucherReco(entryId: number, on: boolean, companyId?: n
 export function useTagMap(
   entity: TagEntity,
   refs: (string | number)[],
-  companyId?: number
+  companyId?: number,
+  /** Each ref's own company (All companies view): tags are per company, so each is read in its own. */
+  coOf?: (ref: string) => number | undefined
 ): {
   tagsOf: (ref: string | number) => Row[]
   setFor: (ref: string | number, next: Row[]) => void
@@ -490,16 +492,21 @@ export function useTagMap(
 } {
   const [map, setMap] = useState<Record<string, Row[]>>({})
   // The refs as ONE string: a fresh array every render would re-fetch forever.
-  const key = refs.map(String).sort().join(',')
+  const key = refs.map((r) => (coOf ? `${String(r)}@${coOf(String(r)) || ''}` : String(r))).sort().join(',')
   const reload = useCallback(() => {
     const list = key ? key.split(',') : []
     if (!list.length) {
       setMap({})
       return
     }
-    window.api.tags
-      .forRefs(entity, list, companyId)
-      .then((m) => setMap(m || {}))
+    const groups = new Map<number | undefined, string[]>()
+    for (const k of list) {
+      const [ref, co] = k.split('@')
+      const g = co ? Number(co) : companyId
+      groups.set(g, [...(groups.get(g) || []), ref])
+    }
+    Promise.all([...groups].map(([g, refs2]) => window.api.tags.forRefs(entity, refs2, g)))
+      .then((ms) => setMap(Object.assign({}, ...ms.map((m) => m || {}))))
       .catch(() => setMap({}))
   }, [entity, key, companyId])
   useEffect(() => reload(), [reload])

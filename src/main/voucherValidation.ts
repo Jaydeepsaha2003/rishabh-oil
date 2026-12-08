@@ -14,11 +14,21 @@ export function normalizedJournalLines(input: VoucherLine[]): VoucherLine[] {
   }
   const rawDifference = input.reduce((sum, l) => sum + amount(l.dr) - amount(l.cr), 0)
   if (Math.abs(rawDifference) > 0.0100001) throw new Error('Journal not balanced')
-  const lines = input.map((l) => ({ ...l, dr: round(amount(l.dr)), cr: round(amount(l.cr)) })).filter((l) => l.dr || l.cr)
+  let lines = input.map((l) => ({ ...l, dr: round(amount(l.dr)), cr: round(amount(l.cr)) })).filter((l) => l.dr || l.cr)
   if (lines.length < 2) throw new Error('A voucher needs at least one Dr and one Cr line')
   const difference = round(lines.reduce((sum, l) => sum + l.dr - l.cr, 0))
-  // Retain sub-paisa legacy calculations, but record their rounding explicitly.
-  if (difference) lines.push({ account: 'ROUND OFF A/C', group: 'Indirect Expenses', dr: difference < 0 ? -difference : 0, cr: difference > 0 ? difference : 0 })
+  // Retain sub-paisa legacy calculations, but record their rounding explicitly —
+  // on the voucher's one ROUND OFF line: a paisa from rounding CGST/SGST halves
+  // used to become a second ROUND OFF line beside the note's own (DN/3).
+  const isRo = (l: VoucherLine): boolean => String(l.account || '').trim().toUpperCase() === 'ROUND OFF A/C'
+  const ros = lines.filter(isRo)
+  if (difference || ros.length > 1) {
+    const net = round(ros.reduce((t, l) => t + amount(l.dr) - amount(l.cr), 0) - difference)
+    const at = lines.findIndex(isRo)
+    const one = { ...(ros[0] || {}), account: 'ROUND OFF A/C', group: ros[0]?.group || 'Indirect Expenses', dr: net > 0 ? net : 0, cr: net < 0 ? -net : 0 }
+    lines = lines.filter((l) => !isRo(l))
+    if (net) lines.splice(at < 0 ? lines.length : at, 0, one)
+  }
   return lines
 }
 

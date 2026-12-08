@@ -2386,6 +2386,9 @@ export function Accounts({
   // Set while altering a posted note: the save path updates that note in
   // place (reversing and re-posting it) instead of raising a new one.
   const [noteEditId, setNoteEditId] = useState<number | null>(null)
+  // The party of the note opened in the grid, kept by id: its ledger's group
+  // alone cannot tell a transporter (SC-TRANSPORT …) from a supplier.
+  const noteEditParty = useRef<{ type: string; id: number; account: string } | null>(null)
 
   // Ledger screen.
   const [ledgerId, setLedgerId] = useState<number | null>(null)
@@ -4801,10 +4804,20 @@ export function Accounts({
       const itemLines = lines.filter(
         (l) => PRODUCT_LEDGER_GROUPS.includes(String(l.group)) && (Number(l.qty) > 0 || Number(l.amount) > 0)
       )
-      const base = itemLines.reduce(
-        (s, l) => s + (Number(l.qty) > 0 ? Math.round(Number(l.qty) * Number(l.rate) * 100) / 100 : Number(l.amount) || 0),
-        0
-      )
+      // A MONEY-ONLY NOTE (a freight shortage DN: party, FREIGHT OUTWARD, GST,
+      // round off) has no product line; its base is the line it is against.
+      const isGstLine = (l: VLine): boolean => l.group === 'Duties & Taxes' && /GST/i.test(String(l.account))
+      const againstLines = itemLines.length
+        ? []
+        : lines.filter(
+            (l) => l !== partyLine && l.account && !isGstLine(l) && String(l.account).trim().toUpperCase() !== 'ROUND OFF A/C' && Number(l.amount) > 0
+          )
+      const base = itemLines.length
+        ? itemLines.reduce(
+            (s, l) => s + (Number(l.qty) > 0 ? Math.round(Number(l.qty) * Number(l.rate) * 100) / 100 : Number(l.amount) || 0),
+            0
+          )
+        : Math.round(againstLines.reduce((s, l) => s + (Number(l.amount) || 0), 0) * 100) / 100
       // GST: the type and rate picked on the note, or — where the user typed a
       // GST ledger line of their own instead — its figure as a percent of base.
       // Every GST line counts — CGST and SGST are two lines, and taking only
@@ -4832,10 +4845,15 @@ export function Accounts({
           note_type: vchType === 'DEBIT NOTE' ? 'debit' : 'credit',
           ...(vchType === 'DEBIT NOTE' && dnKind ? { dn_kind: dnKind } : {}),
           company_id: cid || undefined,
-          party_type: partyKind,
+          // Altering, on the same party ledger: the note keeps its own party
+          // (a transporter stays a transporter). A changed ledger is looked up.
+          ...(noteEditId != null && noteEditParty.current && noteEditParty.current.account === String(partyLine.account).trim().toUpperCase()
+            ? { party_type: noteEditParty.current.type, party_id: noteEditParty.current.id }
+            : { party_type: partyKind }),
           party_name: partyLine.account,
           party_group: partyLine.group,
-          against_account: itemLines[0]?.account || undefined,
+          against_account: itemLines[0]?.account || againstLines[0]?.account || undefined,
+          ...(itemLines.length ? {} : { base_amount: base }),
           note_date: vchDate,
           gst_pct: gstPct,
           // Named when picked; otherwise read off the GST lines typed, and
@@ -5348,6 +5366,11 @@ export function Accounts({
       tax: isTaxLine(String(l.account), String(l.acc_group || '')),
       amount: Number(l.dr) || Number(l.cr) || 0
     }))
+    const pLine = vLines.find((l) => isBillwise(String(l.acc_group || '')))
+    noteEditParty.current =
+      nr.party_type && Number(nr.party_id) && pLine
+        ? { type: String(nr.party_type), id: Number(nr.party_id), account: String(pLine.account).trim().toUpperCase() }
+        : null
     const out: VLine[] = []
     let itemsPlaced = false
     for (const l of vLines) {

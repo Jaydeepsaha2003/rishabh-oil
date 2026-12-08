@@ -728,6 +728,34 @@ export function GateEntry(): React.JSX.Element {
   }, [])
 
   useEffect(() => { load() }, [load])
+  // CTRL+A (Tally's accept) saves the form being typed in: the nearest marked
+  // [data-ctrl-a] button around the focus — Tanker received, Gate out, a
+  // row's weight, Awaiting Gross, the Edit panel's Save. Dialogs handle their own.
+  useEffect(() => {
+    function onKey(e: KeyboardEvent): void {
+      if (e.defaultPrevented || !e.ctrlKey || e.shiftKey || e.altKey || (e.key !== 'a' && e.key !== 'A')) return
+      const live = (b: HTMLButtonElement): boolean => !b.disabled && b.offsetParent !== null
+      let el = document.activeElement as HTMLElement | null
+      while (el && el !== document.body) {
+        const bs = Array.from(el.querySelectorAll<HTMLButtonElement>('button[data-ctrl-a]')).filter(live)
+        if (bs.length === 1) {
+          e.preventDefault()
+          bs[0].click()
+          return
+        }
+        if (bs.length > 1) break
+        el = el.parentElement
+      }
+      // Nothing focused in a form: the open Edit panel is the one being worked on.
+      const edit = Array.from(document.querySelectorAll<HTMLButtonElement>('button[data-ctrl-a="edit"]')).filter(live)
+      if (edit.length === 1) {
+        e.preventDefault()
+        edit[0].click()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
   useLiveRefresh(load)
 
   // A rejected entry (the tanker it was cut for will never be completed —
@@ -1400,7 +1428,7 @@ export function GateEntry(): React.JSX.Element {
                 <span className="ml-auto text-right text-[11.5px] font-semibold text-[#5A6B62]">
                   {editForm.is_direct_mnc
                     ? suppliers.find((x) => String(x.id) === String(editForm.supplier_id))?.name ||
-                      'Party not set — assign it from Consignment stock → Validate'
+                      'Party not set — pick it under Vehicle, party and material'
                     : 'The vehicle is ours or the transporter’s'}
                 </span>
               </label>
@@ -1414,6 +1442,26 @@ export function GateEntry(): React.JSX.Element {
               Vehicle, party and material
             </div>
             <div className={editCardBody('sm:grid-cols-2 lg:grid-cols-3')}>
+              {/* Direct MNC: whose stock it is. On a completed Gate Out, saving books it as that party's stock out. */}
+              {!!editForm.is_direct_mnc && (
+                <div className="sm:col-span-2 lg:col-span-3">
+                  <span className={EDIT_LABEL}>MNC / party</span>
+                  <Select
+                    searchable
+                    value={String(editForm.supplier_id || '')}
+                    onValueChange={(v) => setEditForm((p) => ({ ...p, supplier_id: v }))}
+                  >
+                    <SelectTrigger className={cn(EDIT_FIELD, !editForm.supplier_id && '!border-[#E3C58C] !bg-[#FFFBF2]')}>
+                      <SelectValue placeholder="Select the party" />
+                    </SelectTrigger>
+                    <SelectContent className="max-h-72">
+                      {suppliers.map((x) => (
+                        <SelectItem key={x.id} value={String(x.id)}>{x.name}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
               {partyEditable(editForm) && (
                 <div className="sm:col-span-2 lg:col-span-3">
                   <span className={EDIT_LABEL}>
@@ -1689,7 +1737,7 @@ export function GateEntry(): React.JSX.Element {
               Cancel
             </Button>
             <Button
-              onClick={saveEdit}
+              onClick={saveEdit} data-ctrl-a="edit"
               className="!h-12 !gap-2 !rounded-[4px] !bg-[#0B3D2E] !px-6 !text-[13px] !font-extrabold !uppercase !tracking-[.03em] !text-[#C7F03F] hover:!bg-[#0F4A38]"
             >
               <Check className="h-[19px] w-[19px]" />
@@ -1921,7 +1969,7 @@ export function GateEntry(): React.JSX.Element {
                 </Label>
                 <Button
                   className="!h-[42px] !w-full !gap-2 !rounded-[4px] !bg-[#0B6B45] !text-[12.5px] !font-extrabold !uppercase !tracking-[.04em] !text-white hover:!bg-[#0A5D3C]"
-                  onClick={() => void recordQuick(dir)}
+                  onClick={() => void recordQuick(dir)} data-ctrl-a
                   disabled={savingQuick}
                 >
                   <ClipboardList className="h-[18px] w-[18px]" />
@@ -1940,7 +1988,7 @@ export function GateEntry(): React.JSX.Element {
           )}
           <div className={cn('mt-4 flex items-center justify-end gap-3', __WEB__ && '!hidden')}>
             <span className="text-[11px] text-muted-foreground">Completes immediately — nothing waits for weighment.</span>
-            <Button className="h-8 bg-slate-800 px-4 text-[13px] font-semibold hover:bg-slate-900" onClick={() => void recordQuick(dir)} disabled={savingQuick}>
+            <Button className="h-8 bg-slate-800 px-4 text-[13px] font-semibold hover:bg-slate-900" onClick={() => void recordQuick(dir)} data-ctrl-a disabled={savingQuick}>
               <ClipboardList className="h-4 w-4" />
               {savingQuick ? 'Saving…' : 'Log entry'}
             </Button>
@@ -2343,7 +2391,7 @@ export function GateEntry(): React.JSX.Element {
                                         ? 'Oil needs both the gross and the tare weight'
                                         : 'Enter a weight, or finish with No weighment'
                                 }
-                                onClick={() => saveWeight(row)}
+                                onClick={() => saveWeight(row)} data-ctrl-a
                               >
                                 <Scale className="h-4 w-4" /> {ready ? 'Complete' : 'Save'}
                               </Button>
@@ -2954,7 +3002,7 @@ export function GateEntry(): React.JSX.Element {
                 </Label>
                 <Button
                   className="!h-[42px] !w-full !gap-2 !rounded-[4px] !bg-[#0B6B45] !text-[12.5px] !font-extrabold !uppercase !tracking-[.04em] !text-white hover:!bg-[#0A5D3C]"
-                  onClick={recordArrival}
+                  onClick={recordArrival} data-ctrl-a
                   disabled={savingArrival}
                 >
                   <Truck className="h-[18px] w-[18px]" />
@@ -2964,7 +3012,7 @@ export function GateEntry(): React.JSX.Element {
             )}
           </div>
           <div className={cn('mt-4 flex justify-end', __WEB__ && '!hidden')}>
-            <Button className="h-8 bg-emerald-600 px-4 text-[13px] font-semibold hover:bg-emerald-700" onClick={recordArrival} disabled={savingArrival}>
+            <Button className="h-8 bg-emerald-600 px-4 text-[13px] font-semibold hover:bg-emerald-700" onClick={recordArrival} data-ctrl-a disabled={savingArrival}>
               <Truck className="h-4 w-4" />
               {savingArrival ? 'Saving…' : isMisc(arrival.rec_type) ? 'Vehicle received' : 'Tanker received'}
             </Button>
@@ -3173,7 +3221,7 @@ export function GateEntry(): React.JSX.Element {
                 </Label>
                 <Button
                   className="!h-[42px] !w-full !gap-2 !rounded-[4px] !bg-[#0B6B45] !text-[12.5px] !font-extrabold !uppercase !tracking-[.04em] !text-white hover:!bg-[#0A5D3C]"
-                  onClick={recordGateOut}
+                  onClick={recordGateOut} data-ctrl-a
                   disabled={savingOut}
                 >
                   <LogOut className="h-[18px] w-[18px]" />
@@ -3183,7 +3231,7 @@ export function GateEntry(): React.JSX.Element {
             )}
           </div>
           <div className={cn('mt-4 flex justify-end', __WEB__ && '!hidden')}>
-            <Button className="h-8 bg-sky-600 px-4 text-[13px] font-semibold hover:bg-sky-700" onClick={recordGateOut} disabled={savingOut}>
+            <Button className="h-8 bg-sky-600 px-4 text-[13px] font-semibold hover:bg-sky-700" onClick={recordGateOut} data-ctrl-a disabled={savingOut}>
               <LogOut className="h-4 w-4" />
               {savingOut ? 'Saving…' : 'Record tanker'}
             </Button>
@@ -3344,7 +3392,7 @@ export function GateEntry(): React.JSX.Element {
                     <Button
                       className="h-8 shrink-0 bg-amber-600 px-3 text-[12px] hover:bg-amber-700"
                       disabled={!grossPickId || (!pickMisc && (grossPickMnc ? !grossPickMncKey : !grossPickInvoices.length)) || !grossPickOutDate || grossPickSaving}
-                      onClick={() => void saveAwaitingGross()}
+                      onClick={() => void saveAwaitingGross()} data-ctrl-a
                     >
                       {grossPickSaving ? 'Saving…' : 'Complete'}
                     </Button>
@@ -3359,7 +3407,7 @@ export function GateEntry(): React.JSX.Element {
                   <Button
                     className="!h-[42px] !w-full !gap-2 !rounded-[4px] !bg-[#C2700A] !px-5 !text-[12.5px] !font-extrabold !uppercase !tracking-[.04em] !text-white hover:!bg-[#A85F08] disabled:!bg-[#E4C79A] disabled:!text-white"
                     disabled={!grossPickId || (!pickMisc && (grossPickMnc ? !grossPickMncKey : !grossPickInvoices.length)) || !grossPickOutDate || grossPickSaving}
-                    onClick={() => void saveAwaitingGross()}
+                    onClick={() => void saveAwaitingGross()} data-ctrl-a
                   >
                     <Scale className="h-[18px] w-[18px]" />
                     {grossPickSaving ? 'Saving…' : 'Complete'}
@@ -4075,15 +4123,18 @@ export function GateEntry(): React.JSX.Element {
             {editForm.is_direct_mnc && (
               <div className="flex flex-col gap-1.5">
                 <Label>MNC / party</Label>
-                <div className="rounded-md border bg-muted/40 px-3 py-2 text-sm">
-                  {editForm.supplier_id ? (
-                    suppliers.find((x) => String(x.id) === String(editForm.supplier_id))?.name || '—'
-                  ) : (
-                    <span className="italic text-muted-foreground">
-                      Not set yet — assign it from Consignment stock → Validate
-                    </span>
-                  )}
-                </div>
+                <Select
+                  searchable
+                  value={String(editForm.supplier_id || '')}
+                  onValueChange={(v) => setEditForm((p) => ({ ...p, supplier_id: v }))}
+                >
+                  <SelectTrigger><SelectValue placeholder="Select the party" /></SelectTrigger>
+                  <SelectContent className="max-h-72">
+                    {suppliers.map((x) => (
+                      <SelectItem key={x.id} value={String(x.id)}>{x.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
             )}
             {partyEditable(editForm) && (
@@ -4190,7 +4241,7 @@ export function GateEntry(): React.JSX.Element {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setEditRow(null)}>Cancel</Button>
-            <Button onClick={saveEdit}>Save</Button>
+            <Button onClick={saveEdit} data-ctrl-a="edit">Save</Button>
           </DialogFooter>
           </>
           )}

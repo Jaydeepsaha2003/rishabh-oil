@@ -1971,7 +1971,8 @@ export function Trading({
   // the FILTERED list, so narrowing to a product or a date range asks only for
   // what is on screen. A deal is keyed by its own id: unlike a sale invoice it
   // is one row, so there is no group to stand in for it.
-  const dealTags = useTagMap('trading', baseDeals.map((d) => Number(d.id)))
+  const dealCo = useMemo(() => new Map(baseDeals.map((d) => [String(d.id), Number(d.company_id) || undefined])), [baseDeals])
+  const dealTags = useTagMap('trading', baseDeals.map((d) => Number(d.id)), undefined, allCos ? (r) => dealCo.get(r) : undefined)
   // BY TAG: the deals carrying any of the picked tags (BOOK, or whatever the desk assigned).
   const [dealTagSel, setDealTagSel] = useState<string[]>([])
   const dealTagOptions = useMemo(() => {
@@ -3588,6 +3589,8 @@ export function Trading({
                           refId={Number(d.id)}
                           tags={dealTags.tagsOf(Number(d.id))}
                           onChanged={(next) => dealTags.setFor(Number(d.id), next)}
+                          // Another company's deal: its tags are that company's — open it there to change them.
+                          readOnly={allCos && Number(d.company_id) !== Number(coCtx.companyId)}
                           compact
                         />
                       </div>
