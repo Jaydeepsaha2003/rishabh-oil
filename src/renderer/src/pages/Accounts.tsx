@@ -9713,7 +9713,7 @@ Delete ${doc}?`)) return
               <span>Tanker</span>
               <span style={{ textAlign: 'right' }}>Freight</span>
               <span style={{ textAlign: 'right' }}>Oil shortage</span>
-              <span style={{ textAlign: 'right' }}>Net payable</span>
+              <span style={{ textAlign: 'right' }} title="Freight + its GST − the oil shortage (and its GST). Deductions and round off are in the summary below.">Net incl. GST</span>
             </div>
             {(() => {
               // The picked lines, a tanker each; a registered transporter's
@@ -9730,7 +9730,8 @@ Delete ${doc}?`)) return
                 const sh = reg ? all?.short || 0 : pickedShort
                 const shGst = reg ? all?.shortGst || 0 : 0
                 const qq = n(head.provisional) === 1 ? n(head.dispatch_qty) : n(head.received_qty) || n(head.dispatch_qty)
-                const net = fr - sh - shGst
+                // Freight's own GST is on the bill too; leaving it out made this line disagree with the summary.
+                const net = Math.round((fr + (reg ? (fr * c.gstPct) / 100 : 0) - sh - shGst) * 100) / 100
                 return (
                   <div key={k} className="grid items-center" style={{ gridTemplateColumns: '1fr 104px 112px 112px', padding: '9px 13px', borderBottom: '1px solid #EFF3EE' }}>
                     <div className="min-w-0">
@@ -9972,7 +9973,7 @@ Delete ${doc}?`)) return
                 {c.tds > 0.004 && row(<>TDS @ {Number(tfBill.tds_pct) || 0}%{small(`on ${formatINR(c.net)} net freight`)}</>, `− ${formatINR(c.tds)}`, A.cr)}
                 {Math.abs(c.ro) > 0.004 && row('Round off', `${c.ro > 0 ? '+ ' : '− '}${formatINR(Math.abs(c.ro))}`)}
                 <div className="flex items-baseline justify-between gap-3" style={{ borderTop: '2px solid #0B3D2E', marginTop: 4, paddingTop: 6 }}>
-                  <span style={{ fontSize: 11, fontWeight: 800, letterSpacing: '.08em', textTransform: 'uppercase', color: A.ink }}>Net payable to {party}</span>
+                  <span style={{ fontSize: 11, fontWeight: 800, letterSpacing: '.08em', textTransform: 'uppercase', color: A.ink }}>{!tfUnreg && dnBase > 0.004 ? 'Bill total' : `Net payable to ${party}`}</span>
                   <span style={{ fontFamily: MONO, fontVariantNumeric: FIGS, fontSize: 16, fontWeight: 800, color: A.ink }}>{formatINR(c.total)}</span>
                 </div>
                 {tfUnreg && c.rcm > 0.004 && (
@@ -9988,9 +9989,9 @@ Delete ${doc}?`)) return
                         {formatINR(dnBase)} + GST {formatINR(dnGst)} = {formatINR(Math.round(dnBase + dnGst))}
                       </span>
                     </div>
-                    <div className="flex justify-between gap-3" style={{ marginTop: 3, fontWeight: 800, color: A.ink }}>
-                      <span>Net to {party} after the debit note</span>
-                      <span style={{ fontFamily: MONO }}>{formatINR(Math.round(c.total - Math.round(dnBase + dnGst)))}</span>
+                    <div className="flex items-baseline justify-between gap-3" style={{ marginTop: 6, paddingTop: 6, borderTop: '2px solid #0B3D2E', fontWeight: 800, color: A.ink }}>
+                      <span style={{ fontSize: 11, letterSpacing: '.08em', textTransform: 'uppercase' }}>Net payable to {party} after the debit note</span>
+                      <span style={{ fontFamily: MONO, fontSize: 16 }}>{formatINR(Math.round(c.total - Math.round(dnBase + dnGst)))}</span>
                     </div>
                   </div>
                 )}

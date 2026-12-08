@@ -2217,6 +2217,7 @@ export async function createSale(v: Row): Promise<{ id: number }> {
       amount,
       sale_type: v.sale_type === 'PACKED' ? 'PACKED' : 'LOOSE',
       invoice_group: v.invoice_group,
+      invoice_no: v.invoice_no,
       sale_date: v.sale_date
     },
     v
@@ -2354,6 +2355,7 @@ export async function updateSale(id: number, v: Row): Promise<{ id: number }> {
       amount,
       sale_type: v.sale_type === 'PACKED' ? 'PACKED' : 'LOOSE',
       invoice_group: v.invoice_group,
+      invoice_no: v.invoice_no,
       sale_date: v.sale_date
     },
     v
