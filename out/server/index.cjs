@@ -35493,6 +35493,14 @@ async function ensureAmountWorked() {
   }
   amountWorkedReady = true;
 }
+async function ensureBasisColumns() {
+  if (basisReady) return;
+  const cols = (await getClient().execute("PRAGMA table_info(transporter_bills)")).rows.map((r) => String(r.name));
+  for (const [col, type] of [["gst_basis", "TEXT"], ["taxable_override", "REAL"], ["gst_override", "REAL"]]) {
+    if (!cols.includes(col)) await getClient().execute(`ALTER TABLE transporter_bills ADD COLUMN ${col} ${type}`);
+  }
+  basisReady = true;
+}
 async function ensureRecoveries() {
   if (recoveriesReady) return;
   await getClient().execute(`CREATE TABLE IF NOT EXISTS shortage_recoveries (
@@ -35735,6 +35743,8 @@ async function createTransporterBill(v, existingId) {
   const lineIds = (Array.isArray(v.line_ids) ? v.line_ids : []).map(n54).filter((x) => x > 0);
   if (!lineIds.length) throw new Error("Tick at least one freight line for this bill");
   await ensureRejections();
+  await ensureBasisColumns();
+  const basis = ["B", "C", "D"].find((b) => b === String(v.gst_basis || "").toUpperCase()) || "A";
   const ph = lineIds.map(() => "?").join(", ");
   await ensureAmountWorked();
   if (v.shortage_edit != null && String(v.shortage_edit).trim() !== "") {
@@ -35772,8 +35782,13 @@ async function createTransporterBill(v, existingId) {
     args: [...lineIds, cid]
   });
   const reg = await transporterRegistration(transporterId);
+  const regBasis = reg === "registered" ? basis : "A";
+  const dShort = toPlain37(linesRes).filter((l) => regBasis === "D" && String(l.entry_type) === "shortage_penalty");
+  const dBase = round224(dShort.reduce((t, l) => t + Math.abs(n54(l.amount)), 0));
+  const dGst = round224(dShort.reduce((t, l) => t + round224(Math.abs(n54(l.amount)) * n54(l.oil_gst_pct) / 100), 0));
+  const dGstPct = dShort.length ? n54(dShort[0].oil_gst_pct) : 0;
   const picked = toPlain37(linesRes).map(
-    (l) => reg === "unregistered" && String(l.entry_type) === "shortage_penalty" ? { ...l, amount: shortageRecovered(n54(l.amount), n54(l.oil_gst_pct)) } : l
+    (l) => (reg === "unregistered" || regBasis === "C") && String(l.entry_type) === "shortage_penalty" ? { ...l, amount: shortageRecovered(n54(l.amount), n54(l.oil_gst_pct)) } : l
   );
   if (picked.length !== lineIds.length) throw new Error("Some of those freight lines no longer exist");
   for (const l of picked) {
@@ -35786,7 +35801,7 @@ async function createTransporterBill(v, existingId) {
     if (l.waived_at != null) {
       throw new Error("That shortage was written off \u2014 leave it off the bill, which books the freight in full");
     }
-    if (reg === "registered" && String(l.entry_type) === "shortage_penalty" && !(existingId && n54(l.bill_id) === n54(existingId))) {
+    if (reg === "registered" && regBasis === "A" && String(l.entry_type) === "shortage_penalty" && !(existingId && n54(l.bill_id) === n54(existingId))) {
       throw new Error("This transporter is GST registered \u2014 raise a debit note (NOTE) for the shortage instead of netting it into the bill");
     }
   }
@@ -35794,10 +35809,14 @@ async function createTransporterBill(v, existingId) {
   const unaccrued = round224(picked.filter((l) => n54(l.accrued) !== 1).reduce((t, l) => t + n54(l.amount), 0));
   const lineTotal = round224(accrued + unaccrued);
   const adjustment = round224(n54(v.adjustment));
-  const taxable = round224(lineTotal + adjustment);
+  const workedTaxable = round224(lineTotal + adjustment + dBase);
+  const taxableOverride = v.taxable_override == null || String(v.taxable_override).trim() === "" ? null : round224(n54(v.taxable_override));
+  const taxable = taxableOverride ?? workedTaxable;
+  const overrideDiff = round224(taxable - workedTaxable);
   if (taxable <= 0) throw new Error("The bill nets to zero or less \u2014 check the adjustment");
   const gstPct = reg === "unregistered" ? 0 : n54(v.gst_pct);
-  const gst = round224(taxable * gstPct / 100);
+  const gstOverride = reg === "unregistered" || v.gst_override == null || String(v.gst_override).trim() === "" ? null : round224(Math.max(0, n54(v.gst_override)));
+  const gst = gstOverride ?? round224(taxable * gstPct / 100);
   const rcmPct = reg === "unregistered" ? v.rcm_pct == null || v.rcm_pct === "" ? RCM_DEFAULT_PCT : Math.max(0, n54(v.rcm_pct)) : 0;
   const rcm = round224(taxable * rcmPct / 100);
   const tdsPct = n54(v.tds_pct);
@@ -35811,7 +35830,7 @@ async function createTransporterBill(v, existingId) {
   const frDeds = round224(deductions.filter((d) => d.ledger === frAccount).reduce((t, d) => t + d.amount, 0));
   const tds = round224(Math.max(0, taxable - othersAmt) * tdsPct / 100);
   const othersLedger = deductions.length ? deductions[0].ledger : null;
-  const raw = round224(taxable + gst - tds - othersAmt);
+  const raw = round224(taxable + gst - tds - othersAmt - dBase - dGst);
   if (raw <= 0) throw new Error("After the deductions nothing is left to pay the transporter \u2014 check the Others amount");
   const total = Math.round(raw);
   const roundOff = round224(total - raw);
@@ -35847,9 +35866,12 @@ async function createTransporterBill(v, existingId) {
         // positive as more cost, negative as less.
         // A deduction left on the freight ledger (none picked) just makes the
         // freight smaller — no Cr line of its own.
-        dr: round224(unaccrued + adjustment - frDeds) > 0 ? round224(unaccrued + adjustment - frDeds) : 0,
-        cr: round224(unaccrued + adjustment - frDeds) < 0 ? -round224(unaccrued + adjustment - frDeds) : 0
+        // (D: the shortage lines in unaccrued already take its value off here.)
+        dr: round224(unaccrued + adjustment + overrideDiff - frDeds) > 0 ? round224(unaccrued + adjustment + overrideDiff - frDeds) : 0,
+        cr: round224(unaccrued + adjustment + overrideDiff - frDeds) < 0 ? -round224(unaccrued + adjustment + overrideDiff - frDeds) : 0
       },
+      // D: the oil's GST on the shortage, as the debit note would have credited it.
+      ...gstLines({ side: "OUTPUT", pct: dGstPct, type: DEFAULT_GST_TYPE, cr: dGst }),
       // A freight bill records no head of its own. A carrier billing this
       // site is in the same state, which is the conservative reading anyway:
       // it splits into central and state tax rather than lumping a state tax
@@ -35931,6 +35953,10 @@ async function createTransporterBill(v, existingId) {
   }
   await c.execute({ sql: "UPDATE transporter_bills SET tds_ledger = ? WHERE id = ?", args: [tds > 4e-3 ? tdsLedger : null, billId] }).catch(() => {
   });
+  await c.execute({
+    sql: "UPDATE transporter_bills SET gst_basis = ?, taxable_override = ?, gst_override = ? WHERE id = ?",
+    args: [reg === "registered" ? regBasis : null, taxableOverride, gstOverride, billId]
+  });
   await c.execute({ sql: `UPDATE transporter_ledger SET bill_id = ? WHERE id IN (${ph})`, args: [billId, ...lineIds] });
   return { id: billId };
 }
@@ -35952,6 +35978,7 @@ async function raiseFreightShortageNote(lineId, v = {}) {
     throw new Error("Only a shortage line can be raised as a debit note");
   }
   if (line.note_id != null) throw new Error("A debit note has already been raised on this shortage");
+  if (line.bill_id != null) throw new Error("This shortage was netted on a transporter bill \u2014 no debit note");
   if (line.waived_at != null) {
     throw new Error("This shortage was written off as not the transporter's \u2014 undo that first to claim it");
   }
@@ -36245,7 +36272,7 @@ async function freightBillsOf(kind, ids) {
   );
   return toPlain37(res);
 }
-var n54, round224, amountWorkedReady, INSURANCE_CLAIM, recoveriesReady, REJ_KEY, rejectionsReady, REJ_JOIN, RCM_DEFAULT_PCT, PARTY_OF;
+var n54, round224, amountWorkedReady, basisReady, INSURANCE_CLAIM, recoveriesReady, REJ_KEY, rejectionsReady, REJ_JOIN, RCM_DEFAULT_PCT, PARTY_OF;
 var init_transporterBilling = __esm({
   "src/main/transporterBilling.ts"() {
     init_tankerAlloc();
@@ -36258,6 +36285,7 @@ var init_transporterBilling = __esm({
     n54 = (v) => Number(v) || 0;
     round224 = (v) => Math.round(v * 100) / 100;
     amountWorkedReady = false;
+    basisReady = false;
     INSURANCE_CLAIM = "Accident \xB7 insurance claim";
     recoveriesReady = false;
     REJ_KEY = (a) => `COALESCE(NULLIF(SUBSTR(${a}.note, 1, INSTR(${a}.note, ':')), ''), COALESCE(${a}.note, ''))`;
