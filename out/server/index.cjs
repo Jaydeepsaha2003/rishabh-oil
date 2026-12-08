@@ -21138,7 +21138,7 @@ async function accountsRule(ns, op, args) {
     const side = String((op === "delete" ? stored?.side : a.values?.side ?? stored?.side) || "").toLowerCase();
     return section(side === "sale" ? "accountsFrOutward" : "accountsFrInward", { table: "transporter_bills", dateCol: "bill_date" });
   }
-  if (ns === "tfreight" && ["raiseNote", "unraiseNote", "waive", "unwaive", "linkRecovery", "unlinkRecovery"].includes(op)) {
+  if (ns === "tfreight" && ["raiseNote", "unraiseNote", "waive", "unwaive", "linkRecovery", "unlinkRecovery", "reject", "unreject"].includes(op)) {
     const line = await one("SELECT sale_id FROM transporter_ledger WHERE id = ?", a.lineId);
     return section(line && Number(line.sale_id) ? "accountsFrOutward" : "accountsFrInward");
   }
@@ -35467,11 +35467,13 @@ __export(transporterBilling_exports, {
   postBillRcm: () => postBillRcm,
   raiseFreightShortageNote: () => raiseFreightShortageNote,
   rcmRegister: () => rcmRegister,
+  rejectFreightLine: () => rejectFreightLine,
   shortageRecoveries: () => shortageRecoveries,
   shortageRecoveryCandidates: () => shortageRecoveryCandidates,
   transporterFreightKpis: () => transporterFreightKpis,
   unlinkShortageRecovery: () => unlinkShortageRecovery,
   unraiseFreightShortageNote: () => unraiseFreightShortageNote,
+  unrejectFreightLine: () => unrejectFreightLine,
   unwaiveFreightShortage: () => unwaiveFreightShortage,
   updateTransporterBill: () => updateTransporterBill,
   waiveFreightShortage: () => waiveFreightShortage
@@ -35506,10 +35508,66 @@ async function ensureRecoveries() {
   )`);
   recoveriesReady = true;
 }
+async function ensureRejections() {
+  if (rejectionsReady) return;
+  await getClient().execute(`CREATE TABLE IF NOT EXISTS freight_rejections (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL,
+    order_id INTEGER,
+    sale_id INTEGER,
+    entry_type TEXT NOT NULL,
+    note_key TEXT NOT NULL,
+    amount REAL,
+    reason TEXT NOT NULL,
+    rejected_by TEXT,
+    rejected_at TEXT DEFAULT CURRENT_TIMESTAMP
+  )`);
+  rejectionsReady = true;
+}
+async function rejectFreightLine(lineId, reason, companyId) {
+  await ensureRejections();
+  const c = getClient();
+  const cid = companyId ? n54(companyId) : getActiveCompanyId();
+  const why = String(reason || "").trim();
+  if (!why) throw new Error("Say why this line is rejected");
+  const r = await c.execute({
+    sql: `SELECT l.*, ${REJ_KEY("l")} AS note_key, fr.id AS rejected_id FROM transporter_ledger l ${REJ_JOIN}
+           WHERE l.id = ? AND l.company_id = ?`,
+    args: [n54(lineId), cid]
+  });
+  const l = r.rows[0];
+  if (!l) throw new Error("That freight line no longer exists");
+  if (l.rejected_id != null) throw new Error("That line is already rejected");
+  if (l.bill_id != null) throw new Error("That line is on a bill \u2014 take it off the bill first");
+  if (l.note_id != null) throw new Error("That shortage is on a debit note \u2014 un-raise the note first");
+  if (l.waived_at != null) throw new Error("That shortage was written off \u2014 undo the write-off first");
+  await c.execute({
+    sql: `INSERT INTO freight_rejections (company_id, order_id, sale_id, entry_type, note_key, amount, reason, rejected_by)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    args: [cid, l.order_id ?? null, l.sale_id ?? null, String(l.entry_type), String(l.note_key), n54(l.amount), why, getCurrentUser().username || null]
+  });
+  await bumpRevision();
+  return { id: n54(lineId) };
+}
+async function unrejectFreightLine(lineId, companyId) {
+  await ensureRejections();
+  const c = getClient();
+  const cid = companyId ? n54(companyId) : getActiveCompanyId();
+  const r = await c.execute({
+    sql: `SELECT fr.id FROM transporter_ledger l ${REJ_JOIN} WHERE l.id = ? AND l.company_id = ?`,
+    args: [n54(lineId), cid]
+  });
+  const id = r.rows[0]?.id;
+  if (id == null) throw new Error("That line is not rejected");
+  await c.execute({ sql: "DELETE FROM freight_rejections WHERE id = ?", args: [n54(id)] });
+  await bumpRevision();
+  return { id: n54(lineId) };
+}
 async function listTransporterFreight(side, opts = {}) {
   const c = getClient();
   await ensureAmountWorked();
   await ensureRecoveries();
+  await ensureRejections();
   const cid = opts.companyId ? n54(opts.companyId) : getActiveCompanyId();
   const args = [cid];
   const where = ["l.company_id = ?", "l.entry_type IN ('freight', 'shortage_penalty')"];
@@ -35529,7 +35587,7 @@ async function listTransporterFreight(side, opts = {}) {
     where.push("l.transporter_id = ?");
     args.push(n54(opts.transporterId));
   }
-  if (opts.state === "unbilled") where.push("l.bill_id IS NULL");
+  if (opts.state === "unbilled") where.push("l.bill_id IS NULL AND fr.id IS NULL");
   if (opts.state === "billed") where.push("l.bill_id IS NOT NULL");
   const doc = side === "purchase" ? `o.invoice_no AS doc_no, o.order_date AS doc_date, s.name AS party_name, o.gst_pct AS oil_gst_pct,
          p.name AS product_name,
@@ -35593,12 +35651,14 @@ async function listTransporterFreight(side, opts = {}) {
                  nt.note_no, nt.note_date, nt.journal_entry_id AS note_entry_id,
                  (SELECT COALESCE(SUM(sr.amount), 0) FROM shortage_recoveries sr WHERE sr.line_id = l.id) AS recovered,
                  (SELECT COUNT(*) FROM shortage_recoveries sr WHERE sr.line_id = l.id) AS recovery_count,
+                 fr.id AS rejected_id, fr.reason AS rejected_reason, fr.rejected_by, fr.rejected_at,
                  t.name AS transporter_name, COALESCE(t.gst_registration, 'registered') AS gst_registration,
                  b.bill_no, b.bill_date, b.journal_entry_id AS bill_entry_id, ${doc}
           FROM transporter_ledger l
           LEFT JOIN transporters t ON t.id = l.transporter_id
           LEFT JOIN transporter_bills b ON b.id = l.bill_id
           LEFT JOIN notes nt ON nt.id = l.note_id
+          ${REJ_JOIN}
           ${joins}
           WHERE ${where.join(" AND ")}
           ORDER BY COALESCE(l.entry_date, '') DESC, l.id DESC`,
@@ -35674,6 +35734,7 @@ async function createTransporterBill(v, existingId) {
   const side = v.side === "sales" ? "sales" : "purchase";
   const lineIds = (Array.isArray(v.line_ids) ? v.line_ids : []).map(n54).filter((x) => x > 0);
   if (!lineIds.length) throw new Error("Tick at least one freight line for this bill");
+  await ensureRejections();
   const ph = lineIds.map(() => "?").join(", ");
   await ensureAmountWorked();
   if (v.shortage_edit != null && String(v.shortage_edit).trim() !== "") {
@@ -35702,8 +35763,9 @@ async function createTransporterBill(v, existingId) {
   }
   const linesRes = await c.execute({
     sql: `SELECT l.id, l.transporter_id, l.amount, l.accrued, l.bill_id, l.note_id, l.waived_at, l.entry_type,
-                 COALESCE(o.gst_pct, sa.gst_pct, 0) AS oil_gst_pct
+                 COALESCE(o.gst_pct, sa.gst_pct, 0) AS oil_gst_pct, fr.id AS rejected_id
           FROM transporter_ledger l
+          ${REJ_JOIN}
           LEFT JOIN orders o ON o.id = l.order_id
           LEFT JOIN sales sa ON sa.id = l.sale_id
           WHERE l.id IN (${ph}) AND l.company_id = ?`,
@@ -35717,6 +35779,7 @@ async function createTransporterBill(v, existingId) {
   for (const l of picked) {
     if (n54(l.transporter_id) !== transporterId) throw new Error("Every line on one bill must belong to the same transporter");
     if (l.bill_id != null && n54(l.bill_id) !== n54(existingId)) throw new Error("One of those lines is already on another bill");
+    if (l.rejected_id != null && l.bill_id == null) throw new Error("One of those lines was rejected \u2014 un-reject it before billing");
     if (l.note_id != null) {
       throw new Error("That shortage is already on a debit note \u2014 leave it off the bill, which books the freight in full");
     }
@@ -36182,7 +36245,7 @@ async function freightBillsOf(kind, ids) {
   );
   return toPlain37(res);
 }
-var n54, round224, amountWorkedReady, INSURANCE_CLAIM, recoveriesReady, RCM_DEFAULT_PCT, PARTY_OF;
+var n54, round224, amountWorkedReady, INSURANCE_CLAIM, recoveriesReady, REJ_KEY, rejectionsReady, REJ_JOIN, RCM_DEFAULT_PCT, PARTY_OF;
 var init_transporterBilling = __esm({
   "src/main/transporterBilling.ts"() {
     init_tankerAlloc();
@@ -36197,6 +36260,11 @@ var init_transporterBilling = __esm({
     amountWorkedReady = false;
     INSURANCE_CLAIM = "Accident \xB7 insurance claim";
     recoveriesReady = false;
+    REJ_KEY = (a) => `COALESCE(NULLIF(SUBSTR(${a}.note, 1, INSTR(${a}.note, ':')), ''), COALESCE(${a}.note, ''))`;
+    rejectionsReady = false;
+    REJ_JOIN = `LEFT JOIN freight_rejections fr ON fr.company_id = l.company_id AND fr.entry_type = l.entry_type
+          AND COALESCE(fr.order_id, 0) = COALESCE(l.order_id, 0) AND COALESCE(fr.sale_id, 0) = COALESCE(l.sale_id, 0)
+          AND fr.note_key = ${REJ_KEY("l")}`;
     RCM_DEFAULT_PCT = 5;
     PARTY_OF = `(SELECT a.name FROM journal_lines jl JOIN ledger_accounts a ON a.id = jl.account_id
                     WHERE jl.entry_id = je.id AND a.acc_group NOT IN ('Bank Accounts', 'Cash-in-Hand', 'Bank OD A/c', 'Duties & Taxes')
@@ -49360,6 +49428,11 @@ function registerIpc() {
     "tfreight:unwaive",
     (_e, { lineId, companyId }) => unwaiveFreightShortage(lineId, companyId)
   );
+  handle(
+    "tfreight:reject",
+    (_e, { lineId, reason, companyId }) => rejectFreightLine(lineId, reason, companyId)
+  );
+  handle("tfreight:unreject", (_e, { lineId, companyId }) => unrejectFreightLine(lineId, companyId));
   handle("tbill:update", (_e, { id, values }) => withDbTransaction(() => updateTransporterBill(id, values)));
   handle(
     "tbill:delete",
