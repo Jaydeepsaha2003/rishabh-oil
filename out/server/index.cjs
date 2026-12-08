@@ -21138,7 +21138,7 @@ async function accountsRule(ns, op, args) {
     const side = String((op === "delete" ? stored?.side : a.values?.side ?? stored?.side) || "").toLowerCase();
     return section(side === "sale" ? "accountsFrOutward" : "accountsFrInward", { table: "transporter_bills", dateCol: "bill_date" });
   }
-  if (ns === "tfreight" && ["raiseNote", "unraiseNote", "waive", "unwaive"].includes(op)) {
+  if (ns === "tfreight" && ["raiseNote", "unraiseNote", "waive", "unwaive", "linkRecovery", "unlinkRecovery"].includes(op)) {
     const line = await one("SELECT sale_id FROM transporter_ledger WHERE id = ?", a.lineId);
     return section(line && Number(line.sale_id) ? "accountsFrOutward" : "accountsFrInward");
   }
@@ -35455,17 +35455,22 @@ var init_dashboard = __esm({
 // src/main/transporterBilling.ts
 var transporterBilling_exports = {};
 __export(transporterBilling_exports, {
+  INSURANCE_CLAIM: () => INSURANCE_CLAIM,
   RCM_DEFAULT_PCT: () => RCM_DEFAULT_PCT,
   createTransporterBill: () => createTransporterBill,
   deleteTransporterBill: () => deleteTransporterBill,
   freightBillsOf: () => freightBillsOf,
+  linkShortageRecovery: () => linkShortageRecovery,
   listOrphanedTransporterBills: () => listOrphanedTransporterBills,
   listTransporterBills: () => listTransporterBills,
   listTransporterFreight: () => listTransporterFreight,
   postBillRcm: () => postBillRcm,
   raiseFreightShortageNote: () => raiseFreightShortageNote,
   rcmRegister: () => rcmRegister,
+  shortageRecoveries: () => shortageRecoveries,
+  shortageRecoveryCandidates: () => shortageRecoveryCandidates,
   transporterFreightKpis: () => transporterFreightKpis,
+  unlinkShortageRecovery: () => unlinkShortageRecovery,
   unraiseFreightShortageNote: () => unraiseFreightShortageNote,
   unwaiveFreightShortage: () => unwaiveFreightShortage,
   updateTransporterBill: () => updateTransporterBill,
@@ -35486,9 +35491,25 @@ async function ensureAmountWorked() {
   }
   amountWorkedReady = true;
 }
+async function ensureRecoveries() {
+  if (recoveriesReady) return;
+  await getClient().execute(`CREATE TABLE IF NOT EXISTS shortage_recoveries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL,
+    line_id INTEGER NOT NULL,
+    entry_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    amount REAL NOT NULL,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    created_by TEXT,
+    UNIQUE(line_id, entry_id)
+  )`);
+  recoveriesReady = true;
+}
 async function listTransporterFreight(side, opts = {}) {
   const c = getClient();
   await ensureAmountWorked();
+  await ensureRecoveries();
   const cid = opts.companyId ? n54(opts.companyId) : getActiveCompanyId();
   const args = [cid];
   const where = ["l.company_id = ?", "l.entry_type IN ('freight', 'shortage_penalty')"];
@@ -35570,6 +35591,8 @@ async function listTransporterFreight(side, opts = {}) {
     sql: `SELECT l.id, l.transporter_id, l.order_id, l.sale_id, l.entry_date, l.entry_type, l.amount, l.amount_worked, l.note,
                  l.accrued, l.bill_id, l.note_id, l.waived_at, l.waived_by, l.waived_reason,
                  nt.note_no, nt.note_date, nt.journal_entry_id AS note_entry_id,
+                 (SELECT COALESCE(SUM(sr.amount), 0) FROM shortage_recoveries sr WHERE sr.line_id = l.id) AS recovered,
+                 (SELECT COUNT(*) FROM shortage_recoveries sr WHERE sr.line_id = l.id) AS recovery_count,
                  t.name AS transporter_name, COALESCE(t.gst_registration, 'registered') AS gst_registration,
                  b.bill_no, b.bill_date, b.journal_entry_id AS bill_entry_id, ${doc}
           FROM transporter_ledger l
@@ -35927,6 +35950,14 @@ async function waiveFreightShortage(lineId, v) {
   const inward = line.order_id != null;
   const goods = inward ? `${String(line.oil_code || line.oil_name || "OIL").toUpperCase()} PUR A/C` : `${String(line.sale_code || line.sale_name || "FG").toUpperCase()} SALE A/C`;
   const inv = String(line.order_invoice || line.sale_invoice || "");
+  if (v.insurance) {
+    await c.execute({
+      sql: `UPDATE transporter_ledger SET waived_at = ?, waived_by = ?, waived_reason = ?, waived_entry_id = NULL WHERE id = ?`,
+      args: [todayISO(), getCurrentUser().username || null, `${INSURANCE_CLAIM}: ${reason}`, n54(lineId)]
+    });
+    await bumpRevision();
+    return { id: n54(lineId), entry_id: null };
+  }
   const je = await postJournal({
     date: String(v.date || line.entry_date || todayISO()).slice(0, 10),
     vchType: "JOURNAL",
@@ -35962,9 +35993,74 @@ async function unwaiveFreightShortage(lineId, companyId) {
            WHERE id = ?`,
     args: [n54(lineId)]
   });
+  await ensureRecoveries();
+  await c.execute({ sql: "DELETE FROM shortage_recoveries WHERE line_id = ?", args: [n54(lineId)] });
   if (entryId != null) await dropEntry3(n54(entryId));
   await bumpRevision();
   return { id: n54(lineId) };
+}
+async function shortageRecoveries(lineId, companyId) {
+  await ensureRecoveries();
+  const cid = companyId ? n54(companyId) : getActiveCompanyId();
+  return toPlain37(
+    await getClient().execute({
+      sql: `SELECT sr.id, sr.entry_id, sr.kind, sr.amount, je.entry_date, je.vch_type, je.vch_no, ${PARTY_OF} AS party
+              FROM shortage_recoveries sr JOIN journal_entries je ON je.id = sr.entry_id
+             WHERE sr.line_id = ? AND sr.company_id = ? ORDER BY je.entry_date, sr.id`,
+      args: [n54(lineId), cid]
+    })
+  );
+}
+async function shortageRecoveryCandidates(lineId, q, companyId) {
+  await ensureRecoveries();
+  const cid = companyId ? n54(companyId) : getActiveCompanyId();
+  const c = getClient();
+  const line = (await c.execute({ sql: "SELECT entry_date FROM transporter_ledger WHERE id = ? AND company_id = ?", args: [n54(lineId), cid] })).rows[0];
+  if (!line) throw new Error("That freight line no longer exists");
+  const text = String(q || "").trim().toUpperCase();
+  const digits = text.replace(/[^0-9]/g, "");
+  return toPlain37(
+    await c.execute({
+      sql: `SELECT * FROM (
+              SELECT je.id, je.entry_date, je.vch_type, je.vch_no, SUBSTR(je.narration, 1, 140) AS narration, ${PARTY_OF} AS party,
+                     (SELECT MAX(MAX(jl.dr, jl.cr)) FROM journal_lines jl WHERE jl.entry_id = je.id) AS amount
+                FROM journal_entries je
+               WHERE je.company_id = ? AND je.vch_type IN ('RECEIPT', 'JOURNAL', 'DEBIT NOTE') AND je.entry_date >= ?
+                 AND je.id NOT IN (SELECT entry_id FROM shortage_recoveries WHERE line_id = ?)
+            ) x
+            WHERE ? = '' OR UPPER(COALESCE(x.party, '')) LIKE ? OR UPPER(COALESCE(x.vch_no, '')) LIKE ?
+               OR (? <> '' AND CAST(CAST(ROUND(x.amount) AS INTEGER) AS TEXT) LIKE ?)
+            ORDER BY x.entry_date, x.id LIMIT 80`,
+      args: [cid, String(line.entry_date || "").slice(0, 10), n54(lineId), text, `%${text}%`, `%${text}%`, digits, `%${digits}%`]
+    })
+  );
+}
+async function linkShortageRecovery(lineId, entryId, companyId) {
+  await ensureRecoveries();
+  const cid = companyId ? n54(companyId) : getActiveCompanyId();
+  const c = getClient();
+  const line = (await c.execute({ sql: "SELECT entry_type, waived_reason FROM transporter_ledger WHERE id = ? AND company_id = ?", args: [n54(lineId), cid] })).rows[0];
+  if (!line || String(line.entry_type) !== "shortage_penalty") throw new Error("That shortage line no longer exists");
+  if (!String(line.waived_reason || "").startsWith(INSURANCE_CLAIM)) throw new Error("Mark the shortage as an accident (insurance claim) first");
+  const je = (await c.execute({
+    sql: `SELECT je.vch_type, (SELECT MAX(MAX(jl.dr, jl.cr)) FROM journal_lines jl WHERE jl.entry_id = je.id) AS amount
+            FROM journal_entries je WHERE je.id = ? AND je.company_id = ?`,
+    args: [n54(entryId), cid]
+  })).rows[0];
+  if (!je) throw new Error("That voucher is not in this company");
+  const r = await c.execute({
+    sql: "INSERT OR IGNORE INTO shortage_recoveries (company_id, line_id, entry_id, kind, amount, created_by) VALUES (?, ?, ?, ?, ?, ?)",
+    args: [cid, n54(lineId), n54(entryId), String(je.vch_type) === "DEBIT NOTE" ? "debit_note" : "insurance", round224(n54(je.amount)), getCurrentUser().username || null]
+  });
+  await bumpRevision();
+  return { id: Number(r.lastInsertRowid) };
+}
+async function unlinkShortageRecovery(id, companyId) {
+  await ensureRecoveries();
+  const cid = companyId ? n54(companyId) : getActiveCompanyId();
+  await getClient().execute({ sql: "DELETE FROM shortage_recoveries WHERE id = ? AND company_id = ?", args: [n54(id), cid] });
+  await bumpRevision();
+  return { id: n54(id) };
 }
 async function unraiseFreightShortageNote(lineId, companyId) {
   const c = getClient();
@@ -36086,7 +36182,7 @@ async function freightBillsOf(kind, ids) {
   );
   return toPlain37(res);
 }
-var n54, round224, amountWorkedReady, RCM_DEFAULT_PCT;
+var n54, round224, amountWorkedReady, INSURANCE_CLAIM, recoveriesReady, RCM_DEFAULT_PCT, PARTY_OF;
 var init_transporterBilling = __esm({
   "src/main/transporterBilling.ts"() {
     init_tankerAlloc();
@@ -36099,7 +36195,12 @@ var init_transporterBilling = __esm({
     n54 = (v) => Number(v) || 0;
     round224 = (v) => Math.round(v * 100) / 100;
     amountWorkedReady = false;
+    INSURANCE_CLAIM = "Accident \xB7 insurance claim";
+    recoveriesReady = false;
     RCM_DEFAULT_PCT = 5;
+    PARTY_OF = `(SELECT a.name FROM journal_lines jl JOIN ledger_accounts a ON a.id = jl.account_id
+                    WHERE jl.entry_id = je.id AND a.acc_group NOT IN ('Bank Accounts', 'Cash-in-Hand', 'Bank OD A/c', 'Duties & Taxes')
+                    ORDER BY MAX(jl.dr, jl.cr) DESC, (UPPER(a.acc_group) LIKE 'S%') DESC LIMIT 1)`;
   }
 });
 
@@ -49243,8 +49344,18 @@ function registerIpc() {
   );
   handle(
     "tfreight:waive",
-    (_e, { lineId, reason, date, companyId }) => waiveFreightShortage(lineId, { reason, date, companyId })
+    (_e, { lineId, reason, date, companyId, insurance }) => waiveFreightShortage(lineId, { reason, date, companyId, insurance })
   );
+  handle("tfreight:recoveries", (_e, { lineId, companyId }) => shortageRecoveries(lineId, companyId));
+  handle(
+    "tfreight:recoveryCandidates",
+    (_e, { lineId, q, companyId }) => shortageRecoveryCandidates(lineId, q, companyId)
+  );
+  handle(
+    "tfreight:linkRecovery",
+    (_e, { lineId, entryId, companyId }) => linkShortageRecovery(lineId, entryId, companyId)
+  );
+  handle("tfreight:unlinkRecovery", (_e, { id, companyId }) => unlinkShortageRecovery(id, companyId));
   handle(
     "tfreight:unwaive",
     (_e, { lineId, companyId }) => unwaiveFreightShortage(lineId, companyId)
