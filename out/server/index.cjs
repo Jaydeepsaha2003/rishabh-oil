@@ -11374,6 +11374,7 @@ async function createSale(v) {
         amount: amount2,
         sale_type: v.sale_type === "PACKED" ? "PACKED" : "LOOSE",
         invoice_group: v.invoice_group,
+        invoice_no: v.invoice_no,
         sale_date: v.sale_date
       },
       v
@@ -11486,6 +11487,7 @@ async function updateSale(id, v) {
         amount: amount2,
         sale_type: v.sale_type === "PACKED" ? "PACKED" : "LOOSE",
         invoice_group: v.invoice_group,
+        invoice_no: v.invoice_no,
         sale_date: v.sale_date
       },
       v
