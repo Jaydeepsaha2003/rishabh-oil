@@ -699,8 +699,14 @@ const api = {
       ipcRenderer.invoke('tfreight:raiseNote', { lineId, date, companyId }),
     unraiseShortageNote: (lineId: number, companyId?: number): Promise<{ id: number }> =>
       ipcRenderer.invoke('tfreight:unraiseNote', { lineId, companyId }),
-    waiveShortage: (lineId: number, reason: string, companyId?: number): Promise<{ id: number; entry_id: number | null }> =>
-      ipcRenderer.invoke('tfreight:waive', { lineId, reason, companyId }),
+    waiveShortage: (lineId: number, reason: string, companyId?: number, insurance?: boolean): Promise<{ id: number; entry_id: number | null }> =>
+      ipcRenderer.invoke('tfreight:waive', { lineId, reason, companyId, insurance }),
+    recoveries: (lineId: number, companyId?: number): Promise<Row[]> => ipcRenderer.invoke('tfreight:recoveries', { lineId, companyId }),
+    recoveryCandidates: (lineId: number, q: string, companyId?: number): Promise<Row[]> =>
+      ipcRenderer.invoke('tfreight:recoveryCandidates', { lineId, q, companyId }),
+    linkRecovery: (lineId: number, entryId: number, companyId?: number): Promise<{ id: number }> =>
+      ipcRenderer.invoke('tfreight:linkRecovery', { lineId, entryId, companyId }),
+    unlinkRecovery: (id: number, companyId?: number): Promise<{ id: number }> => ipcRenderer.invoke('tfreight:unlinkRecovery', { id, companyId }),
     unwaiveShortage: (lineId: number, companyId?: number): Promise<{ id: number }> =>
       ipcRenderer.invoke('tfreight:unwaive', { lineId, companyId })
   },

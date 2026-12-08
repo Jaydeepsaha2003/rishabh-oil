@@ -396,6 +396,10 @@ import {
   unraiseFreightShortageNote,
   waiveFreightShortage,
   unwaiveFreightShortage,
+  shortageRecoveries,
+  shortageRecoveryCandidates,
+  linkShortageRecovery,
+  unlinkShortageRecovery,
   type FreightSide
 } from './transporterBilling'
 import {
@@ -1569,9 +1573,17 @@ export function registerIpc(): void {
   )
   handle(
     'tfreight:waive',
-    (_e, { lineId, reason, date, companyId }: { lineId: number; reason: string; date?: string; companyId?: number }) =>
-      waiveFreightShortage(lineId, { reason, date, companyId })
+    (_e, { lineId, reason, date, companyId, insurance }: { lineId: number; reason: string; date?: string; companyId?: number; insurance?: boolean }) =>
+      waiveFreightShortage(lineId, { reason, date, companyId, insurance })
   )
+  handle('tfreight:recoveries', (_e, { lineId, companyId }: { lineId: number; companyId?: number }) => shortageRecoveries(lineId, companyId))
+  handle('tfreight:recoveryCandidates', (_e, { lineId, q, companyId }: { lineId: number; q: string; companyId?: number }) =>
+    shortageRecoveryCandidates(lineId, q, companyId)
+  )
+  handle('tfreight:linkRecovery', (_e, { lineId, entryId, companyId }: { lineId: number; entryId: number; companyId?: number }) =>
+    linkShortageRecovery(lineId, entryId, companyId)
+  )
+  handle('tfreight:unlinkRecovery', (_e, { id, companyId }: { id: number; companyId?: number }) => unlinkShortageRecovery(id, companyId))
   handle('tfreight:unwaive', (_e, { lineId, companyId }: { lineId: number; companyId?: number }) =>
     unwaiveFreightShortage(lineId, companyId)
   )

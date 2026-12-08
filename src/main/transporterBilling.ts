@@ -48,6 +48,27 @@ async function ensureAmountWorked(): Promise<void> {
   amountWorkedReady = true
 }
 
+// AN ACCIDENT: the shortage is written off as an insurance claim (Tally books
+// the claim and its receipt), and what came back for it - the insurer's
+// receipt, a debit note on the transporter - is linked here, not posted.
+export const INSURANCE_CLAIM = 'Accident · insurance claim'
+let recoveriesReady = false
+async function ensureRecoveries(): Promise<void> {
+  if (recoveriesReady) return
+  await getClient().execute(`CREATE TABLE IF NOT EXISTS shortage_recoveries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL,
+    line_id INTEGER NOT NULL,
+    entry_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    amount REAL NOT NULL,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    created_by TEXT,
+    UNIQUE(line_id, entry_id)
+  )`)
+  recoveriesReady = true
+}
+
 // One line per freight entry, with the document behind it and whether a bill
 // has picked it up yet.
 export async function listTransporterFreight(
@@ -56,6 +77,7 @@ export async function listTransporterFreight(
 ): Promise<Row[]> {
   const c = getClient()
   await ensureAmountWorked()
+  await ensureRecoveries()
   const cid = opts.companyId ? n(opts.companyId) : getActiveCompanyId()
   const args: (string | number)[] = [cid]
   const where: string[] = ['l.company_id = ?', "l.entry_type IN ('freight', 'shortage_penalty')"]
@@ -150,6 +172,8 @@ export async function listTransporterFreight(
     sql: `SELECT l.id, l.transporter_id, l.order_id, l.sale_id, l.entry_date, l.entry_type, l.amount, l.amount_worked, l.note,
                  l.accrued, l.bill_id, l.note_id, l.waived_at, l.waived_by, l.waived_reason,
                  nt.note_no, nt.note_date, nt.journal_entry_id AS note_entry_id,
+                 (SELECT COALESCE(SUM(sr.amount), 0) FROM shortage_recoveries sr WHERE sr.line_id = l.id) AS recovered,
+                 (SELECT COUNT(*) FROM shortage_recoveries sr WHERE sr.line_id = l.id) AS recovery_count,
                  t.name AS transporter_name, COALESCE(t.gst_registration, 'registered') AS gst_registration,
                  b.bill_no, b.bill_date, b.journal_entry_id AS bill_entry_id, ${doc}
           FROM transporter_ledger l
@@ -587,7 +611,7 @@ export async function raiseFreightShortageNote(
 // counted. Naming it is the job here, not booking it twice.
 export async function waiveFreightShortage(
   lineId: number,
-  v: { reason: string; date?: string; companyId?: number }
+  v: { reason: string; date?: string; companyId?: number; insurance?: boolean }
 ): Promise<{ id: number; entry_id: number | null }> {
   const c = getClient()
   const cid = v.companyId ? n(v.companyId) : getActiveCompanyId()
@@ -619,6 +643,16 @@ export async function waiveFreightShortage(
     ? `${String(line.oil_code || line.oil_name || 'OIL').toUpperCase()} PUR A/C`
     : `${String(line.sale_code || line.sale_name || 'FG').toUpperCase()} SALE A/C`
   const inv = String(line.order_invoice || line.sale_invoice || '')
+  // An insurance claim posts nothing here: the claim and what the insurer paid
+  // are already in the books (Tally), and are linked to the line afterwards.
+  if (v.insurance) {
+    await c.execute({
+      sql: `UPDATE transporter_ledger SET waived_at = ?, waived_by = ?, waived_reason = ?, waived_entry_id = NULL WHERE id = ?`,
+      args: [todayISO(), getCurrentUser().username || null, `${INSURANCE_CLAIM}: ${reason}`, n(lineId)]
+    })
+    await bumpRevision()
+    return { id: n(lineId), entry_id: null }
+  }
   const je = await postJournal({
     date: String(v.date || line.entry_date || todayISO()).slice(0, 10),
     vchType: 'JOURNAL',
@@ -657,9 +691,85 @@ export async function unwaiveFreightShortage(lineId: number, companyId?: number)
            WHERE id = ?`,
     args: [n(lineId)]
   })
+  // An insurance claim's links go with it (the vouchers themselves stay).
+  await ensureRecoveries()
+  await c.execute({ sql: 'DELETE FROM shortage_recoveries WHERE line_id = ?', args: [n(lineId)] })
   if (entryId != null) await dropEntry(n(entryId))
   await bumpRevision()
   return { id: n(lineId) }
+}
+
+// What an insurance-claim shortage got back: the linked vouchers.
+export async function shortageRecoveries(lineId: number, companyId?: number): Promise<Row[]> {
+  await ensureRecoveries()
+  const cid = companyId ? n(companyId) : getActiveCompanyId()
+  return toPlain(
+    await getClient().execute({
+      sql: `SELECT sr.id, sr.entry_id, sr.kind, sr.amount, je.entry_date, je.vch_type, je.vch_no, ${PARTY_OF} AS party
+              FROM shortage_recoveries sr JOIN journal_entries je ON je.id = sr.entry_id
+             WHERE sr.line_id = ? AND sr.company_id = ? ORDER BY je.entry_date, sr.id`,
+      args: [n(lineId), cid]
+    })
+  )
+}
+
+// Vouchers that could be what came back - receipts, journals, debit notes from
+// the line's date on - with the party and amount each carries. Searchable.
+const PARTY_OF = `(SELECT a.name FROM journal_lines jl JOIN ledger_accounts a ON a.id = jl.account_id
+                    WHERE jl.entry_id = je.id AND a.acc_group NOT IN ('Bank Accounts', 'Cash-in-Hand', 'Bank OD A/c', 'Duties & Taxes')
+                    ORDER BY MAX(jl.dr, jl.cr) DESC, (UPPER(a.acc_group) LIKE 'S%') DESC LIMIT 1)`
+export async function shortageRecoveryCandidates(lineId: number, q: string, companyId?: number): Promise<Row[]> {
+  await ensureRecoveries()
+  const cid = companyId ? n(companyId) : getActiveCompanyId()
+  const c = getClient()
+  const line = (await c.execute({ sql: 'SELECT entry_date FROM transporter_ledger WHERE id = ? AND company_id = ?', args: [n(lineId), cid] })).rows[0]
+  if (!line) throw new Error('That freight line no longer exists')
+  const text = String(q || '').trim().toUpperCase()
+  const digits = text.replace(/[^0-9]/g, '')
+  return toPlain(
+    await c.execute({
+      sql: `SELECT * FROM (
+              SELECT je.id, je.entry_date, je.vch_type, je.vch_no, SUBSTR(je.narration, 1, 140) AS narration, ${PARTY_OF} AS party,
+                     (SELECT MAX(MAX(jl.dr, jl.cr)) FROM journal_lines jl WHERE jl.entry_id = je.id) AS amount
+                FROM journal_entries je
+               WHERE je.company_id = ? AND je.vch_type IN ('RECEIPT', 'JOURNAL', 'DEBIT NOTE') AND je.entry_date >= ?
+                 AND je.id NOT IN (SELECT entry_id FROM shortage_recoveries WHERE line_id = ?)
+            ) x
+            WHERE ? = '' OR UPPER(COALESCE(x.party, '')) LIKE ? OR UPPER(COALESCE(x.vch_no, '')) LIKE ?
+               OR (? <> '' AND CAST(CAST(ROUND(x.amount) AS INTEGER) AS TEXT) LIKE ?)
+            ORDER BY x.entry_date, x.id LIMIT 80`,
+      args: [cid, String(line.entry_date || '').slice(0, 10), n(lineId), text, `%${text}%`, `%${text}%`, digits, `%${digits}%`]
+    })
+  )
+}
+
+export async function linkShortageRecovery(lineId: number, entryId: number, companyId?: number): Promise<{ id: number }> {
+  await ensureRecoveries()
+  const cid = companyId ? n(companyId) : getActiveCompanyId()
+  const c = getClient()
+  const line = (await c.execute({ sql: 'SELECT entry_type, waived_reason FROM transporter_ledger WHERE id = ? AND company_id = ?', args: [n(lineId), cid] })).rows[0]
+  if (!line || String(line.entry_type) !== 'shortage_penalty') throw new Error('That shortage line no longer exists')
+  if (!String(line.waived_reason || '').startsWith(INSURANCE_CLAIM)) throw new Error('Mark the shortage as an accident (insurance claim) first')
+  const je = (await c.execute({
+    sql: `SELECT je.vch_type, (SELECT MAX(MAX(jl.dr, jl.cr)) FROM journal_lines jl WHERE jl.entry_id = je.id) AS amount
+            FROM journal_entries je WHERE je.id = ? AND je.company_id = ?`,
+    args: [n(entryId), cid]
+  })).rows[0]
+  if (!je) throw new Error('That voucher is not in this company')
+  const r = await c.execute({
+    sql: 'INSERT OR IGNORE INTO shortage_recoveries (company_id, line_id, entry_id, kind, amount, created_by) VALUES (?, ?, ?, ?, ?, ?)',
+    args: [cid, n(lineId), n(entryId), String(je.vch_type) === 'DEBIT NOTE' ? 'debit_note' : 'insurance', round2(n(je.amount)), getCurrentUser().username || null]
+  })
+  await bumpRevision()
+  return { id: Number(r.lastInsertRowid) }
+}
+
+export async function unlinkShortageRecovery(id: number, companyId?: number): Promise<{ id: number }> {
+  await ensureRecoveries()
+  const cid = companyId ? n(companyId) : getActiveCompanyId()
+  await getClient().execute({ sql: 'DELETE FROM shortage_recoveries WHERE id = ? AND company_id = ?', args: [n(id), cid] })
+  await bumpRevision()
+  return { id: n(id) }
 }
 
 // Undo it: the note is deleted (reversing its voucher and its ledger row) and

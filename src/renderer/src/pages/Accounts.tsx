@@ -9260,6 +9260,15 @@ Delete ${doc}?`)) return
   // a waived claim with no explanation cannot be reviewed months later.
   const [tfWaive, setTfWaive] = useState<Row | null>(null)
   const [tfWaiveReason, setTfWaiveReason] = useState('')
+  // ACCIDENT: written off as an insurance claim (posts nothing — Tally has the
+  // claim), then the insurer's receipt and any debit note are linked to it.
+  const [tfWaiveIns, setTfWaiveIns] = useState(false)
+  const [tfRecov, setTfRecov] = useState<Row | null>(null)
+  const [tfRecovRows, setTfRecovRows] = useState<Row[]>([])
+  const [tfRecovCands, setTfRecovCands] = useState<Row[]>([])
+  const [tfRecovQ, setTfRecovQ] = useState('')
+  const tfRecovRef = useRef<HTMLDivElement>(null)
+  const tfIsClaim = (r: Row): boolean => String(r.waived_reason || '').startsWith('Accident · insurance claim')
   // The website's two drawers, and their Esc: typed work takes a second Esc.
   const tfBookRef = useRef<HTMLDivElement>(null)
   const tfWaiveRef = useRef<HTMLDivElement>(null)
@@ -9275,6 +9284,42 @@ Delete ${doc}?`)) return
     setTfWaive(null)
     setTfWaiveReason('')
   })
+  useDrawerEscape(__WEB__ && !!tfRecov, tfRecovRef, () => {
+    if (tfNoting != null) return false
+    setTfRecov(null)
+  })
+  async function tfLoadRecov(line: Row, q: string): Promise<void> {
+    try {
+      const [rows, cands] = await Promise.all([
+        window.api.transporterFreight.recoveries(Number(line.id), cid),
+        window.api.transporterFreight.recoveryCandidates(Number(line.id), q, cid)
+      ])
+      setTfRecovRows(rows)
+      setTfRecovCands(cands)
+    } catch (e) {
+      toast.error(errText(e))
+    }
+  }
+  useEffect(() => {
+    if (!tfRecov) return
+    const t = setTimeout(() => void tfLoadRecov(tfRecov, tfRecovQ), 250)
+    return () => clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tfRecov, tfRecovQ])
+  async function tfLinkRecov(entryId: number | null, linkId?: number): Promise<void> {
+    if (!tfRecov) return
+    setTfNoting(Number(tfRecov.id))
+    try {
+      if (linkId) await window.api.transporterFreight.unlinkRecovery(linkId, cid)
+      else if (entryId) await window.api.transporterFreight.linkRecovery(Number(tfRecov.id), entryId, cid)
+      await tfLoadRecov(tfRecov, tfRecovQ)
+      await loadTFreight()
+    } catch (e) {
+      toast.error(errText(e))
+    } finally {
+      setTfNoting(null)
+    }
+  }
   async function tfRaiseNote(row: Row): Promise<void> {
     setTfNoting(Number(row.id))
     try {
@@ -9309,10 +9354,16 @@ Delete ${doc}?`)) return
     if (!tfWaiveReason.trim()) return void toast.error('Say why this shortage is not the transporter\'s')
     setTfNoting(Number(row.id))
     try {
-      await window.api.transporterFreight.waiveShortage(Number(row.id), tfWaiveReason.trim(), cid)
-      toast.success('Written off — the transporter bills in full')
+      await window.api.transporterFreight.waiveShortage(Number(row.id), tfWaiveReason.trim(), cid, tfWaiveIns)
+      // Settled now: it can no longer be on a bill, so it leaves the ticks too.
+      setTfPicked((p) => p.filter((x) => x !== Number(row.id)))
+      toast.success(tfWaiveIns ? 'Marked as an insurance claim — link the insurer’s receipt and any debit note' : 'Written off — the transporter bills in full')
       setTfWaive(null)
       setTfWaiveReason('')
+      if (tfWaiveIns) {
+        setTfRecovQ('')
+        setTfRecov({ ...row, waived_reason: 'Accident · insurance claim' })
+      }
       await loadTFreight()
       loadAccounts()
     } catch (e) {
@@ -10131,31 +10182,147 @@ Delete ${doc}?`)) return
             <div style={{ fontSize: 9.5, fontWeight: 800, letterSpacing: '.12em', textTransform: 'uppercase', color: A.cr }}>Shortage on this line</div>
             <div style={{ fontFamily: MONO, fontVariantNumeric: FIGS, fontSize: 20, fontWeight: 700, color: A.bad, marginTop: 6 }}>{formatINR(amt)}</div>
             <div style={{ fontSize: 11.5, fontWeight: 600, color: '#7A322C', lineHeight: 1.55, marginTop: 6, textWrap: 'pretty' }}>
-              The transporter then bills in full, and {formatINR(amt)} posts as <b>Dr OIL SHORTAGE LOSS A/C</b> against the{' '}
-              {inward ? 'purchase' : 'sale'} account it was bought as — naming the loss rather than leaving it inside material cost.
+              {tfWaiveIns ? (
+                <>
+                  The transporter then bills in full and <b>nothing is posted</b> — the claim and what the insurer pays are already in the books. Next you link
+                  the insurer&rsquo;s receipt and any debit note on the transporter, and the line shows whether {formatINR(amt + tfShortGst(r))} came back short or in excess.
+                </>
+              ) : (
+                <>
+                  The transporter then bills in full, and {formatINR(amt)} posts as <b>Dr OIL SHORTAGE LOSS A/C</b> against the{' '}
+                  {inward ? 'purchase' : 'sale'} account it was bought as — naming the loss rather than leaving it inside material cost.
+                </>
+              )}
             </div>
           </div>
+          <label className="flex flex-none cursor-pointer items-center gap-2.5 rounded-[8px] bg-white" style={{ border: `1px solid ${tfWaiveIns ? '#C6DAF0' : '#DCE7DB'}`, padding: '10px 13px' }}>
+            <input type="checkbox" checked={tfWaiveIns} onChange={(e) => setTfWaiveIns(e.target.checked)} />
+            <span style={{ fontSize: 12, fontWeight: 800, color: A.ink }}>Accident · insurance claim</span>
+            <span style={{ fontSize: 11, fontWeight: 600, color: A.muted }}>link the insurance receipt and debit note after</span>
+          </label>
           <div className="flex-none">
             {label('Why it is being written off', true)}
             <input
               autoFocus
               value={tfWaiveReason}
               onChange={(e) => setTfWaiveReason(e.target.value)}
-              placeholder="e.g. within transit tolerance, not worth claiming"
+              placeholder={tfWaiveIns ? 'e.g. tanker overturned near Udaipur, claim no. 1234' : 'e.g. within transit tolerance, not worth claiming'}
               style={{ ...field, fontWeight: 600, border: `1px solid ${tfWaiveReason.trim() ? '#C3D2C6' : '#E3C58C'}` }}
             />
           </div>
         </>,
         tfWaiveReason.trim() ? '' : 'Needs a reason.',
-        'Write off',
+        tfWaiveIns ? 'Mark as insurance claim' : 'Write off',
         () => void tfDoWaive(),
         tfNoting != null
+      )
+    }
+
+    // WHAT CAME BACK FOR AN ACCIDENT: the shortage's value against the linked
+    // insurance receipts and debit notes — short or in excess.
+    let recov: React.JSX.Element | null = null
+    if (tfRecov) {
+      const r = tfRecov
+      const loss = Math.round((Math.abs(n(r.amount)) + tfShortGst(r)) * 100) / 100
+      const ins = tfRecovRows.filter((x) => String(x.kind) !== 'debit_note').reduce((t, x) => t + n(x.amount), 0)
+      const dn = tfRecovRows.filter((x) => String(x.kind) === 'debit_note').reduce((t, x) => t + n(x.amount), 0)
+      const got = Math.round((ins + dn) * 100) / 100
+      const diff = Math.round((got - loss) * 100) / 100
+      const line = (label: string, v: string, tone?: string, strong = false): React.JSX.Element => (
+        <div className="flex items-baseline justify-between gap-3" style={{ padding: '3px 0' }}>
+          <span style={{ fontSize: 12, fontWeight: strong ? 800 : 600, color: strong ? A.ink : '#33473E' }}>{label}</span>
+          <span style={{ fontFamily: MONO, fontVariantNumeric: FIGS, fontSize: strong ? 14 : 12.5, fontWeight: 800, color: tone || A.ink }}>{v}</span>
+        </div>
+      )
+      const vch = (x: Row): string => `${String(x.vch_type || '')} ${String(x.vch_no || '')}`.trim()
+      recov = shell(
+        tfRecovRef,
+        'Accident · insurance claim',
+        String(r.transporter_name || ''),
+        [r.vehicle_no, r.doc_no, r.party_name].filter(Boolean).map(String).join(' · '),
+        () => setTfRecov(null),
+        <>
+          <div className="flex-none rounded-[10px] bg-white" style={{ border: '1px solid #DCE7DB', padding: '10px 14px' }}>
+            {line('Shortage value (incl. oil GST)', formatINR(loss))}
+            {line('Received from insurance', formatINR(ins), A.good)}
+            {line('Debit note on the transporter', formatINR(dn), A.good)}
+            <div style={{ borderTop: '1px dashed #DCE7DB', margin: '4px 0' }} />
+            {line('Recovered', formatINR(got), undefined, true)}
+            {line(
+              Math.abs(diff) < 0.5 ? 'Fully recovered' : diff > 0 ? 'Excess recovered' : 'Still short',
+              Math.abs(diff) < 0.5 ? '—' : formatINR(Math.abs(diff)),
+              Math.abs(diff) < 0.5 ? A.good : diff > 0 ? '#1B4E82' : A.cr,
+              true
+            )}
+          </div>
+          <div className="flex-none rounded-[10px] bg-white" style={{ border: '1px solid #DCE7DB' }}>
+            <div style={{ padding: '9px 13px', borderBottom: '1px solid #EAF0E9', fontSize: 10, fontWeight: 800, letterSpacing: '.12em', textTransform: 'uppercase', color: A.muted }}>
+              Linked · {tfRecovRows.length}
+            </div>
+            {tfRecovRows.length === 0 && <div style={{ padding: '10px 13px', fontSize: 11.5, fontWeight: 600, color: A.muted }}>Nothing linked yet — pick the insurer&rsquo;s receipt and the debit note below.</div>}
+            {tfRecovRows.map((x) => (
+              <div key={String(x.id)} className="flex items-center gap-2.5" style={{ padding: '8px 13px', borderBottom: '1px solid #EFF3EE' }}>
+                <span className="flex-none rounded-[4px] px-1.5 py-[1px] text-[10px] font-extrabold uppercase" style={{ color: String(x.kind) === 'debit_note' ? A.cr : A.good, border: '1px solid #DCE7DB' }}>{String(x.kind) === 'debit_note' ? 'Debit note' : 'Insurance'}</span>
+                <span className="min-w-0 flex-1 truncate" style={{ fontSize: 12, fontWeight: 700 }}>
+                  {vch(x)} · {formatDate(String(x.entry_date || ''))} · {String(x.party || '')}
+                </span>
+                <span style={{ fontFamily: MONO, fontVariantNumeric: FIGS, fontSize: 12.5, fontWeight: 800 }}>{formatINR(n(x.amount))}</span>
+                <button
+                  type="button"
+                  disabled={tfNoting != null}
+                  onClick={() => void tfLinkRecov(null, Number(x.id))}
+                  title="Unlink — the voucher itself stays"
+                  className="flex h-6 w-6 flex-none items-center justify-center rounded-[5px]"
+                  style={{ border: '1px solid #DCE7DB', background: '#fff' }}
+                >
+                  <X className="h-3.5 w-3.5" style={{ color: A.muted }} />
+                </button>
+              </div>
+            ))}
+          </div>
+          <div className="flex-none">
+            {label('Find the voucher — party, voucher no. or amount')}
+            <input
+              autoFocus
+              value={tfRecovQ}
+              onChange={(e) => setTfRecovQ(e.target.value)}
+              placeholder="e.g. CHOLAMANDALAM, 579 or 258792"
+              style={{ ...field, fontWeight: 600, border: '1px solid #C3D2C6' }}
+            />
+          </div>
+          <div className="flex-none rounded-[10px] bg-white" style={{ border: '1px solid #DCE7DB' }}>
+            {tfRecovCands.length === 0 && <div style={{ padding: '10px 13px', fontSize: 11.5, fontWeight: 600, color: A.muted }}>No receipt, journal or debit note matches.</div>}
+            {tfRecovCands.map((x) => (
+              <div key={String(x.id)} className="flex items-center gap-2.5" style={{ padding: '7px 13px', borderBottom: '1px solid #EFF3EE' }} title={String(x.narration || '')}>
+                <span className="w-[150px] flex-none truncate" style={{ fontFamily: MONO, fontSize: 11, fontWeight: 700, color: A.inkMid }}>
+                  {formatDate(String(x.entry_date || ''))} · {vch(x)}
+                </span>
+                <span className="min-w-0 flex-1 truncate" style={{ fontSize: 12, fontWeight: 700 }}>{String(x.party || '—')}</span>
+                <span style={{ fontFamily: MONO, fontVariantNumeric: FIGS, fontSize: 12, fontWeight: 700 }}>{formatINR(n(x.amount))}</span>
+                <button
+                  type="button"
+                  disabled={tfNoting != null}
+                  onClick={() => void tfLinkRecov(Number(x.id))}
+                  className="flex-none rounded-[5px] px-2 py-[2px]" style={{ border: '1px solid #C3D2C6', background: '#fff', fontSize: 10.5, fontWeight: 800, color: A.frame }}
+                >
+                  LINK
+                </button>
+              </div>
+            ))}
+          </div>
+        </>,
+        '',
+        'Done',
+        () => setTfRecov(null),
+        tfNoting != null,
+        Math.abs(diff) < 0.5 ? 'Fully recovered.' : diff > 0 ? `Excess recovered ${formatINR(diff)}.` : `Still short ${formatINR(-diff)}.`
       )
     }
     return (
       <>
         {book}
         {waive}
+        {recov}
       </>
     )
   })()
@@ -10983,11 +11150,31 @@ Delete ${doc}?`)) return
                             {settled
                               ? noted
                                 ? `Note ${String(r.note_no || '')}`
-                                : 'Written off'
+                                : tfIsClaim(r)
+                                  ? 'Claim'
+                                  : 'Written off'
                               : booked
                                 ? `${String(r.bill_no || 'Booked')}${orphan ? ' · no voucher' : ''}`
                                 : 'Not billed'}
                           </span>
+                          {settled && !noted && tfIsClaim(r) && (() => {
+                            const diff = Math.round((n(r.recovered) - (Math.abs(amt) + tfShortGst(r))) * 100) / 100
+                            return (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  setTfRecovQ('')
+                                  setTfRecov(r)
+                                }}
+                                title={`Recovered ${formatINR(n(r.recovered))} on ${n(r.recovery_count)} linked voucher(s) — click to link the insurer's receipt or a debit note`}
+                                className="whitespace-nowrap"
+                                style={{ ...mono, fontSize: 10.5, fontWeight: 800, color: !n(r.recovery_count) ? A.warn : Math.abs(diff) < 0.5 ? A.good : diff > 0 ? '#1B4E82' : A.cr, textDecoration: 'underline' }}
+                              >
+                                {!n(r.recovery_count) ? 'LINK' : Math.abs(diff) < 0.5 ? 'recovered' : diff > 0 ? `+${formatINR(diff)} excess` : `${formatINR(-diff)} short`}
+                              </button>
+                            )
+                          })()}
                           {/* The freight bill's own date, beside its number. */}
                           {booked && r.bill_date && (
                             <span className="whitespace-nowrap" style={{ ...mono, fontSize: 11, fontWeight: 600, color: A.inkMid }}>

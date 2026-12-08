@@ -479,7 +479,11 @@ export interface Api {
     postRcm: (id: number, pct?: number, companyId?: number) => Promise<{ id: number }>
     raiseShortageNote: (lineId: number, date?: string, companyId?: number) => Promise<{ note_id: number; note_no: string }>
     unraiseShortageNote: (lineId: number, companyId?: number) => Promise<{ id: number }>
-    waiveShortage: (lineId: number, reason: string, companyId?: number) => Promise<{ id: number; entry_id: number | null }>
+    waiveShortage: (lineId: number, reason: string, companyId?: number, insurance?: boolean) => Promise<{ id: number; entry_id: number | null }>
+    recoveries: (lineId: number, companyId?: number) => Promise<Row[]>
+    recoveryCandidates: (lineId: number, q: string, companyId?: number) => Promise<Row[]>
+    linkRecovery: (lineId: number, entryId: number, companyId?: number) => Promise<{ id: number }>
+    unlinkRecovery: (id: number, companyId?: number) => Promise<{ id: number }>
     unwaiveShortage: (lineId: number, companyId?: number) => Promise<{ id: number }>
   }
   notes: {
