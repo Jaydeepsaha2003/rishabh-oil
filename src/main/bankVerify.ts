@@ -65,7 +65,8 @@ export async function listBankVerify(v: { companyId?: number; from?: string; to?
   const ids = heads.map((h) => n(h.id))
   const lines = toPlain(
     await c.execute(`SELECT jl.id, jl.entry_id, jl.dr, jl.cr, la.name, la.acc_group,
-                            (SELECT GROUP_CONCAT(COALESCE(a.ref_name, a.method) || ':' || a.amount, ';') FROM journal_bill_allocs a WHERE a.line_id = jl.id) AS allocs
+                            (SELECT GROUP_CONCAT(COALESCE(a.ref_name, a.method) || ':' || a.amount, ';') FROM journal_bill_allocs a WHERE a.line_id = jl.id) AS allocs,
+                            (SELECT GROUP_CONCAT(REPLACE(s.name, ';', ',') || ':' || s.amount, ';') FROM journal_line_splits s WHERE s.line_id = jl.id) AS splits
                        FROM journal_lines jl JOIN ledger_accounts la ON la.id = jl.account_id
                       WHERE jl.entry_id IN (${ids.join(',')}) ORDER BY jl.id`)
   )
@@ -99,8 +100,18 @@ export async function listBankVerify(v: { companyId?: number; from?: string; to?
           .map((x) => {
             const i = x.lastIndexOf(':')
             return { ref: x.slice(0, i), amount: n(x.slice(i + 1)) }
-          })
+          }),
       })),
+      // The breakdown already written on the voucher (any of its lines - usually the bank's).
+      parts: ls.flatMap((l) =>
+        String(l.splits || '')
+          .split(';')
+          .filter(Boolean)
+          .map((x) => {
+            const i = x.lastIndexOf(':')
+            return { name: x.slice(0, i), amount: n(x.slice(i + 1)) }
+          })
+      ),
       done: !!h.verified_by || !!h.verified_at
     }
   })

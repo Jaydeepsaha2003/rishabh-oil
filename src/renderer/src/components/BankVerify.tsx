@@ -145,10 +145,18 @@ export function BankVerify({
     restored.current = true
     if (scrollTop.current > 0) scroller.current.scrollTop = scrollTop.current
   }, [rows])
-  async function mark(r: Row, done: boolean): Promise<void> {
+  // CTRL+Z: every mark (done or taken back) can be undone, newest first.
+  const undoStack = useRef<{ id: number; code: string; done: boolean }[]>([])
+  async function mark(r: Row, done: boolean, undoing = false): Promise<void> {
     setBusy(n(r.id))
     try {
       await window.api.bankVerify.set(n(r.id), done)
+      const code = String(r.code || r.vch_no || `#${String(r.id)}`)
+      if (undoing) toast.success(`Undone — ${code} is ${done ? 'done' : 'back to verify'}`)
+      else {
+        undoStack.current.push({ id: n(r.id), code, done: !done })
+        toast.success(`${code} ${done ? 'marked done' : 'back to verify'} — Ctrl+Z to undo`)
+      }
       await load()
     } catch (e) {
       toast.error((e as Error).message)
@@ -156,6 +164,21 @@ export function BankVerify({
       setBusy(null)
     }
   }
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.key.toLowerCase() !== 'z') return
+      const t = e.target as HTMLElement | null
+      // Ctrl+Z in a box undoes the typing, not a mark.
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
+      const last = undoStack.current.pop()
+      if (!last) return void toast.info('Nothing to undo')
+      e.preventDefault()
+      void mark({ id: last.id, code: last.code }, last.done, true)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   const seg = <T extends string>(val: T, set: (v: T) => void, opts: [T, string][]): React.JSX.Element => (
     <div className="flex flex-none overflow-hidden rounded-[7px] border border-[#C3D2C6]">
       {opts.map(([k, label]) => (
@@ -317,6 +340,19 @@ export function BankVerify({
                         </div>
                       )
                     })}
+                    {/* Already broken down on the voucher: its parts, so it is not done twice. */}
+                    {((r.parts as Row[]) || []).length > 0 && (
+                      <div className="mt-1">
+                        <span
+                          className="inline-block rounded-[3px] border border-[#C6DAF0] bg-[#EAF0FA] px-1.5 text-[10.5px] font-bold text-[#1B4E82]"
+                          title={((r.parts as Row[]) || []).map((x) => `${String(x.name)} — ${formatINR(n(x.amount))}`).join(' | ')}
+                        >
+                          Breakdown · {((r.parts as Row[]) || []).length} part{((r.parts as Row[]) || []).length === 1 ? '' : 's'}:{' '}
+                          {((r.parts as Row[]) || []).slice(0, 3).map((x) => `${String(x.name)} ${formatINR(n(x.amount))}`).join(' · ')}
+                          {((r.parts as Row[]) || []).length > 3 ? ' …' : ''}
+                        </span>
+                      </div>
+                    )}
                     {!!String(r.narration || '').trim() && <div className="mt-1 max-w-[520px] truncate text-[10.5px] text-[#7A8C82]" title={String(r.narration)}>{String(r.narration)}</div>}
                   </td>
                   <td className="whitespace-nowrap px-3 py-2 text-right font-extrabold tabular-nums">{formatINR(n(r.amount))}</td>

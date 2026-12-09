@@ -1218,11 +1218,15 @@ function AllocPanel({
   refs: pendingRefs,
   linkRefs = [],
   onChange,
-  look
+  look,
+  saved
 }: {
   lineAmount: number
   allocs: AllocRow[]
   refs: Row[]
+  // Altering: what this voucher already put on each bill as saved (by bill key)
+  // — the server's "pending" has it taken off, so it is added back.
+  saved?: Map<string, number>
   // The party's bills with nothing left pending — offered below the pending
   // ones, to LINK a voucher to (a debit note for a shortage on a bill that is
   // already paid), the way Tally lists them.
@@ -1270,6 +1274,33 @@ function AllocPanel({
   const everyBill: Row[] = [...refs, ...settledBills]
   const billLabel = (r: Row): string =>
     `${String(r.ref)} — ${r._own ? 'settled by this voucher' : r.settled ? settledNote(r) : `${formatINR(r.pending)} pending`}`
+  // WHAT THE BILL STILL WANTS AFTER THIS VOUCHER: open before it, less every
+  // row of this panel on that bill. null when the row names no known bill.
+  const leftOnBill = (a: AllocRow): number | null => {
+    if (a.method !== 'agst_ref' || !a.ref_name) return null
+    const k = keyOf(a.ref_name, a.order_id, a.sale_invoice_group)
+    const bill = everyBill.find((r) => keyOf(r.ref, r.order_id, r.sale_invoice_group) === k)
+    if (!bill) return null
+    const open = (bill._own || bill.settled ? 0 : Number(bill.pending) || 0) + (saved?.get(k) || 0)
+    const here = allocs.reduce((t, x) => (x.method === 'agst_ref' && keyOf(x.ref_name, x.order_id, x.sale_invoice_group) === k ? t + (Number(x.amount) || 0) : t), 0)
+    return Math.round((open - here) * 100) / 100
+  }
+  const LeftDot = ({ a, pad }: { a: AllocRow; pad: number }): React.JSX.Element | null => {
+    const left = leftOnBill(a)
+    if (left == null) return null
+    const clear = Math.abs(left) < 0.005
+    const fg = clear ? '#0B6B45' : left > 0 ? '#B3261E' : '#8A5300'
+    return (
+      <p className="mt-1 flex items-center gap-1.5" style={{ paddingLeft: pad, fontSize: 10.5, fontWeight: 700, color: fg, fontVariantNumeric: 'tabular-nums' }}>
+        <span className="inline-block h-[8px] w-[8px] flex-none rounded-full" style={{ background: fg }} />
+        {clear
+          ? `${a.ref_name} settled — nothing pending after this voucher`
+          : left > 0
+            ? `${a.ref_name} — ${formatINR(left)} still pending after this voucher`
+            : `${a.ref_name} — over-settled by ${formatINR(-left)}`}
+      </p>
+    )
+  }
   const allocated = allocs.reduce((sum, a) => sum + (Number(a.amount) || 0), 0)
   const matched = Math.abs(allocated - lineAmount) < 0.005
   const remaining = (skip = -1): number =>
@@ -1490,6 +1521,7 @@ function AllocPanel({
                   <X className="h-[17px] w-[17px]" style={{ color: '#8C2F26' }} />
                 </button>
               </div>
+              <LeftDot a={a} pad={136} />
               {collides && (
                 <p className="mt-1 pl-[136px] text-[10.5px] font-semibold text-red-700">
                   "{a.ref_name}" is already a real bill on this account — use Agst Ref to settle it, or the amount will double up
@@ -1627,6 +1659,7 @@ function AllocPanel({
             <X className="h-3 w-3" />
           </button>
         </div>
+        <LeftDot a={a} pad={4} />
         {collides && (
           <p className="mb-1 -mt-0.5 pl-1 text-[10px] font-medium text-red-600">
             "{a.ref_name}" is already a real bill on this account — use Agst Ref to settle it, or the amount will
@@ -3975,6 +4008,27 @@ export function Accounts({
     JSON.stringify({ vchDate, vchNo, narration, lines, payLines, payAccounts, noteItems, noteInvoice, noteParty })
   const editBaseline = useRef<{ key: string; snap: string } | null>(null)
   const editKey = editingId != null ? `e${editingId}` : noteEditId != null ? `n${noteEditId}` : ''
+  // What the voucher being altered put on each bill as it opened (bill key →
+  // amount), so the bill-wise panel can say what the bill wants after it.
+  const baseSnap = editKey && editBaseline.current?.key === editKey ? editBaseline.current.snap : ''
+  const savedOnBill = useMemo(() => {
+    const m = new Map<string, number>()
+    if (!baseSnap) return m
+    const d = JSON.parse(baseSnap) as { lines?: { allocs?: AllocRow[] }[]; payLines?: { allocs?: AllocRow[] }[]; payAccounts?: { allocs?: AllocRow[] }[] }
+    // The same voucher sits in more than one of these lists (journal lines and
+    // the payment layout), so each list is summed apart and the largest kept.
+    for (const list of [d.lines || [], d.payLines || [], d.payAccounts || []]) {
+      const one = new Map<string, number>()
+      for (const l of list)
+        for (const a of l.allocs || []) {
+          if (a.method !== 'agst_ref' || !a.ref_name) continue
+          const k = `${a.ref_name ?? ''}::${a.order_id ?? ''}::${a.sale_invoice_group ?? ''}`
+          one.set(k, (one.get(k) || 0) + (Number(a.amount) || 0))
+        }
+      for (const [k, v] of one) m.set(k, Math.max(m.get(k) || 0, v))
+    }
+    return m
+  }, [baseSnap])
   useEffect(() => {
     if (!editKey) {
       editBaseline.current = null
@@ -7935,6 +7989,7 @@ Delete ${doc}?`)) return
                         refs={refs}
                         linkRefs={linkCache[l.account] || []}
                         onChange={(al) => setPayLine(i, { allocs: al })}
+                        saved={savedOnBill}
                       />
                     )}
                   </div>
@@ -8173,6 +8228,7 @@ Delete ${doc}?`)) return
                       refs={refsCache[l.account] || []}
                       linkRefs={linkCache[l.account] || []}
                       onChange={(al) => setLine(i, { allocs: al })}
+                      saved={savedOnBill}
                     />
                   </td>
                   <td />
@@ -8788,6 +8844,36 @@ Delete ${doc}?`)) return
     return [...noteRegRows, ...extra].sort((x, y) => String(y.note_date || '').localeCompare(String(x.note_date || '')))
   }, [noteRegRows, noteVchRows, noteKindFilter, nrFrom, nrTo, nrSearch])
 
+  // MISSING DN / CN NUMBERS: per prefix, every number not on a note or a note
+  // voucher of this kind. The period is the date filter, else this FY; with
+  // no filter the series runs from 1, with one it runs from the lowest seen.
+  const noteGaps = useMemo(() => {
+    const from = nrFrom || `${fyStartYear()}-04-01`
+    const to = nrTo || `${fyStartYear() + 1}-03-31`
+    const seen = new Map<string, Set<number>>()
+    for (const r of [...noteRows, ...noteVchRows]) {
+      if (noteKindFilter !== 'all' && String(r.note_type) !== noteKindFilter) continue
+      const d = String(r.note_date || '').slice(0, 10)
+      if (d < from || d > to) continue
+      const m = /^(.*?)(\d+)$/.exec(String(r.note_no || '').trim())
+      if (!m) continue
+      const pfx = m[1]
+      if (!seen.has(pfx)) seen.set(pfx, new Set())
+      seen.get(pfx)!.add(Number(m[2]))
+    }
+    const out: { prefix: string; first: number; last: number; missing: number[] }[] = []
+    for (const [prefix, nums] of seen) {
+      const all = [...nums].sort((a, b) => a - b)
+      const first = nrFrom ? all[0] : 1
+      const last = all[all.length - 1]
+      // shortcut: a stray huge number (typo) is not walked, over 5000 wide is skipped.
+      if (last - first > 5000) continue
+      const missing: number[] = []
+      for (let i = first; i <= last; i++) if (!nums.has(i)) missing.push(i)
+      out.push({ prefix, first, last, missing })
+    }
+    return out.sort((a, b) => a.prefix.localeCompare(b.prefix))
+  }, [noteRows, noteVchRows, noteKindFilter, nrFrom, nrTo])
   const noteRegTotals = useMemo(
     () =>
       noteRegRows.reduce(
@@ -12877,6 +12963,55 @@ Delete ${doc}?`)) return
                   Clear
                 </button>
               )}
+              {isNotes && (
+                <Popover>
+                  <PopoverTrigger asChild>
+                    <button
+                      type="button"
+                      className="flex h-8 items-center gap-1.5 rounded-[7px] border px-2.5"
+                      style={(() => {
+                        const miss = noteGaps.reduce((t, g) => t + g.missing.length, 0)
+                        return miss
+                          ? { color: '#B3261E', background: '#FDF3F2', borderColor: '#F0D6D4', fontSize: 11.5, fontWeight: 800 }
+                          : { color: '#0B6B45', background: '#E9F5EE', borderColor: '#BFE3CB', fontSize: 11.5, fontWeight: 800 }
+                      })()}
+                      title="Numbers missing from the debit / credit note series"
+                    >
+                      Missing nos.
+                      <span style={{ ...fig(10.5, 700) }}>{noteGaps.reduce((t, g) => t + g.missing.length, 0)}</span>
+                    </button>
+                  </PopoverTrigger>
+                  <PopoverContent align="end" className="w-[380px] p-3">
+                    <div style={{ fontSize: 12.5, fontWeight: 800, color: '#0A1F17' }}>
+                      Missing {noteKindFilter === 'credit' ? 'credit' : noteKindFilter === 'debit' ? 'debit' : ''} note numbers
+                    </div>
+                    <div className="mb-2" style={{ fontSize: 10.5, fontWeight: 600, color: '#5A6B62' }}>
+                      {nrFrom || nrTo ? 'In the dates filtered above' : 'This financial year, counted from 1'} · notes and note vouchers
+                    </div>
+                    {!noteGaps.length && <div style={{ fontSize: 11.5, color: '#5A6B62' }}>No numbered notes in this period.</div>}
+                    {noteGaps.map((g) => (
+                      <div key={g.prefix} className="mb-2 last:mb-0">
+                        <div style={{ fontSize: 11.5, fontWeight: 800, color: '#33473E' }}>
+                          {g.prefix}
+                          {g.first} – {g.prefix}
+                          {g.last} ·{' '}
+                          <span style={{ color: g.missing.length ? '#B3261E' : '#0B6B45' }}>{g.missing.length ? `${g.missing.length} missing` : 'none missing'}</span>
+                        </div>
+                        {g.missing.length > 0 && (
+                          <div className="mt-1 flex max-h-[220px] flex-wrap gap-1 overflow-auto">
+                            {g.missing.map((x) => (
+                              <span key={x} className="rounded-[3px] border border-[#F0D6D4] bg-[#FDF3F2] px-1.5 tabular-nums" style={{ fontSize: 10.5, fontWeight: 700, color: '#B3261E' }}>
+                                {g.prefix}
+                                {x}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </PopoverContent>
+                </Popover>
+              )}
               <span className="ml-auto whitespace-nowrap" style={{ fontSize: 11.5, fontWeight: 600, color: '#5A6B62' }}>
                 {rows.length} of {base.length} shown
               </span>
@@ -16757,6 +16892,7 @@ Delete ${doc}?`)) return
                               refs={refsCache[refsKey(r.account, r.refsSide)] || []}
                               linkRefs={linkCache[refsKey(r.account, r.refsSide)] || []}
                               onChange={(a) => r.onAllocs(a)}
+                              saved={savedOnBill}
                             />
                             {/* A voucher that may not be altered (posted by an
                                 LC, BD, purchase…) still takes its bill-wise
@@ -19595,7 +19731,7 @@ Delete ${doc}?`)) return
     // Type wide enough for the longest voucher type ("PURCHASE HUSK"), so
     // its chip never runs into the voucher number beside it.
     // Particulars straight after the date, then what kind of voucher it is.
-    const V_GRID = `128px minmax(160px,1fr) 140px 150px 116px 122px 122px${lgReco ? ' 150px' : ''}${lgHideBal ? '' : ' 148px'}`
+    const V_GRID = `128px minmax(160px,1fr) 140px 150px 116px 122px 122px${lgReco ? ' 150px' : ''}${lgHideBal ? '' : ' 176px'}`
     // Reco: what the bank has not shown yet (no bank date), and so its balance.
     const recoLeft = vRows.filter((r) => !r.provisional && !r.value_date)
     const recoDr = recoLeft.reduce((t, r) => t + (Number(r.dr) || 0), 0)
@@ -19816,7 +19952,7 @@ Delete ${doc}?`)) return
           <span />
           <span />
           {lgReco && <span />}
-          {!lgHideBal && <span style={{ padding: '0 14px', textAlign: 'right', ...figS(12, balFg(stmt.opening)) }}>{bal(stmt.opening)}</span>}
+          {!lgHideBal && <span style={{ padding: '0 14px', textAlign: 'right', whiteSpace: 'nowrap', ...figS(12, balFg(stmt.opening)) }}>{bal(stmt.opening)}</span>}
         </div>
         {vRows.map((r, i) => {
           const eid = Number(r.entry_id ?? r.id)
@@ -20158,7 +20294,7 @@ Delete ${doc}?`)) return
                 {!lgHideBal && (
                   <span
                     className="flex h-full items-center justify-end"
-                    style={{ padding: '0 14px', background: 'rgba(199,240,63,.07)', ...figS(12, balFg(Number(r.running))) }}
+                    style={{ padding: '0 14px', background: 'rgba(199,240,63,.07)', whiteSpace: 'nowrap', ...figS(12, balFg(Number(r.running))) }}
                   >
                     {bal(Number(r.running))}
                   </span>

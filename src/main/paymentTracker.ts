@@ -85,12 +85,15 @@ type Item = {
   action: TrackerAction
   // An LC's financing bank, when our own account (lender) is a different one.
   via?: string | null
+  // Whose LC / BD it is — read on the "All companies" view.
+  company_id?: number | null
+  company_name?: unknown
 }
 
 // ── LETTERS OF CREDIT ─────────────────────────────────────────────────────
-async function lcItems(): Promise<Item[]> {
+async function lcItems(cos?: number[]): Promise<Item[]> {
   const out: Item[] = []
-  const lcs = await listLCs().catch(() => [] as Row[])
+  const lcs = await listLCs(undefined, cos).catch(() => [] as Row[])
   // OUR bank — the account the LC is repaid from — is the name the list
   // reads by; the bank that financed it (`bank`) follows underneath.
   const viaOf = new Map<number, string>()
@@ -193,13 +196,14 @@ async function lcItems(): Promise<Item[]> {
     }
   }
   for (const x of out) x.via = viaOf.get(x.src_id) ?? null
-  return out
+  const coOf = new Map(lcs.map((l) => [n(l.id), l]))
+  return out.map((x) => ({ ...x, company_id: n(coOf.get(x.src_id)?.company_id) || null, company_name: coOf.get(x.src_id)?.company_name ?? null }))
 }
 
 // ── BILL DISCOUNTING ──────────────────────────────────────────────────────
-async function bdItems(): Promise<Item[]> {
+async function bdItems(cos?: number[]): Promise<Item[]> {
   const out: Item[] = []
-  const bills = await listBd().catch(() => [] as Row[])
+  const bills = await listBd(cos?.length ? { company_ids: cos } : undefined).catch(() => [] as Row[])
   for (const b of bills) {
     const id = n(b.id)
     const received = day10(b.payment_received_date)
@@ -386,7 +390,8 @@ async function bdItems(): Promise<Item[]> {
       })
     }
   }
-  return out
+  const coOf = new Map(bills.map((b) => [n(b.id), b]))
+  return out.map((x) => ({ ...x, company_id: n(coOf.get(x.src_id)?.company_id) || null, company_name: coOf.get(x.src_id)?.company_name ?? null }))
 }
 
 // REJECTED ITEMS — ones the desk says will never be paid or received (an
@@ -414,9 +419,11 @@ export async function restoreTrackerItem(key: string): Promise<{ key: string }> 
   return { key: String(key || '') }
 }
 
-export async function listPaymentTracker(): Promise<Row[]> {
+export async function listPaymentTracker(companyIds?: number[]): Promise<Row[]> {
   const today = todayISO()
-  const items = [...(await lcItems()), ...(await bdItems())]
+  // "All companies" (Treasury header switch): every company named, ids checked as numbers.
+  const cos = (companyIds || []).map((x) => Number(x)).filter((x) => Number.isInteger(x) && x > 0)
+  const items = [...(await lcItems(cos)), ...(await bdItems(cos))]
   await ensureRejected()
   const rejected = new Map(
     ((await getClient().execute('SELECT item_key, reason, rejected_at FROM payment_tracker_rejected')).rows as unknown as Row[]).map((r) => [

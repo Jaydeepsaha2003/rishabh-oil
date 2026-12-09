@@ -1383,6 +1383,7 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
   const allCoIds = coCtx.companies.filter((c) => c.active).map((c) => Number(c.id))
   const allCos = !!coCtx.allCompanies && allCoIds.length > 1
   const allCoKey = allCos ? allCoIds.join(',') : ''
+  const trackerCos = allCoKey ? allCoKey.split(',').map(Number) : undefined
   // Another company's LC is worked on in its own company: switch, then open.
   const otherCoClick = (e: React.MouseEvent, l: Row): void => {
     if (!allCos || Number(l.company_id) === Number(coCtx.companyId)) return
@@ -1536,7 +1537,7 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
       window.api.sales.list(undefined, 'treasury'),
       window.api.orders.list('treasury'),
       window.api.trading.list('treasury'),
-      window.api.treasury.paymentTracker(),
+      window.api.treasury.paymentTracker(trackerCos),
       window.api.company.getActive(),
       window.api.company.list(),
       window.api.lc.getLimit(soleBank && !allCoKey ? Number(soleBank) : undefined, lcKpiFrom || undefined, lcKpiTo || undefined, allCoKey ? allCoKey.split(',').map(Number) : undefined),
@@ -1576,10 +1577,10 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
   useEffect(() => {
     if (tab !== 'tracker') return
     void window.api.treasury
-      .paymentTracker()
+      .paymentTracker(trackerCos)
       .then(setTracker)
       .catch(() => {})
-  }, [tab, companyId])
+  }, [tab, companyId, allCoKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // An open form's company-scoped choices do not survive the switch either.
   // They cannot be saved against the new company, so they are dropped rather
@@ -3199,6 +3200,10 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
   const mayOpenTab = (key: string): boolean => TREASURY_TABS.some((t) => t.key === key)
   function trackerAction(r: Row): void {
     const id = Number(r.src_id)
+    // Another company's LC / BD is worked on in its own company: switch, then open.
+    if (allCos && Number(r.company_id) && Number(r.company_id) !== Number(coCtx.companyId)) {
+      return void coCtx.openInCompany?.(r.src === 'lc' ? 'lc' : 'bd', id, Number(r.company_id))
+    }
     if (r.src === 'lc') {
       const l = lcs.find((x) => Number(x.id) === id)
       if (!l) return void toast.error('That LC is no longer in this company\u2019s register')
@@ -3347,6 +3352,7 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
           <TabsContent value="tracker" className={cn('mt-4', __WEB__ && '!mt-0')}>
             <PaymentTracker
               rows={tracker}
+              showCompany={allCos}
               onAction={trackerAction}
               canAct={(r) => mayOpenTab(r.src === 'lc' ? 'lc' : 'bd')}
               onReject={(r) => {
@@ -3354,7 +3360,7 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
                 if (reason === null) return
                 void window.api.treasury
                   .trackerReject(String(r.key), reason)
-                  .then(() => window.api.treasury.paymentTracker().then(setTracker))
+                  .then(() => window.api.treasury.paymentTracker(trackerCos).then(setTracker))
                   .then(() => toast.success('Rejected — off the tracker'))
                   .catch((e) => toast.error((e as Error).message))
               }}
@@ -3371,12 +3377,12 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
                 } catch (e) {
                   toast.error(`${done} rejected, then: ${(e as Error).message}`)
                 }
-                setTracker(await window.api.treasury.paymentTracker())
+                setTracker(await window.api.treasury.paymentTracker(trackerCos))
               }}
               onRestore={(r) =>
                 void window.api.treasury
                   .trackerRestore(String(r.key))
-                  .then(() => window.api.treasury.paymentTracker().then(setTracker))
+                  .then(() => window.api.treasury.paymentTracker(trackerCos).then(setTracker))
                   .then(() => toast.success('Restored to the tracker'))
                   .catch((e) => toast.error((e as Error).message))
               }

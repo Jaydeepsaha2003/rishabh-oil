@@ -1187,7 +1187,8 @@ function PaymentsWindow({
     amount: '',
     narration: ''
   })
-  const [f, setF] = useState(blank)
+  // SEVERAL PAYMENTS AT ONCE: one row each, all paid by one click.
+  const [fs, setFs] = useState(() => [blank()])
   const [busy, setBusy] = useState(false)
   const [names, setNames] = useState<string[]>([])
   useEffect(() => {
@@ -1197,32 +1198,54 @@ function PaymentsWindow({
       .catch(() => undefined)
   }, [companyId])
   const partOf = (key: string): Row | undefined => parts.find((x) => String(x.key) === key)
-  const room = f.part ? Math.min(n(partOf(f.part)?.left), left) : left
+  // What row i may still take: its share (or the whole receipt) less the other rows on it.
+  const roomOf = (i: number): number => {
+    const f = fs[i]
+    const others = fs.reduce((t, x, j) => (j !== i && (!f.part || !x.part || x.part === f.part) ? t + n(x.amount) : t), 0)
+    const cap = f.part ? Math.min(n(partOf(f.part)?.left), left) : left
+    return Math.max(0, Math.round((cap - others) * 100) / 100)
+  }
+  const setRow = (i: number, patch: Partial<ReturnType<typeof blank>>): void => setFs((p) => p.map((x, j) => (j === i ? { ...x, ...patch } : x)))
+  const filled = fs.filter((f) => n(f.amount) > 0 || f.party_name.trim() || f.party)
+  const total = Math.round(filled.reduce((t, f) => t + n(f.amount), 0) * 100) / 100
   const add = async (): Promise<void> => {
-    const amt = n(f.amount)
-    if (!(amt > 0)) return void toast.error('Enter the amount paid.')
-    if (!f.party_name.trim() && !f.party) return void toast.error('Type who it was paid to, or choose a ledger.')
+    if (!filled.length) return void toast.error('Enter the amount paid.')
+    for (const [i, f] of filled.entries()) {
+      if (!(n(f.amount) > 0)) return void toast.error(`Row ${i + 1}: enter the amount paid.`)
+      if (!f.party_name.trim() && !f.party) return void toast.error(`Row ${i + 1}: type who it was paid to, or choose a ledger.`)
+    }
+    if (total > left + 0.004) return void toast.error(`These come to ${formatINR(total)} — only ${formatINR(left)} is left in hand.`)
     setBusy(true)
+    let done = 0
     try {
-      await window.api.cashRegister.create({
-        company_id: companyId,
-        entry_date: f.date,
-        party: f.party,
-        party_name: f.party_name,
-        side: 'cr',
-        amount: amt,
-        narration: f.narration,
-        splits: [],
-        against_cash_id: n(r.id),
-        against_part: f.part || null
-      })
-      toast.success(`Paid ${formatINR(amt)} to ${f.party_name || f.party}`)
-      setF({ ...blank(), date: f.date })
-      await reload()
+      // One by one: a refusal stops there and the rows not yet paid stay on the form.
+      for (const f of filled) {
+        await window.api.cashRegister.create({
+          company_id: companyId,
+          entry_date: f.date,
+          party: f.party,
+          party_name: f.party_name,
+          side: 'cr',
+          amount: n(f.amount),
+          narration: f.narration,
+          splits: [],
+          against_cash_id: n(r.id),
+          against_part: f.part || null
+        })
+        done++
+      }
+      toast.success(done === 1 ? `Paid ${formatINR(total)} to ${filled[0].party_name || filled[0].party}` : `${done} payments made — ${formatINR(total)}`)
+      setFs([{ ...blank(), date: filled[filled.length - 1].date }])
     } catch (e) {
-      toast.error((e as Error).message)
+      toast.error(done ? `${done} paid, then: ${(e as Error).message}` : (e as Error).message)
+      const paid = new Set(filled.slice(0, done))
+      setFs((p) => {
+        const rest = p.filter((x) => !paid.has(x))
+        return rest.length ? rest : [blank()]
+      })
     } finally {
       setBusy(false)
+      await reload()
     }
   }
   const del = async (p: Row): Promise<void> => {
@@ -1312,13 +1335,15 @@ function PaymentsWindow({
                   {parts.map((p) => {
                     const pp = n(p.amount) > 0 ? Math.min(100, (n(p.paid) / n(p.amount)) * 100) : 0
                     const done = n(p.left) <= 0.004
+                    // A share click fills the last payment row.
+                    const f = fs[fs.length - 1]
                     const on = f.part === String(p.key)
                     return (
                       <button
                         key={String(p.key)}
                         type="button"
                         disabled={done || !canAdd}
-                        onClick={() => setF({ ...f, part: on ? '' : String(p.key), party_name: f.party_name || (on ? '' : String(p.name)) })}
+                        onClick={() => setRow(fs.length - 1, { part: on ? '' : String(p.key), party_name: f.party_name || (on ? '' : String(p.name)) })}
                         className={cn(
                           'rounded-[10px] border bg-white p-3 text-left transition disabled:cursor-default',
                           on ? 'border-[#B3261E] ring-[3px] ring-[#B3261E]/10' : 'border-[#E4ECE3] enabled:hover:border-[#E8B4AE]'
@@ -1362,85 +1387,111 @@ function PaymentsWindow({
                   </span>
                   <span className="text-[13px] font-extrabold text-[#0A1F17]">New payment</span>
                   <span className="ml-auto text-[11px] font-semibold text-[#7A8C82]">
-                    Up to <b className="tabular-nums text-[#8A5300]">{formatINR(room)}</b>
-                    {f.part ? ` from ${String(partOf(f.part)?.name || '')}'s share` : ''}
+                    Left in hand <b className="tabular-nums text-[#8A5300]">{formatINR(left)}</b>
+                    {fs.length > 1 ? (
+                      <>
+                        {' '}· these rows <b className="tabular-nums text-[#B3261E]">{formatINR(total)}</b>
+                      </>
+                    ) : null}
                   </span>
                 </div>
-                <div className="grid gap-3 p-4 sm:grid-cols-6">
-                  <div className="sm:col-span-2">
-                    <span className={lbl}>Date</span>
-                    <DatePicker value={f.date} onChange={(v) => setF({ ...f, date: v || '' })} className="h-10 w-full" />
-                  </div>
-                  <div className="sm:col-span-4" onKeyDown={enter}>
-                    <span className={lbl}>Paid to — party / place</span>
-                    <PartyInput value={f.party_name} onChange={(v) => setF({ ...f, party_name: v })} names={names} className={inp} placeholder="Type a name — earlier names are offered" />
-                  </div>
-                  <div className="sm:col-span-3">
-                    <span className={lbl}>Amount (₹)</span>
-                    <div className="relative">
-                      <input
-                        inputMode="decimal"
-                        value={f.amount}
-                        onChange={(e) => setF({ ...f, amount: e.target.value.replace(/[^\d.]/g, '') })}
-                        onKeyDown={enter}
-                        placeholder="0.00"
-                        className={cn(inp, 'pr-[92px] text-right text-[15px] font-extrabold tabular-nums')}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setF({ ...f, amount: String(room) })}
-                        title="Fill in all that is left"
-                        className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-[6px] bg-[#FFF4DC] px-2 py-1 text-[10px] font-extrabold text-[#8A5300] hover:bg-[#FCE9BF]"
-                      >
-                        All left
-                      </button>
+                {fs.map((f, i) => (
+                  <Fragment key={i}>
+                    {fs.length > 1 && (
+                      <div className="flex items-center justify-between border-t border-[#EEF3EE] px-4 pt-2.5 first:border-t-0">
+                        <span className="text-[10.5px] font-extrabold uppercase tracking-[.1em] text-[#B3261E]">Payment {i + 1}</span>
+                        <button type="button" onClick={() => setFs((p) => p.filter((_, j) => j !== i))} title="Remove this row" className="rounded p-1 hover:bg-[#FBE3E0]">
+                          <X className="h-3.5 w-3.5 text-[#8C2F26]" />
+                        </button>
+                      </div>
+                    )}
+                  <div className="grid gap-3 p-4 sm:grid-cols-6">
+                    <div className="sm:col-span-2">
+                      <span className={lbl}>Date</span>
+                      <DatePicker value={f.date} onChange={(v) => setRow(i, { date: v || '' })} className="h-10 w-full" />
                     </div>
-                  </div>
-                  <div className="sm:col-span-3">
-                    <span className={lbl}>{parts.length ? 'From' : 'Ledger (optional)'}</span>
-                    {parts.length > 0 ? (
-                      <Select value={f.part || '__all'} onValueChange={(v) => setF({ ...f, part: v === '__all' ? '' : v })}>
-                        <SelectTrigger className={cn(inp, 'text-left font-semibold normal-case [&>span]:text-left')}>
-                          <SelectValue placeholder="The whole receipt" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="__all">The whole receipt</SelectItem>
-                          {parts
-                            .filter((p) => n(p.left) > 0.004)
-                            .map((p) => (
-                              <SelectItem key={String(p.key)} value={String(p.key)}>
-                                {`${String(p.name)}'s share · ${formatINR(n(p.left))} left`}
+                    <div className="sm:col-span-4" onKeyDown={enter}>
+                      <span className={lbl}>Paid to — party / place</span>
+                      <PartyInput value={f.party_name} onChange={(v) => setRow(i, { party_name: v })} names={names} className={inp} placeholder="Type a name — earlier names are offered" />
+                    </div>
+                    <div className="sm:col-span-3">
+                      <span className={lbl}>Amount (₹)</span>
+                      <div className="relative">
+                        <input
+                          inputMode="decimal"
+                          value={f.amount}
+                          onChange={(e) => setRow(i, { amount: e.target.value.replace(/[^\d.]/g, '') })}
+                          onKeyDown={enter}
+                          placeholder="0.00"
+                          className={cn(inp, 'pr-[92px] text-right text-[15px] font-extrabold tabular-nums')}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setRow(i, { amount: String(roomOf(i)) })}
+                          title="Fill in all that is left"
+                          className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-[6px] bg-[#FFF4DC] px-2 py-1 text-[10px] font-extrabold text-[#8A5300] hover:bg-[#FCE9BF]"
+                        >
+                          All left
+                        </button>
+                      </div>
+                    </div>
+                    <div className="sm:col-span-3">
+                      <span className={lbl}>{parts.length ? 'From' : 'Ledger (optional)'}</span>
+                      {parts.length > 0 ? (
+                        <Select value={f.part || '__all'} onValueChange={(v) => setRow(i, { part: v === '__all' ? '' : v })}>
+                          <SelectTrigger className={cn(inp, 'text-left font-semibold normal-case [&>span]:text-left')}>
+                            <SelectValue placeholder="The whole receipt" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="__all">The whole receipt</SelectItem>
+                            {parts
+                              .filter((p) => n(p.left) > 0.004)
+                              .map((p) => (
+                                <SelectItem key={String(p.key)} value={String(p.key)}>
+                                  {`${String(p.name)}'s share · ${formatINR(n(p.left))} left`}
+                                </SelectItem>
+                              ))}
+                          </SelectContent>
+                        </Select>
+                      ) : (
+                        <Select value={f.party || ''} onValueChange={(v) => setRow(i, { party: v })}>
+                          <SelectTrigger className={cn(inp, 'text-left font-semibold normal-case [&>span]:text-left')}>
+                            <SelectValue placeholder="Choose a ledger" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {partyNames.map((p) => (
+                              <SelectItem key={p} value={p}>
+                                {p}
                               </SelectItem>
                             ))}
-                        </SelectContent>
-                      </Select>
-                    ) : (
-                      <Select value={f.party || ''} onValueChange={(v) => setF({ ...f, party: v })}>
-                        <SelectTrigger className={cn(inp, 'text-left font-semibold normal-case [&>span]:text-left')}>
-                          <SelectValue placeholder="Choose a ledger" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {partyNames.map((p) => (
-                            <SelectItem key={p} value={p}>
-                              {p}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    )}
+                          </SelectContent>
+                        </Select>
+                      )}
+                    </div>
+                    <div className="sm:col-span-4">
+                      <span className={lbl}>Narration</span>
+                      <input value={f.narration} onChange={(e) => setRow(i, { narration: e.target.value })} onKeyDown={enter} placeholder="Optional" className={inp} />
+                    </div>
                   </div>
-                  <div className="sm:col-span-4">
-                    <span className={lbl}>Narration</span>
-                    <input value={f.narration} onChange={(e) => setF({ ...f, narration: e.target.value })} onKeyDown={enter} placeholder="Optional" className={inp} />
-                  </div>
-                  <div className="flex items-end sm:col-span-2">
+                  </Fragment>
+                ))}
+                <div className="flex items-center gap-3 border-t border-[#EEF3EE] px-4 py-3">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setFs((p) => [...p, { ...blank(), date: p[p.length - 1]?.date || todayISO() }])}
+                    className="flex h-10 items-center gap-1.5 rounded-[8px] border border-[#DCE6DC] bg-white px-3 text-[12.5px] font-extrabold text-[#33473E] hover:bg-[#F7FAF6]"
+                  >
+                    <Plus className="h-4 w-4" /> Add another payment
+                  </button>
+                  <div className="ml-auto w-[240px]">
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => void add()}
                       className="flex h-10 w-full items-center justify-center gap-1.5 rounded-[8px] bg-[#B3261E] text-[13px] font-extrabold text-white shadow-[0_6px_14px_-8px_rgba(179,38,30,.9)] hover:bg-[#9A1F18] disabled:opacity-60"
                     >
-                      <ArrowUpRight className="h-4 w-4" /> {busy ? 'Saving…' : 'Pay'}
+                      <ArrowUpRight className="h-4 w-4" /> {busy ? 'Saving…' : filled.length > 1 ? `Pay ${filled.length} · ${formatINR(total)}` : 'Pay'}
                     </button>
                   </div>
                 </div>

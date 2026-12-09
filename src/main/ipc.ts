@@ -1874,7 +1874,7 @@ export function registerIpc(): void {
 
   handle('lc:list', (_e, args?: { companyId?: number; companyIds?: number[] }) => listLCs(args?.companyId, args?.companyIds))
   handle('treasury:alerts', (_e, a?: { all?: boolean }) => treasuryAlerts({ all: !!a?.all }))
-  handle('treasury:paymentTracker', () => listPaymentTracker())
+  handle('treasury:paymentTracker', (_e, companyIds?: number[]) => listPaymentTracker(Array.isArray(companyIds) ? companyIds : undefined))
   handle('treasury:trackerReject', (_e, { key, reason }: { key: string; reason?: string | null }) => rejectTrackerItem(key, reason))
   handle('treasury:trackerRestore', (_e, { key }: { key: string }) => restoreTrackerItem(key))
   handle('treasury:settleLcBill', (_e, { id, date }: { id: number; date?: string }) => settleLcBill(id, date))

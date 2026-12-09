@@ -263,9 +263,12 @@ export function PaymentTracker({
   canAct,
   onReject,
   onRejectMany,
-  onRestore
+  onRestore,
+  showCompany
 }: {
   rows: Row[]
+  // "All companies": each row names whose LC / BD it is.
+  showCompany?: boolean
   // Opens the register screen that settles the row (or shows a settled one).
   onAction: (r: Row) => void
   // Reject: never to be paid/received, so off the list; Restore undoes it.
@@ -664,6 +667,7 @@ export function PaymentTracker({
                         canAct={canAct(r)}
                         onReject={onReject}
                         onRestore={onRestore}
+                        showCompany={showCompany}
                         picked={canPick(r) ? picked.has(String(r.key)) : undefined}
                         onPick={canPick(r) ? (on) => pickToggle([String(r.key)], on) : undefined}
                       />
@@ -702,9 +706,11 @@ function TrackerRow({
   onReject,
   onRestore,
   picked,
-  onPick
+  onPick,
+  showCompany
 }: {
   r: Row
+  showCompany?: boolean
   onAction: (r: Row) => void
   canAct: boolean
   onReject?: (r: Row) => void
@@ -792,6 +798,9 @@ function TrackerRow({
           {r.party ? ` · ${String(r.party)}` : ''}
         </div>
         <div className="mt-[3px] truncate text-[11px] font-semibold text-[#5A6B62]" title={String(r.detail || '')}>
+          {showCompany && !!r.company_name && (
+            <span className="mr-1.5 rounded-[3px] border border-[#C6DAF0] bg-[#EAF0FA] px-1.5 text-[10px] font-extrabold uppercase text-[#1B4E82]">{String(r.company_name)}</span>
+          )}
           {String(r.detail || '')}
         </div>
       </div>

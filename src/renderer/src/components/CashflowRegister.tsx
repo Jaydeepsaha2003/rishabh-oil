@@ -607,7 +607,7 @@ export function CashflowRegister({
                                     {l.account} · {formatINR(l.amount)}
                                   </div>
                                   {(l.splits as Row[]).map((x, k) => (
-                                    <div key={k} className="flex justify-between gap-2">
+                                    <div key={k} className={cn('flex justify-between gap-2', isParked(x) && '-mx-1 rounded-[2px] border border-[#BFE3CB] bg-[#E9F5EE] px-1 font-extrabold text-[#0B6B45]')}>
                                       <span className="min-w-0 truncate" title={[x.name, x.note, x.remark].filter(Boolean).join(' · ')}>
                                         {x.name}
                                         {x.remark ? <MessageSquareText className="ml-1 inline h-3 w-3 text-[#C2700A]" /> : null}
@@ -689,7 +689,7 @@ export function CashflowRegister({
                                       <div className="mt-0.5 rounded-[3px] border border-[#C6DAF0] bg-[#F7FAFE] px-2 py-1">
                                         <div className="text-[9px] font-extrabold uppercase tracking-[.1em] text-[#1B4E82]">Breakdown</div>
                                         {(l.splits as Row[]).map((x, k) => (
-                                          <div key={`s${k}`} className="flex justify-between gap-2">
+                                          <div key={`s${k}`} className={cn('flex justify-between gap-2', isParked(x) && '-mx-1 rounded-[2px] border border-[#BFE3CB] bg-[#E9F5EE] px-1 font-extrabold text-[#0B6B45]')}>
                                             <span className="min-w-0 [overflow-wrap:anywhere]">
                                               {x.name}
                                               {x.note ? <span className="text-[#8CA396]"> · {x.note}</span> : null}

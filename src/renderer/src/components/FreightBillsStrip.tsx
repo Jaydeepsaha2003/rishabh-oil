@@ -57,6 +57,16 @@ export function FreightBillsStrip({
               </span>
               <span className="font-bold tabular-nums">{formatINR(n(b.amount))}</span>
             </button>
+          ) : b.rejected ? (
+            <span
+              key={i}
+              className="flex cursor-help items-center gap-2 rounded-[6px] border border-[#F0D6D4] bg-[#FDF3F2] px-3 py-1.5 text-[12px] font-semibold text-[#B3261E]"
+              title={`Rejected — never to be billed${b.rejected_by ? ` · by ${String(b.rejected_by)}` : ''}${b.rejected_at ? ` on ${formatDate(String(b.rejected_at).slice(0, 10))}` : ''}\nReason: ${String(b.reject_reason || '—')}`}
+            >
+              <Truck className="h-4 w-4 flex-none" />
+              <b>Rejected</b> · {String(b.transporter_name || '')} <span className="font-bold tabular-nums">{formatINR(n(b.amount))}</span>
+              {b.reject_reason ? <span className="max-w-[260px] truncate font-medium opacity-80">— {String(b.reject_reason)}</span> : null}
+            </span>
           ) : (
             <span
               key={i}

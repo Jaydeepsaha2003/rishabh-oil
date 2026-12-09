@@ -910,7 +910,7 @@ const api = {
   },
   treasury: {
     alerts: (all?: boolean): Promise<Row> => ipcRenderer.invoke('treasury:alerts', { all }),
-    paymentTracker: (): Promise<Row[]> => ipcRenderer.invoke('treasury:paymentTracker'),
+    paymentTracker: (companyIds?: number[]): Promise<Row[]> => ipcRenderer.invoke('treasury:paymentTracker', companyIds),
     trackerReject: (key: string, reason?: string | null): Promise<{ key: string }> => ipcRenderer.invoke('treasury:trackerReject', { key, reason }),
     trackerRestore: (key: string): Promise<{ key: string }> => ipcRenderer.invoke('treasury:trackerRestore', { key }),
     settleLcBill: (id: number, date?: string): Promise<{ id: number }> =>

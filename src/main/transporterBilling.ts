@@ -1027,16 +1027,23 @@ export async function freightBillsOf(kind: 'order' | 'sale', ids: number[]): Pro
   const list = (ids || []).map(Number).filter((x) => x > 0)
   if (!list.length) return []
   const col = kind === 'sale' ? 'sale_id' : 'order_id'
+  await ensureRejections()
+  // A rejected unbilled line groups apart, carrying who rejected it and why.
   const res = await getClient().execute(
     `SELECT l.bill_id, b.bill_no, b.bill_date, b.journal_entry_id, b.company_id, t.name AS transporter_name,
             (SELECT nn.prefix || '/' || nn.serial FROM voucher_numbers nn WHERE nn.entry_id = b.journal_entry_id) AS code,
+            CASE WHEN l.bill_id IS NULL AND fr.id IS NOT NULL THEN 1 ELSE 0 END AS rejected,
+            MAX(CASE WHEN l.bill_id IS NULL THEN fr.reason END) AS reject_reason,
+            MAX(CASE WHEN l.bill_id IS NULL THEN fr.rejected_by END) AS rejected_by,
+            MAX(CASE WHEN l.bill_id IS NULL THEN fr.rejected_at END) AS rejected_at,
             ROUND(SUM(l.amount), 2) AS amount
        FROM transporter_ledger l
        LEFT JOIN transporter_bills b ON b.id = l.bill_id
        LEFT JOIN transporters t ON t.id = l.transporter_id
+       ${REJ_JOIN}
       WHERE l.${col} IN (${list.join(',')}) AND l.entry_type IN ('freight', 'shortage_penalty')
         AND l.waived_at IS NULL AND l.note_id IS NULL
-      GROUP BY l.bill_id, l.transporter_id
+      GROUP BY l.bill_id, l.transporter_id, rejected
       ORDER BY l.bill_id IS NULL, b.bill_date`
   )
   return toPlain(res)
