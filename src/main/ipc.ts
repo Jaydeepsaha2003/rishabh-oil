@@ -2288,6 +2288,15 @@ export function registerIpc(): void {
     await assertAdmin('Splitting old freight-less-shortage lines')
     return (await import('./accountingRepairs')).fixNettedFreight(a?.ids || [])
   })
+  // Shortage debit notes an invoice re-save cut off from their line.
+  handle('repairs:orphanShortageNotes:list', async () => {
+    await assertAdmin('The accounting checks')
+    return (await import('./accountingRepairs')).previewOrphanShortageNotes()
+  })
+  handle('repairs:orphanShortageNotesFix', async (_e, a: { ids: number[] }) => {
+    await assertAdmin('Linking shortage debit notes back')
+    return (await import('./accountingRepairs')).fixOrphanShortageNotes(a?.ids || [])
+  })
   // Sale shortage lines a freight re-post cleared.
   handle('repairs:saleShortageLost:list', async () => {
     await assertAdmin('The accounting checks')

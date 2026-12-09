@@ -95,6 +95,8 @@ export function AccountingChecks(): React.JSX.Element {
   const [nettedFr, setNettedFr] = useState<Row | null>(null)
   const [fixingNetted, setFixingNetted] = useState(false)
   const [saleShort, setSaleShort] = useState<Row | null>(null)
+  const [orphanDn, setOrphanDn] = useState<Row | null>(null)
+  const [fixingOrphanDn, setFixingOrphanDn] = useState(false)
   const [fixingSaleShort, setFixingSaleShort] = useState(false)
   const [fixingLoaded, setFixingLoaded] = useState(false)
   // Open tanker shortage lines not at the invoice's adjusted rate.
@@ -184,6 +186,7 @@ export function AccountingChecks(): React.JSX.Element {
       setLoadedFr(await window.api.repairs.loadedFreight().catch(() => null))
       setNettedFr(await window.api.repairs.nettedFreight().catch(() => null))
       setSaleShort(await window.api.repairs.saleShortageLost().catch(() => null))
+      setOrphanDn(await window.api.repairs.orphanShortageNotes().catch(() => null))
       setShRep(await window.api.repairs.shortageReprice().catch(() => null))
       setBdThru(await window.api.repairs.bdThrough().catch(() => null))
       setBdSplit(await window.api.repairs.bdSplit().catch(() => null))
@@ -417,6 +420,22 @@ export function AccountingChecks(): React.JSX.Element {
     }
   }
 
+  const odFindings: Row[] = useMemo(() => (orphanDn?.findings as Row[]) || [], [orphanDn])
+  async function fixOrphanDn(): Promise<void> {
+    const ids = odFindings.map((x) => Number(x.note_id))
+    if (!ids.length) return
+    if (!window.confirm(`Link ${ids.length} debit note${ids.length === 1 ? '' : 's'} back to the shortage line of the same invoice and transporter? Nothing is posted; each is logged first.`)) return
+    setFixingOrphanDn(true)
+    try {
+      const r = await window.api.repairs.fixOrphanShortageNotes(ids)
+      toast.success(`Linked ${r.fixed} debit note${r.fixed === 1 ? '' : 's'} back`)
+      await load()
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setFixingOrphanDn(false)
+    }
+  }
   const ssFindings: Row[] = useMemo(() => (saleShort?.findings as Row[]) || [], [saleShort])
   async function fixSaleShort(): Promise<void> {
     const ids = ssFindings.map((x) => Number(x.sale_id))
@@ -1367,6 +1386,47 @@ export function AccountingChecks(): React.JSX.Element {
           <Button className="ml-auto gap-1.5" disabled={!ssFindings.length || fixingSaleShort} onClick={() => void fixSaleShort()}>
             {fixingSaleShort && <Loader2 className="h-4 w-4 animate-spin" />}
             Put right {ssFindings.length}
+          </Button>
+        </div>
+      </Section>
+
+      <Section
+        title="Shortage debit notes cut off from their line"
+        count={odFindings.length}
+        tone={odFindings.length ? 'warn' : 'ok'}
+        note={
+          odFindings.length
+            ? 'Re-saving an invoice re-wrote its transporter lines and lost the link to the debit note already raised, so Fr. Outward / Inward asked for the shortage again. Linking puts the note back on the line — nothing is posted.'
+            : 'Every shortage debit note is on its line.'
+        }
+      >
+        <table className="w-full border-collapse">
+          <thead className="bg-muted/40">
+            <tr>
+              <th className={th}>Debit note</th>
+              <th className={th}>Invoice</th>
+              <th className={th}>Transporter</th>
+              <th className={cn(th, 'text-right')}>Note</th>
+              <th className={cn(th, 'text-right')}>Shortage line</th>
+            </tr>
+          </thead>
+          <tbody>
+            {odFindings.map((x) => (
+              <tr key={String(x.note_id)} className="border-t">
+                <td className={cn(td, 'font-semibold')}>{String(x.note_no)} · {formatDate(String(x.note_date || ''))}</td>
+                <td className={td}>{String(x.invoice_no || x.against_ref || '')}</td>
+                <td className={td}>{String(x.transporter || '')}</td>
+                <td className={cn(td, 'text-right tabular-nums')}>{formatINR(Number(x.base_amount))} + GST = {formatINR(Number(x.total_amount))}</td>
+                <td className={cn(td, 'text-right tabular-nums text-red-700')}>−{formatINR(Math.abs(Number(x.line_amount)))}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <div className="flex flex-wrap items-center gap-3 border-t bg-muted/30 px-4 py-3">
+          <span className="text-[12.5px] text-muted-foreground">{odFindings.length} note{odFindings.length === 1 ? '' : 's'}</span>
+          <Button className="ml-auto gap-1.5" disabled={!odFindings.length || fixingOrphanDn} onClick={() => void fixOrphanDn()}>
+            {fixingOrphanDn && <Loader2 className="h-4 w-4 animate-spin" />}
+            Link {odFindings.length} back
           </Button>
         </div>
       </Section>

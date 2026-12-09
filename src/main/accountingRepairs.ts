@@ -1785,6 +1785,55 @@ async function scanSaleShortageLost(): Promise<Row[]> {
   return out
 }
 
+// SHORTAGE DEBIT NOTES THAT LOST THEIR LINE. Re-saving an invoice re-wrote its
+// transporter lines and dropped the link (DN/3 on KRFL/678, 2026-12-09), so the
+// shortage read as unclaimed and asked for ₹774 again. Matched back to the
+// unclaimed shortage line of the same invoice and transporter; nothing posted.
+async function scanOrphanShortageNotes(): Promise<Row[]> {
+  const r = await getClient().execute(`
+    SELECT nt.id AS note_id, nt.note_no, nt.note_date, nt.company_id, nt.base_amount, nt.total_amount, nt.against_ref,
+           t.name AS transporter, l.id AS line_id, l.amount AS line_amount,
+           COALESCE(sa.invoice_no, o.invoice_no) AS invoice_no
+      FROM notes nt
+      JOIN transporter_ledger l ON l.company_id = nt.company_id AND l.transporter_id = nt.party_id
+                               AND l.entry_type = 'shortage_penalty' AND l.note_id IS NULL AND l.bill_id IS NULL AND l.waived_at IS NULL
+      LEFT JOIN sales sa ON sa.id = l.sale_id
+      LEFT JOIN orders o ON o.id = l.order_id
+      LEFT JOIN transporters t ON t.id = nt.party_id
+     WHERE nt.note_type = 'debit' AND nt.party_type = 'transporter' AND nt.ledger_table = 'transporter_ledger'
+       AND NOT EXISTS (SELECT 1 FROM transporter_ledger x WHERE x.note_id = nt.id)
+       AND UPPER(TRIM(COALESCE(sa.invoice_no, o.invoice_no, ''))) = UPPER(TRIM(COALESCE(nt.against_ref, '')))
+     ORDER BY nt.note_date, nt.id, l.id`)
+  // One line per note (the first match).
+  const seen = new Set<number>()
+  return (r.rows as unknown as Row[]).map((x) => ({ ...x })).filter((x) => !seen.has(Number(x.note_id)) && !!seen.add(Number(x.note_id)))
+}
+
+export async function previewOrphanShortageNotes(): Promise<{ findings: Row[] }> {
+  return { findings: await scanOrphanShortageNotes() }
+}
+
+export async function fixOrphanShortageNotes(noteIds: number[]): Promise<{ fixed: number }> {
+  const wanted = new Set((noteIds || []).map(Number).filter(Boolean))
+  if (!wanted.size) throw new Error('Pick the debit notes to link back')
+  return withDbTransaction(async () => {
+    await ensureLog()
+    const allowed = new Map((await scanOrphanShortageNotes()).map((f) => [Number(f.note_id), f]))
+    const stale = [...wanted].filter((id) => !allowed.has(id))
+    if (stale.length) throw new Error(`${stale.length} note${stale.length === 1 ? ' has' : 's have'} changed since the list was shown — check again`)
+    for (const id of wanted) {
+      const f = allowed.get(id) as Row
+      await getClient().execute({
+        sql: 'INSERT OR IGNORE INTO accounting_repair_log(repair_key, entry_id, before_json) VALUES (?, ?, ?)',
+        args: [`orphan-shortage-note:${id}`, id, JSON.stringify(f)]
+      })
+      await getClient().execute({ sql: 'UPDATE transporter_ledger SET note_id = ? WHERE id = ?', args: [id, Number(f.line_id)] })
+      await getClient().execute({ sql: 'UPDATE notes SET ledger_id = ? WHERE id = ?', args: [Number(f.line_id), id] })
+    }
+    return { fixed: wanted.size }
+  })
+}
+
 export async function previewSaleShortageLost(): Promise<{ findings: Row[] }> {
   return { findings: await scanSaleShortageLost() }
 }

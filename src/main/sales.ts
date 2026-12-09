@@ -1681,6 +1681,54 @@ function shortagePct(v: Row): number | null {
 // of the invoice is judged together and the shortage beyond goes on as ONE line,
 // on the invoice's first line that carries the transporter. A line over-received
 // nets a line under. renderer lib/saleShortage.ts invoiceShortages is the same rule.
+// WHAT A TRANSPORTER LINE HAS ALREADY BEEN SETTLED BY - a transporter bill, a
+// debit note, a write-off. Read before a sale's lines are re-written and put back
+// on the new ones after, so a re-save never makes a booked line look unbilled.
+async function holdSaleClaims(saleIds: number[]): Promise<Row[]> {
+  if (!saleIds.length) return []
+  return toPlain(
+    await getClient().execute({
+      sql: `SELECT id, sale_id, entry_type, bill_id, note_id, waived_at, waived_by, waived_reason, waived_entry_id
+              FROM transporter_ledger
+             WHERE sale_id IN (${saleIds.map(() => '?').join(',')})
+               AND (bill_id IS NOT NULL OR note_id IS NOT NULL OR waived_at IS NOT NULL)
+             ORDER BY id`,
+      args: saleIds
+    })
+  )
+}
+
+// Put held claims on the re-written lines: same entry type, the line's new sale
+// id (old -> new), else any line of that type left on the invoice.
+async function restoreSaleClaims(held: Row[], toNew: Map<number, number>): Promise<void> {
+  if (!held.length) return
+  const c = getClient()
+  const newIds = [...new Set(toNew.values())]
+  const fresh = toPlain(
+    await c.execute({
+      sql: `SELECT id, sale_id, entry_type FROM transporter_ledger WHERE sale_id IN (${newIds.map(() => '?').join(',')}) ORDER BY id`,
+      args: newIds
+    })
+  )
+  const used = new Set<number>()
+  for (const h of held) {
+    const want = toNew.get(n(h.sale_id))
+    const pick =
+      fresh.find((f) => !used.has(n(f.id)) && String(f.entry_type) === String(h.entry_type) && n(f.sale_id) === want) ||
+      fresh.find((f) => !used.has(n(f.id)) && String(f.entry_type) === String(h.entry_type))
+    // shortage: none left (received qty corrected to within tolerance) - the note stays, unlinked.
+    if (!pick) continue
+    used.add(n(pick.id))
+    await c.execute({
+      sql: `UPDATE transporter_ledger SET bill_id = ?, note_id = ?, waived_at = ?, waived_by = ?, waived_reason = ?, waived_entry_id = ? WHERE id = ?`,
+      args: [h.bill_id ?? null, h.note_id ?? null, h.waived_at ?? null, h.waived_by ?? null, h.waived_reason ?? null, h.waived_entry_id ?? null, n(pick.id)]
+    })
+    if (h.note_id != null) await c.execute({ sql: "UPDATE notes SET ledger_id = ? WHERE id = ? AND ledger_table = 'transporter_ledger'", args: [n(pick.id), n(h.note_id)] })
+    // An insurance claim's linked receipts follow the line (table made on first use).
+    await c.execute({ sql: 'UPDATE shortage_recoveries SET line_id = ? WHERE line_id = ?', args: [n(pick.id), n(h.id)] }).catch(() => {})
+  }
+}
+
 export async function postSaleShortageDebit(saleId: number, dry = false): Promise<number> {
   const c = getClient()
   const me = (await c.execute({ sql: 'SELECT invoice_group, company_id FROM sales WHERE id = ?', args: [saleId] })).rows[0] as unknown as Row | undefined
@@ -1736,6 +1784,13 @@ export async function postSaleShortageDebit(saleId: number, dry = false): Promis
 // A one-line invoice: judged on its own.
 async function postLineShortageDebit(saleId: number, dry = false): Promise<number> {
   const c = getClient()
+  // A shortage already claimed (debit note, bill, write-off) stays as it is.
+  const claimed = (await c.execute({
+    sql: `SELECT 1 FROM transporter_ledger WHERE sale_id = ? AND entry_type = 'shortage_penalty'
+            AND (note_id IS NOT NULL OR bill_id IS NOT NULL OR waived_at IS NOT NULL) LIMIT 1`,
+    args: [saleId]
+  })).rows.length
+  if (claimed) return 0
   if (!dry)
     await c.execute({
       sql: "DELETE FROM transporter_ledger WHERE sale_id = ? AND entry_type = 'shortage_penalty'",
@@ -1800,7 +1855,11 @@ async function allowedShortagePct(row: Row): Promise<number> {
 // us). Freight-on-goods deliveries post nothing. Replaces any prior entries.
 async function postSaleFreight(saleId: number, v: Row, qty: number): Promise<number> {
   const c = getClient()
-  await c.execute({ sql: 'DELETE FROM transporter_ledger WHERE sale_id = ?', args: [saleId] })
+  // Only the freight is re-written here. The shortage line is postSaleShortageDebit's,
+  // and a claimed one (debit note, bill, write-off) must survive a re-save - wiping it
+  // left DN/3 on KRFL/678 orphaned and the ₹774 asked for again.
+  const held = await holdSaleClaims([saleId])
+  await c.execute({ sql: "DELETE FROM transporter_ledger WHERE sale_id = ? AND entry_type <> 'shortage_penalty'", args: [saleId] })
   await c.execute({ sql: "DELETE FROM customer_ledger WHERE sale_id = ? AND entry_type = 'freight'", args: [saleId] })
   if (String(v.freight_term) !== 'DLD') return 0
   const transporterId = v.transporter_id ? n(v.transporter_id) : null
@@ -1822,6 +1881,7 @@ async function postSaleFreight(saleId: number, v: Row, qty: number): Promise<num
           VALUES (?, ?, ?, 'freight', ?, 'Delivery freight', ?, 0)`,
     args: [transporterId, saleId, v.sale_date, amount, companyId]
   })
+  await restoreSaleClaims(held.filter((h) => String(h.entry_type) !== 'shortage_penalty'), new Map([[saleId, saleId]]))
   // Freight recovered from the customer, on top of the goods value.
   const customerId = v.customer_id ? n(v.customer_id) : null
   if (customerId) {
@@ -2703,6 +2763,8 @@ export async function updateSaleInvoice(group: string, v: Row): Promise<{ group:
     : null
   const onDeal = n(dealRefs?.rows[0]?.n) > 0
   if (onDeal) await getClient().execute('PRAGMA defer_foreign_keys = ON')
+  // Bills, debit notes and write-offs on its transporter lines - put back below.
+  const heldClaims = await holdSaleClaims(oldIds)
   for (const r of existing.rows) await deleteSale(Number(r.id))
   const ids: number[] = []
   for (let i = 0; i < items.length; i++) {
@@ -2731,6 +2793,15 @@ export async function updateSaleInvoice(group: string, v: Row): Promise<{ group:
       // The freight and the shortage are both priced off it, so both are
       // re-struck now that it is back.
       await recomputeSaleFreight(res.id)
+    }
+  }
+  // Old line i becomes new line i (a removed line's claims go to the last line).
+  if (ids.length) {
+    const toNew = new Map(oldIds.map((o, i) => [o, ids[Math.min(i, ids.length - 1)]] as [number, number]))
+    await restoreSaleClaims(heldClaims, toNew)
+    // A rejected freight line is keyed by its sale (freight_rejections, made on first use).
+    for (const [o, to] of toNew) {
+      await getClient().execute({ sql: 'UPDATE freight_rejections SET sale_id = ? WHERE sale_id = ?', args: [to, o] }).catch(() => {})
     }
   }
   if (onDeal) {
