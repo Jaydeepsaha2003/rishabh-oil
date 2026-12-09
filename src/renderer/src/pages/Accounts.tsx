@@ -9043,7 +9043,9 @@ Delete ${doc}?`)) return
   // lines (the shortage has its own note / write-off); these put them back
   // together for the Freight | Oil shortage | Net payable columns.
   const tfTankerKey = (r: Row): string => {
-    if (r.sale_id) return `s${Number(r.sale_id)}`
+    // A sale is one lorry per INVOICE: its freight rows are merged per invoice and
+    // a whole-invoice shortage sits on one line of it (KRFL/530), so key by the invoice.
+    if (r.sale_id) return `s${String(r.transporter_id ?? '')}|${String(r.doc_no || `#${Number(r.sale_id)}`)}`
     const veh = /^Tanker\s+([^:]+):/i.exec(String(r.note || ''))?.[1] || String(r.vehicle_no || '')
     return `o${Number(r.order_id) || 0}|${veh.trim().toUpperCase()}`
   }
@@ -11220,7 +11222,7 @@ Delete ${doc}?`)) return
                                 className="flex-none"
                                 style={{ fontSize: 9, fontWeight: 800, letterSpacing: '.06em', color: A.bad, background: '#FDF3F2', border: '1px solid #F0D6D4', borderRadius: 3, padding: '1px 6px' }}
                               >
-                                SHORTAGE RECOVERED
+                                {r.note_id != null ? `SHORTAGE · ${String(r.note_no || 'DN')}` : r.waived_at != null ? 'SHORTAGE · WRITTEN OFF' : 'SHORTAGE TO RECOVER'}
                               </span>
                             )}
                           </div>
