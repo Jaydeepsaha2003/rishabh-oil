@@ -113,6 +113,53 @@ type Row = Record<string, any>
 // offered and labelled rather than hidden.
 // The first day a contract struck on `date` may expire — the day after it. A
 // contract cannot expire on the day it was struck, so same-day is out too.
+// THE SHORTAGE IN QTY AND RUPEES — total, allowed transit loss, deductible;
+// each at the line's rate, without and with its GST. Shared by the invoice
+// drawer and the Shortage window on the Alter sales invoice page.
+function shortageSums(recLines: Row[], defaultPct: unknown): { short: number[]; allowed: number[]; ded: number[] } {
+  const sum = { short: [0, 0, 0], allowed: [0, 0, 0], ded: [0, 0, 0] }
+  const pooled = invoiceShortages(recLines, defaultPct)
+  for (const [li, l] of recLines.entries()) {
+    const sh = pooled[li]
+    const g = 1 + (Number(l.gst_pct) || 0) / 100
+    const allowed = Math.max(0, sh.shortage - sh.excessQty)
+    const add = (k: 'short' | 'allowed' | 'ded', q: number): void => {
+      sum[k][0] += q
+      sum[k][1] += q * sh.rate
+      sum[k][2] += q * sh.rate * g
+    }
+    add('short', sh.shortage)
+    add('allowed', sh.applies ? allowed : 0)
+    add('ded', sh.applies ? sh.excessQty : 0)
+  }
+  return sum
+}
+
+function ShortageTable({ sum, uom }: { sum: { short: number[]; allowed: number[]; ded: number[] }; uom: string }): React.JSX.Element {
+  return (
+    <div className="overflow-hidden rounded-[4px] border border-[#D6E2D6] bg-white">
+      <div className="grid grid-cols-[minmax(0,1fr)_110px_150px_150px] gap-2 border-b border-[#EAF0E9] bg-[#F7FAF6] px-3 py-1.5 text-[9.5px] font-extrabold uppercase tracking-[.1em] text-[#7C9188]">
+        <span>Shortage</span>
+        <span className="text-right">Qty ({uom})</span>
+        <span className="text-right">₹ without GST</span>
+        <span className="text-right">₹ with GST</span>
+      </div>
+      {([
+        ['Total shortage', sum.short, 'text-[#0A1F17]'],
+        ['Allowed', sum.allowed, 'text-[#0B6B45]'],
+        ['Deductible', sum.ded, sum.ded[0] > 0.0005 ? 'text-[#B3261E]' : 'text-[#0B6B45]']
+      ] as const).map(([k, v, col]) => (
+        <div key={k} className="grid grid-cols-[minmax(0,1fr)_110px_150px_150px] gap-2 border-b border-[#EAF0E9] px-3 py-2 text-[12.5px] font-bold tabular-nums last:border-0">
+          <span className={col}>{k}</span>
+          <span className="text-right">{formatNum(v[0])}</span>
+          <span className="text-right">{formatINR(v[1])}</span>
+          <span className={cn('text-right', col)}>{formatINR(v[2])}</span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 function dayAfter(date: unknown): string | undefined {
   const v = String(date || '').slice(0, 10)
   if (!v) return undefined
@@ -395,6 +442,19 @@ function SalesTab({
   // The invoice form is a full-screen page (room for many line items + freight/GST).
   const [formPage, setFormPage] = useState(false)
   const [editingGroup, setEditingGroup] = useState<string | null>(null)
+  const [shortPop, setShortPop] = useState(false)
+  // Esc closes the Shortage window only — never the invoice behind it.
+  useEffect(() => {
+    if (!shortPop) return
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      setShortPop(false)
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [shortPop])
   const [header, setHeader] = useState<Row>({})
   const [items, setItems] = useState<Row[]>([])
   const [saving, setSaving] = useState(false)
@@ -3372,9 +3432,44 @@ function SalesTab({
           <h2 className={cn('text-[13px] font-bold uppercase tracking-widest', __WEB__ && 'text-[14px] font-extrabold tracking-[.1em]')}>
             {editingGroup ? 'Alter sales invoice' : 'Sales invoice'}
           </h2>
-          <span className={cn('ml-auto text-[11px] font-medium', __WEB__ && 'text-[13px] font-medium text-[#8FBFA8]')}>
+          {/* THE SHORTAGE, as the invoice drawer shows it — from the saved lines. */}
+          <div className="ml-auto flex items-center gap-3">
+          {__WEB__ && editingGroup && (() => {
+            const saved = rows.filter((r) => String(r.invoice_group) === String(editingGroup) && r.received_qty != null && String(r.received_qty) !== '')
+            if (!saved.length) return null
+            const sum = shortageSums(saved, defaultShortagePct)
+            if (!(sum.short[0] > 0.0005)) return null
+            return (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShortPop(true)}
+                  title="Shortage on this invoice — total, allowed and deductible"
+                  className="flex items-center gap-1.5 rounded-[3px] border border-[#F0C4BF]/50 bg-[#B3261E]/25 px-2.5 py-1.5 text-[11px] font-extrabold uppercase tracking-[.05em] text-[#FFD9D4] hover:bg-[#B3261E]/40"
+                >
+                  Shortage {formatNum(sum.short[0])} · ded. {formatINR(sum.ded[2])}
+                </button>
+                {shortPop && (
+                  <div className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(10,31,23,.42)]" onClick={() => setShortPop(false)}>
+                    <div className="w-[600px] max-w-[95vw] rounded-[6px] bg-[#F2F6F1] p-4 text-[#0A1F17] shadow-2xl" onClick={(e) => e.stopPropagation()}>
+                      <div className="mb-3 flex items-center justify-between">
+                        <span className="text-[13px] font-extrabold uppercase tracking-[.1em]">Shortage · {header.invoice_no || ''}</span>
+                        <button type="button" onClick={() => setShortPop(false)} aria-label="Close" className="flex h-7 w-7 items-center justify-center rounded-[4px] hover:bg-white">
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
+                      <ShortageTable sum={sum} uom={String(saved[0].uom || 'MT')} />
+                      <div className="mt-2 text-[11px] font-semibold text-[#5A6B62]">As saved — dispatched less received; allowed is the transit loss within the shortage %.</div>
+                    </div>
+                  </div>
+                )}
+              </>
+            )
+          })()}
+          <span className={cn('text-[11px] font-medium', __WEB__ && 'text-[13px] font-medium text-[#8FBFA8]')}>
             {header.invoice_no ? `No ${header.invoice_no}` : 'No: not yet given'} · {formatDate(header.sale_date)}
           </span>
+          </div>
           {__WEB__ && dirty && (
             <span className="flex items-center gap-1.5 rounded-[3px] border border-[#C7F03F]/35 bg-[#C7F03F]/[.14] px-2.5 py-1.5 text-[11px] font-extrabold uppercase tracking-[.05em] text-[#C7F03F]">
               <Pencil className="h-4 w-4" />
@@ -5431,21 +5526,7 @@ function SalesTab({
                 ]
                 // THE SHORTAGE IN QTY AND RUPEES — total, allowed transit loss, deductible;
                 // each at the line's rate, without and with its GST.
-                const sum = { short: [0, 0, 0], allowed: [0, 0, 0], ded: [0, 0, 0] }
-                const pooled = invoiceShortages(recLines, defaultShortagePct)
-                for (const [li, l] of recLines.entries()) {
-                  const sh = pooled[li]
-                  const g = 1 + (Number(l.gst_pct) || 0) / 100
-                  const allowed = Math.max(0, sh.shortage - sh.excessQty)
-                  const add = (k: keyof typeof sum, q: number): void => {
-                    sum[k][0] += q
-                    sum[k][1] += q * sh.rate
-                    sum[k][2] += q * sh.rate * g
-                  }
-                  add('short', sh.shortage)
-                  add('allowed', sh.applies ? allowed : 0)
-                  add('ded', sh.applies ? sh.excessQty : 0)
-                }
+                const sum = shortageSums(recLines, defaultShortagePct)
                 const uom = String(drawer.first.uom || 'MT')
                 return (
                   <>
@@ -5459,25 +5540,8 @@ function SalesTab({
                       ))}
                     </div>
                     {rec != null && sum.short[0] > 0.0005 && (
-                      <div className="mt-3 overflow-hidden rounded-[4px] border border-[#D6E2D6] bg-white">
-                        <div className="grid grid-cols-[minmax(0,1fr)_110px_150px_150px] gap-2 border-b border-[#EAF0E9] bg-[#F7FAF6] px-3 py-1.5 text-[9.5px] font-extrabold uppercase tracking-[.1em] text-[#7C9188]">
-                          <span>Shortage</span>
-                          <span className="text-right">Qty ({uom})</span>
-                          <span className="text-right">₹ without GST</span>
-                          <span className="text-right">₹ with GST</span>
-                        </div>
-                        {([
-                          ['Total shortage', sum.short, 'text-[#0A1F17]'],
-                          ['Allowed', sum.allowed, 'text-[#0B6B45]'],
-                          ['Deductible', sum.ded, sum.ded[0] > 0.0005 ? 'text-[#B3261E]' : 'text-[#0B6B45]']
-                        ] as const).map(([k, v, col]) => (
-                          <div key={k} className="grid grid-cols-[minmax(0,1fr)_110px_150px_150px] gap-2 border-b border-[#EAF0E9] px-3 py-2 text-[12.5px] font-bold tabular-nums last:border-0">
-                            <span className={col}>{k}</span>
-                            <span className="text-right">{formatNum(v[0])}</span>
-                            <span className="text-right">{formatINR(v[1])}</span>
-                            <span className={cn('text-right', col)}>{formatINR(v[2])}</span>
-                          </div>
-                        ))}
+                      <div className="mt-3">
+                        <ShortageTable sum={sum} uom={uom} />
                       </div>
                     )}
                   </>
