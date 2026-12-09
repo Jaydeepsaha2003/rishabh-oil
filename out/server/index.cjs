@@ -36356,16 +36356,22 @@ async function freightBillsOf(kind, ids) {
   const list2 = (ids || []).map(Number).filter((x) => x > 0);
   if (!list2.length) return [];
   const col = kind === "sale" ? "sale_id" : "order_id";
+  await ensureRejections();
   const res = await getClient().execute(
     `SELECT l.bill_id, b.bill_no, b.bill_date, b.journal_entry_id, b.company_id, t.name AS transporter_name,
             (SELECT nn.prefix || '/' || nn.serial FROM voucher_numbers nn WHERE nn.entry_id = b.journal_entry_id) AS code,
+            CASE WHEN l.bill_id IS NULL AND fr.id IS NOT NULL THEN 1 ELSE 0 END AS rejected,
+            MAX(CASE WHEN l.bill_id IS NULL THEN fr.reason END) AS reject_reason,
+            MAX(CASE WHEN l.bill_id IS NULL THEN fr.rejected_by END) AS rejected_by,
+            MAX(CASE WHEN l.bill_id IS NULL THEN fr.rejected_at END) AS rejected_at,
             ROUND(SUM(l.amount), 2) AS amount
        FROM transporter_ledger l
        LEFT JOIN transporter_bills b ON b.id = l.bill_id
        LEFT JOIN transporters t ON t.id = l.transporter_id
+       ${REJ_JOIN}
       WHERE l.${col} IN (${list2.join(",")}) AND l.entry_type IN ('freight', 'shortage_penalty')
         AND l.waived_at IS NULL AND l.note_id IS NULL
-      GROUP BY l.bill_id, l.transporter_id
+      GROUP BY l.bill_id, l.transporter_id, rejected
       ORDER BY l.bill_id IS NULL, b.bill_date`
   );
   return toPlain37(res);
@@ -37654,7 +37660,8 @@ async function listBankVerify(v = {}) {
   const ids = heads.map((h) => n61(h.id));
   const lines = toPlain41(
     await c.execute(`SELECT jl.id, jl.entry_id, jl.dr, jl.cr, la.name, la.acc_group,
-                            (SELECT GROUP_CONCAT(COALESCE(a.ref_name, a.method) || ':' || a.amount, ';') FROM journal_bill_allocs a WHERE a.line_id = jl.id) AS allocs
+                            (SELECT GROUP_CONCAT(COALESCE(a.ref_name, a.method) || ':' || a.amount, ';') FROM journal_bill_allocs a WHERE a.line_id = jl.id) AS allocs,
+                            (SELECT GROUP_CONCAT(REPLACE(s.name, ';', ',') || ':' || s.amount, ';') FROM journal_line_splits s WHERE s.line_id = jl.id) AS splits
                        FROM journal_lines jl JOIN ledger_accounts la ON la.id = jl.account_id
                       WHERE jl.entry_id IN (${ids.join(",")}) ORDER BY jl.id`)
   );
@@ -37686,6 +37693,13 @@ async function listBankVerify(v = {}) {
           return { ref: x.slice(0, i), amount: n61(x.slice(i + 1)) };
         })
       })),
+      // The breakdown already written on the voucher (any of its lines - usually the bank's).
+      parts: ls.flatMap(
+        (l) => String(l.splits || "").split(";").filter(Boolean).map((x) => {
+          const i = x.lastIndexOf(":");
+          return { name: x.slice(0, i), amount: n61(x.slice(i + 1)) };
+        })
+      ),
       done: !!h.verified_by || !!h.verified_at
     };
   });
@@ -46934,9 +46948,9 @@ function payInDue2(r) {
   const from = day102(r.opened_date || r.payment_received_date || r.open_date || r.created_at);
   return isDay2(from) ? shiftDay2(from, days) : null;
 }
-async function lcItems() {
+async function lcItems(cos) {
   const out = [];
-  const lcs = await listLCs().catch(() => []);
+  const lcs = await listLCs(void 0, cos).catch(() => []);
   const viaOf = /* @__PURE__ */ new Map();
   for (const l of lcs) {
     const ours = String(l.our_bank_name || "").trim();
@@ -47022,11 +47036,12 @@ async function lcItems() {
     }
   }
   for (const x of out) x.via = viaOf.get(x.src_id) ?? null;
-  return out;
+  const coOf = new Map(lcs.map((l) => [n50(l.id), l]));
+  return out.map((x) => ({ ...x, company_id: n50(coOf.get(x.src_id)?.company_id) || null, company_name: coOf.get(x.src_id)?.company_name ?? null }));
 }
-async function bdItems() {
+async function bdItems(cos) {
   const out = [];
-  const bills = await listBd().catch(() => []);
+  const bills = await listBd(cos?.length ? { company_ids: cos } : void 0).catch(() => []);
   for (const b of bills) {
     const id = n50(b.id);
     const received = day102(b.payment_received_date);
@@ -47182,7 +47197,8 @@ async function bdItems() {
       });
     }
   }
-  return out;
+  const coOf = new Map(bills.map((b) => [n50(b.id), b]));
+  return out.map((x) => ({ ...x, company_id: n50(coOf.get(x.src_id)?.company_id) || null, company_name: coOf.get(x.src_id)?.company_name ?? null }));
 }
 async function ensureRejected() {
   await getClient().execute(`CREATE TABLE IF NOT EXISTS payment_tracker_rejected (
@@ -47203,9 +47219,10 @@ async function restoreTrackerItem(key3) {
   await getClient().execute({ sql: "DELETE FROM payment_tracker_rejected WHERE item_key = ?", args: [String(key3 || "")] });
   return { key: String(key3 || "") };
 }
-async function listPaymentTracker() {
+async function listPaymentTracker(companyIds) {
   const today = todayISO();
-  const items = [...await lcItems(), ...await bdItems()];
+  const cos = (companyIds || []).map((x) => Number(x)).filter((x) => Number.isInteger(x) && x > 0);
+  const items = [...await lcItems(cos), ...await bdItems(cos)];
   await ensureRejected();
   const rejected = new Map(
     (await getClient().execute("SELECT item_key, reason, rejected_at FROM payment_tracker_rejected")).rows.map((r) => [
@@ -49806,7 +49823,7 @@ function registerIpc() {
   handle("gate:unreject", async (_e, { id }) => mncSync(id, await unrejectGateEntry(id)));
   handle("lc:list", (_e, args) => listLCs(args?.companyId, args?.companyIds));
   handle("treasury:alerts", (_e, a) => treasuryAlerts({ all: !!a?.all }));
-  handle("treasury:paymentTracker", () => listPaymentTracker());
+  handle("treasury:paymentTracker", (_e, companyIds) => listPaymentTracker(Array.isArray(companyIds) ? companyIds : void 0));
   handle("treasury:trackerReject", (_e, { key: key3, reason }) => rejectTrackerItem(key3, reason));
   handle("treasury:trackerRestore", (_e, { key: key3 }) => restoreTrackerItem(key3));
   handle("treasury:settleLcBill", (_e, { id, date }) => settleLcBill(id, date));
