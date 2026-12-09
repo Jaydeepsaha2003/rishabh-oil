@@ -10973,6 +10973,44 @@ async function resolveFreightQty(v, qty) {
 function shortagePct(v) {
   return v.allowed_shortage_pct != null && v.allowed_shortage_pct !== "" ? Number(v.allowed_shortage_pct) : null;
 }
+async function holdSaleClaims(saleIds) {
+  if (!saleIds.length) return [];
+  return toPlain10(
+    await getClient().execute({
+      sql: `SELECT id, sale_id, entry_type, bill_id, note_id, waived_at, waived_by, waived_reason, waived_entry_id
+              FROM transporter_ledger
+             WHERE sale_id IN (${saleIds.map(() => "?").join(",")})
+               AND (bill_id IS NOT NULL OR note_id IS NOT NULL OR waived_at IS NOT NULL)
+             ORDER BY id`,
+      args: saleIds
+    })
+  );
+}
+async function restoreSaleClaims(held, toNew) {
+  if (!held.length) return;
+  const c = getClient();
+  const newIds = [...new Set(toNew.values())];
+  const fresh = toPlain10(
+    await c.execute({
+      sql: `SELECT id, sale_id, entry_type FROM transporter_ledger WHERE sale_id IN (${newIds.map(() => "?").join(",")}) ORDER BY id`,
+      args: newIds
+    })
+  );
+  const used = /* @__PURE__ */ new Set();
+  for (const h of held) {
+    const want = toNew.get(n13(h.sale_id));
+    const pick = fresh.find((f) => !used.has(n13(f.id)) && String(f.entry_type) === String(h.entry_type) && n13(f.sale_id) === want) || fresh.find((f) => !used.has(n13(f.id)) && String(f.entry_type) === String(h.entry_type));
+    if (!pick) continue;
+    used.add(n13(pick.id));
+    await c.execute({
+      sql: `UPDATE transporter_ledger SET bill_id = ?, note_id = ?, waived_at = ?, waived_by = ?, waived_reason = ?, waived_entry_id = ? WHERE id = ?`,
+      args: [h.bill_id ?? null, h.note_id ?? null, h.waived_at ?? null, h.waived_by ?? null, h.waived_reason ?? null, h.waived_entry_id ?? null, n13(pick.id)]
+    });
+    if (h.note_id != null) await c.execute({ sql: "UPDATE notes SET ledger_id = ? WHERE id = ? AND ledger_table = 'transporter_ledger'", args: [n13(pick.id), n13(h.note_id)] });
+    await c.execute({ sql: "UPDATE shortage_recoveries SET line_id = ? WHERE line_id = ?", args: [n13(pick.id), n13(h.id)] }).catch(() => {
+    });
+  }
+}
 async function postSaleShortageDebit(saleId, dry = false) {
   const c = getClient();
   const me = (await c.execute({ sql: "SELECT invoice_group, company_id FROM sales WHERE id = ?", args: [saleId] })).rows[0];
@@ -11022,6 +11060,12 @@ async function postSaleShortageDebit(saleId, dry = false) {
 }
 async function postLineShortageDebit(saleId, dry = false) {
   const c = getClient();
+  const claimed = (await c.execute({
+    sql: `SELECT 1 FROM transporter_ledger WHERE sale_id = ? AND entry_type = 'shortage_penalty'
+            AND (note_id IS NOT NULL OR bill_id IS NOT NULL OR waived_at IS NOT NULL) LIMIT 1`,
+    args: [saleId]
+  })).rows.length;
+  if (claimed) return 0;
   if (!dry)
     await c.execute({
       sql: "DELETE FROM transporter_ledger WHERE sale_id = ? AND entry_type = 'shortage_penalty'",
@@ -11072,7 +11116,8 @@ async function allowedShortagePct(row) {
 }
 async function postSaleFreight(saleId, v, qty) {
   const c = getClient();
-  await c.execute({ sql: "DELETE FROM transporter_ledger WHERE sale_id = ?", args: [saleId] });
+  const held = await holdSaleClaims([saleId]);
+  await c.execute({ sql: "DELETE FROM transporter_ledger WHERE sale_id = ? AND entry_type <> 'shortage_penalty'", args: [saleId] });
   await c.execute({ sql: "DELETE FROM customer_ledger WHERE sale_id = ? AND entry_type = 'freight'", args: [saleId] });
   if (String(v.freight_term) !== "DLD") return 0;
   const transporterId = v.transporter_id ? n13(v.transporter_id) : null;
@@ -11088,6 +11133,7 @@ async function postSaleFreight(saleId, v, qty) {
           VALUES (?, ?, ?, 'freight', ?, 'Delivery freight', ?, 0)`,
     args: [transporterId, saleId, v.sale_date, amount2, companyId]
   });
+  await restoreSaleClaims(held.filter((h) => String(h.entry_type) !== "shortage_penalty"), /* @__PURE__ */ new Map([[saleId, saleId]]));
   const customerId = v.customer_id ? n13(v.customer_id) : null;
   if (customerId) {
     await c.execute({
@@ -11702,6 +11748,7 @@ async function updateSaleInvoice(group, v) {
     ) : null;
     const onDeal = n13(dealRefs?.rows[0]?.n) > 0;
     if (onDeal) await getClient().execute("PRAGMA defer_foreign_keys = ON");
+    const heldClaims = await holdSaleClaims(oldIds);
     for (const r of existing.rows) await deleteSale(Number(r.id));
     const ids = [];
     for (let i = 0; i < items.length; i++) {
@@ -11721,6 +11768,14 @@ async function updateSaleInvoice(group, v) {
           args: [match.qty, res.id]
         });
         await recomputeSaleFreight(res.id);
+      }
+    }
+    if (ids.length) {
+      const toNew = new Map(oldIds.map((o, i) => [o, ids[Math.min(i, ids.length - 1)]]));
+      await restoreSaleClaims(heldClaims, toNew);
+      for (const [o, to] of toNew) {
+        await getClient().execute({ sql: "UPDATE freight_rejections SET sale_id = ? WHERE sale_id = ?", args: [to, o] }).catch(() => {
+        });
       }
     }
     if (onDeal) {
@@ -29485,6 +29540,7 @@ __export(accountingRepairs_exports, {
   fixLcCharges: () => fixLcCharges,
   fixLoadedFreight: () => fixLoadedFreight,
   fixNettedFreight: () => fixNettedFreight,
+  fixOrphanShortageNotes: () => fixOrphanShortageNotes,
   fixOutwardFreight: () => fixOutwardFreight,
   fixPaisaImbalance: () => fixPaisaImbalance,
   fixSaleShortageLost: () => fixSaleShortageLost,
@@ -29500,6 +29556,7 @@ __export(accountingRepairs_exports, {
   previewLcCharges: () => previewLcCharges,
   previewLoadedFreight: () => previewLoadedFreight,
   previewNettedFreight: () => previewNettedFreight,
+  previewOrphanShortageNotes: () => previewOrphanShortageNotes,
   previewOutwardFreight: () => previewOutwardFreight,
   previewPaisaImbalance: () => previewPaisaImbalance,
   previewSaleShortageLost: () => previewSaleShortageLost,
@@ -30750,6 +30807,47 @@ async function scanSaleShortageLost() {
     out.push({ sale_id: Number(x.sale_id), invoice_no: x.invoice_no, transporter: x.transporter, qty, received: Number(x.received_qty), pct, excess: Math.round(excess * 1e3) / 1e3, charge, current: Number(x.current_charge || 0), swapped });
   }
   return out;
+}
+async function scanOrphanShortageNotes() {
+  const r = await getClient().execute(`
+    SELECT nt.id AS note_id, nt.note_no, nt.note_date, nt.company_id, nt.base_amount, nt.total_amount, nt.against_ref,
+           t.name AS transporter, l.id AS line_id, l.amount AS line_amount,
+           COALESCE(sa.invoice_no, o.invoice_no) AS invoice_no
+      FROM notes nt
+      JOIN transporter_ledger l ON l.company_id = nt.company_id AND l.transporter_id = nt.party_id
+                               AND l.entry_type = 'shortage_penalty' AND l.note_id IS NULL AND l.bill_id IS NULL AND l.waived_at IS NULL
+      LEFT JOIN sales sa ON sa.id = l.sale_id
+      LEFT JOIN orders o ON o.id = l.order_id
+      LEFT JOIN transporters t ON t.id = nt.party_id
+     WHERE nt.note_type = 'debit' AND nt.party_type = 'transporter' AND nt.ledger_table = 'transporter_ledger'
+       AND NOT EXISTS (SELECT 1 FROM transporter_ledger x WHERE x.note_id = nt.id)
+       AND UPPER(TRIM(COALESCE(sa.invoice_no, o.invoice_no, ''))) = UPPER(TRIM(COALESCE(nt.against_ref, '')))
+     ORDER BY nt.note_date, nt.id, l.id`);
+  const seen = /* @__PURE__ */ new Set();
+  return r.rows.map((x) => ({ ...x })).filter((x) => !seen.has(Number(x.note_id)) && !!seen.add(Number(x.note_id)));
+}
+async function previewOrphanShortageNotes() {
+  return { findings: await scanOrphanShortageNotes() };
+}
+async function fixOrphanShortageNotes(noteIds) {
+  const wanted = new Set((noteIds || []).map(Number).filter(Boolean));
+  if (!wanted.size) throw new Error("Pick the debit notes to link back");
+  return withDbTransaction(async () => {
+    await ensureLog();
+    const allowed = new Map((await scanOrphanShortageNotes()).map((f) => [Number(f.note_id), f]));
+    const stale = [...wanted].filter((id) => !allowed.has(id));
+    if (stale.length) throw new Error(`${stale.length} note${stale.length === 1 ? " has" : "s have"} changed since the list was shown \u2014 check again`);
+    for (const id of wanted) {
+      const f = allowed.get(id);
+      await getClient().execute({
+        sql: "INSERT OR IGNORE INTO accounting_repair_log(repair_key, entry_id, before_json) VALUES (?, ?, ?)",
+        args: [`orphan-shortage-note:${id}`, id, JSON.stringify(f)]
+      });
+      await getClient().execute({ sql: "UPDATE transporter_ledger SET note_id = ? WHERE id = ?", args: [id, Number(f.line_id)] });
+      await getClient().execute({ sql: "UPDATE notes SET ledger_id = ? WHERE id = ?", args: [Number(f.line_id), id] });
+    }
+    return { fixed: wanted.size };
+  });
 }
 async function previewSaleShortageLost() {
   return { findings: await scanSaleShortageLost() };
@@ -50041,6 +50139,14 @@ function registerIpc() {
   handle("repairs:nettedFreightFix", async (_e, a) => {
     await assertAdmin("Splitting old freight-less-shortage lines");
     return (await Promise.resolve().then(() => (init_accountingRepairs(), accountingRepairs_exports))).fixNettedFreight(a?.ids || []);
+  });
+  handle("repairs:orphanShortageNotes:list", async () => {
+    await assertAdmin("The accounting checks");
+    return (await Promise.resolve().then(() => (init_accountingRepairs(), accountingRepairs_exports))).previewOrphanShortageNotes();
+  });
+  handle("repairs:orphanShortageNotesFix", async (_e, a) => {
+    await assertAdmin("Linking shortage debit notes back");
+    return (await Promise.resolve().then(() => (init_accountingRepairs(), accountingRepairs_exports))).fixOrphanShortageNotes(a?.ids || []);
   });
   handle("repairs:saleShortageLost:list", async () => {
     await assertAdmin("The accounting checks");
