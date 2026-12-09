@@ -11429,7 +11429,9 @@ async function createSale(v) {
         sale_type: v.sale_type === "PACKED" ? "PACKED" : "LOOSE",
         invoice_group: v.invoice_group,
         invoice_no: v.invoice_no,
-        sale_date: v.sale_date
+        sale_date: v.sale_date,
+        gst_pct: gstPct,
+        gst_type: v.gst_type === "IGST" ? "IGST" : "CGST_SGST"
       },
       v
     );
@@ -11542,7 +11544,9 @@ async function updateSale(id, v) {
         sale_type: v.sale_type === "PACKED" ? "PACKED" : "LOOSE",
         invoice_group: v.invoice_group,
         invoice_no: v.invoice_no,
-        sale_date: v.sale_date
+        sale_date: v.sale_date,
+        gst_pct: gstPct,
+        gst_type: v.gst_type === "IGST" ? "IGST" : "CGST_SGST"
       },
       v
     );
@@ -27471,7 +27475,10 @@ function purchasePayload(sale, v, buyer, supplierId, terms) {
     invoice_no: s2(sale.invoice_no).trim() || s2(v.purchase_invoice_no).trim(),
     invoice_rate: pairedRate(sale),
     order_date: s2(sale.sale_date).slice(0, 10),
-    gst_pct: terms.gst,
+    // ONE TRANSFER, ONE TAX: the purchase carries the sale's own GST % and type
+    // (18% IGST on scrap stays 18% IGST); the buyer's default only when the sale has none.
+    gst_pct: sale.gst_pct != null && s2(sale.gst_pct) !== "" ? n28(sale.gst_pct) : terms.gst,
+    ...s2(sale.gst_type) ? { gst_type: s2(sale.gst_type) } : {},
     tds_pct: terms.tds,
     is_consignment: true,
     intercompany_sale_id: n28(sale.id),
