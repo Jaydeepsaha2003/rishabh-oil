@@ -2278,7 +2278,9 @@ export async function createSale(v: Row): Promise<{ id: number }> {
       sale_type: v.sale_type === 'PACKED' ? 'PACKED' : 'LOOSE',
       invoice_group: v.invoice_group,
       invoice_no: v.invoice_no,
-      sale_date: v.sale_date
+      sale_date: v.sale_date,
+      gst_pct: gstPct,
+      gst_type: v.gst_type === 'IGST' ? 'IGST' : 'CGST_SGST'
     },
     v
   )
@@ -2416,7 +2418,9 @@ export async function updateSale(id: number, v: Row): Promise<{ id: number }> {
       sale_type: v.sale_type === 'PACKED' ? 'PACKED' : 'LOOSE',
       invoice_group: v.invoice_group,
       invoice_no: v.invoice_no,
-      sale_date: v.sale_date
+      sale_date: v.sale_date,
+      gst_pct: gstPct,
+      gst_type: v.gst_type === 'IGST' ? 'IGST' : 'CGST_SGST'
     },
     v
   )

@@ -374,7 +374,10 @@ function purchasePayload(
     invoice_no: s(sale.invoice_no).trim() || s(v.purchase_invoice_no).trim(),
     invoice_rate: pairedRate(sale),
     order_date: s(sale.sale_date).slice(0, 10),
-    gst_pct: terms.gst,
+    // ONE TRANSFER, ONE TAX: the purchase carries the sale's own GST % and type
+    // (18% IGST on scrap stays 18% IGST); the buyer's default only when the sale has none.
+    gst_pct: sale.gst_pct != null && s(sale.gst_pct) !== '' ? n(sale.gst_pct) : terms.gst,
+    ...(s(sale.gst_type) ? { gst_type: s(sale.gst_type) } : {}),
     tds_pct: terms.tds,
     is_consignment: true,
     intercompany_sale_id: n(sale.id),

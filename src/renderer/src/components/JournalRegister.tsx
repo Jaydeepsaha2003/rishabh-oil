@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ExternalLink, Search, X } from 'lucide-react'
 import { DatePicker } from '@/components/ui/date-picker'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { SearchSelect } from '@/components/SearchSelect'
 import { exportRowsToExcel, NUM_MONEY } from '@/lib/excel'
 import { formatDate, formatINR, todayISO } from '@/lib/format'
@@ -103,6 +104,32 @@ export function JournalRegister({
     })
   }, [entries, ledger, q])
   const total = rows.reduce((t, e) => t + n(e.dr), 0)
+  // MISSING JV NUMBERS in the period (search and ledger left out): per prefix,
+  // every number not on a journal. From the FY start the series runs from 1,
+  // otherwise from the lowest number in the period.
+  const gaps = useMemo(() => {
+    const seen = new Map<string, Set<number>>()
+    for (const e of entries) {
+      const m = /^(.*?)(\d+)$/.exec(String(e.code || e.vch_no || '').trim())
+      if (!m) continue
+      if (!seen.has(m[1])) seen.set(m[1], new Set())
+      seen.get(m[1])!.add(Number(m[2]))
+    }
+    const fromOne = from <= fyStart()
+    const out: { prefix: string; first: number; last: number; missing: number[] }[] = []
+    for (const [prefix, nums] of seen) {
+      const all = [...nums].sort((a, b) => a - b)
+      const first = fromOne ? 1 : all[0]
+      const last = all[all.length - 1]
+      // shortcut: a stray huge number (typo) is not walked, over 5000 wide is skipped.
+      if (last - first > 5000) continue
+      const missing: number[] = []
+      for (let i = first; i <= last; i++) if (!nums.has(i)) missing.push(i)
+      out.push({ prefix, first, last, missing })
+    }
+    return out.sort((a, b) => b.missing.length - a.missing.length)
+  }, [entries, from])
+  const missingCount = gaps.reduce((t, g) => t + g.missing.length, 0)
   // ↑ ↓ pick a journal, Enter opens it.
   const { sel, setSel } = useRowKeys(rows.length, (i) => onOpen(rows[i]), { resetOn: [q, ledger, from, to] })
   useEffect(() => {
@@ -178,6 +205,48 @@ export function JournalRegister({
             </button>
           )}
         </label>
+        <Popover>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              title="Numbers missing from the journal series in this period"
+              className={cn(
+                'flex h-10 items-center gap-1.5 rounded-[4px] border px-3 text-[12px] font-extrabold',
+                missingCount ? 'border-[#F0D6D4] bg-[#FDF3F2] text-[#B3261E]' : 'border-[#BFE3CB] bg-[#E9F5EE] text-[#0B6B45]'
+              )}
+            >
+              Missing nos. <span className="tabular-nums">{missingCount}</span>
+            </button>
+          </PopoverTrigger>
+          <PopoverContent align="end" className="w-[420px] p-3">
+            <div className="text-[12.5px] font-extrabold text-[#0A1F17]">Missing journal numbers</div>
+            <div className="mb-2 text-[10.5px] font-semibold text-[#5A6B62]">
+              {formatDate(from)} to {formatDate(to)}
+              {from <= fyStart() ? ' · counted from 1' : ' · from the lowest number in these dates'}
+            </div>
+            {!gaps.length && <div className="text-[11.5px] text-[#5A6B62]">No numbered journals in this period.</div>}
+            {gaps.map((g) => (
+              <div key={g.prefix} className="mb-2 last:mb-0">
+                <div className="text-[11.5px] font-extrabold text-[#33473E]">
+                  {g.prefix}
+                  {g.first} – {g.prefix}
+                  {g.last} ·{' '}
+                  <span className={g.missing.length ? 'text-[#B3261E]' : 'text-[#0B6B45]'}>{g.missing.length ? `${g.missing.length} missing` : 'none missing'}</span>
+                </div>
+                {g.missing.length > 0 && (
+                  <div className="mt-1 flex max-h-[260px] flex-wrap gap-1 overflow-auto">
+                    {g.missing.map((x) => (
+                      <span key={x} className="rounded-[3px] border border-[#F0D6D4] bg-[#FDF3F2] px-1.5 text-[10.5px] font-bold tabular-nums text-[#B3261E]">
+                        {g.prefix}
+                        {x}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </PopoverContent>
+        </Popover>
         <button
           type="button"
           onClick={() => void download()}
