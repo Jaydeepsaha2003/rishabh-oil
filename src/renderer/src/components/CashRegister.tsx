@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
-import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, CheckCircle2, ChevronRight, FileSpreadsheet, Landmark, Link2, Pencil, Plus, Scale, Search, Split, Trash2, Wallet, X } from 'lucide-react'
+import { ArrowDownLeft, ArrowLeftRight, ArrowRight, ArrowUpRight, CheckCircle2, ChevronRight, FileSpreadsheet, Landmark, Link2, Pencil, Plus, Scale, Search, Split, Trash2, Wallet, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -177,6 +177,22 @@ export function CashRegister({
     return m
   }, [rows])
   // The rows as drawn: grouped puts each payment under its receipt when that receipt is shown too.
+  // Receipts whose payments are opened out; the rest show folded (one row each).
+  const [unfolded, setUnfolded] = useState<Set<number>>(new Set())
+  const kidCount = useMemo(() => {
+    const ids = new Set(shown.map((r) => n(r.id)))
+    const m = new Map<number, number>()
+    for (const r of shown) if (r.side === 'cr' && ids.has(n(r.against_cash_id))) m.set(n(r.against_cash_id), (m.get(n(r.against_cash_id)) || 0) + 1)
+    return m
+  }, [shown])
+  const toggleFold = (id: number): void =>
+    setUnfolded((p) => {
+      const s = new Set(p)
+      if (s.has(id)) s.delete(id)
+      else s.add(id)
+      return s
+    })
+  const allOpen = kidCount.size > 0 && [...kidCount.keys()].every((k) => unfolded.has(k))
   const view = useMemo((): { r: Row; child: boolean }[] => {
     if (!grouped) return shown.map((r) => ({ r, child: false }))
     const ids = new Set(shown.map((r) => n(r.id)))
@@ -187,10 +203,10 @@ export function CashRegister({
     for (const r of shown) {
       if (isKid(r)) continue
       out.push({ r, child: false })
-      for (const k of kids.get(n(r.id)) || []) out.push({ r: k, child: true })
+      if (unfolded.has(n(r.id))) for (const k of kids.get(n(r.id)) || []) out.push({ r: k, child: true })
     }
     return out
-  }, [shown, grouped])
+  }, [shown, grouped, unfolded])
   const tIn = shown.reduce((t, r) => t + (r.side === 'dr' ? n(r.amount) : 0), 0)
   const tOut = shown.reduce((t, r) => t + (r.side === 'cr' ? n(r.amount) : 0), 0)
   const opening = n(data?.opening)
@@ -429,6 +445,16 @@ export function CashRegister({
           >
             <Split className="h-3.5 w-3.5" /> {grouped ? 'Grouped by receipt' : 'Date order'}
           </button>
+          {grouped && kidCount.size > 0 && (
+            <button
+              type="button"
+              onClick={() => setUnfolded(allOpen ? new Set() : new Set(kidCount.keys()))}
+              className="flex h-8 items-center gap-1 rounded-[8px] border border-[#DCE6DC] bg-white px-2.5 text-[11.5px] font-bold text-[#33473E] hover:border-[#9FC2AC]"
+            >
+              <ChevronRight className="h-3.5 w-3.5 transition-transform" style={{ transform: allOpen ? 'rotate(90deg)' : undefined }} />
+              {allOpen ? 'Collapse all' : 'Expand all'}
+            </button>
+          )}
           {/* The period */}
           <div className="flex flex-wrap items-center gap-1.5">
             {QUICK.map((x) => (
@@ -446,9 +472,12 @@ export function CashRegister({
               </button>
             ))}
             <span className="mx-1 h-5 w-px bg-[#DCE6DC]" />
-            <DatePicker value={from} onChange={(v) => setFrom(v || '')} className="h-8 w-[132px]" />
-            <span className="text-[11px] font-bold text-[#7A8C82]">to</span>
-            <DatePicker value={to} onChange={(v) => setTo(v || '')} className="h-8 w-[132px]" />
+            {/* One From → To pill instead of two loose boxes. */}
+            <div className="flex h-8 items-center rounded-[8px] border border-[#DCE6DC] bg-white p-0.5 focus-within:border-[#0B6B45]">
+              <DatePicker value={from} onChange={(v) => setFrom(v || '')} className="h-7 w-[124px] rounded-[6px] border-0 bg-transparent px-2 text-[12px] font-bold tabular-nums text-[#0A1F17] shadow-none hover:bg-[#EEF5EE] [&>svg]:mr-1.5 [&>svg]:text-[#0B6B45] [&>svg]:opacity-100" />
+              <ArrowRight className="mx-0.5 h-3.5 w-3.5 flex-none text-[#9AAAA0]" />
+              <DatePicker value={to} onChange={(v) => setTo(v || '')} className="h-7 w-[124px] rounded-[6px] border-0 bg-transparent px-2 text-[12px] font-bold tabular-nums text-[#0A1F17] shadow-none hover:bg-[#EEF5EE] [&>svg]:mr-1.5 [&>svg]:text-[#0B6B45] [&>svg]:opacity-100" />
+            </div>
           </div>
           <span className="flex-1" />
           <label className="flex h-8 w-[280px] items-center gap-2 rounded-[6px] border border-[#DCE6DC] bg-white px-2.5 focus-within:border-[#0B6B45]">
@@ -623,8 +652,24 @@ export function CashRegister({
                     </span>
                     <span className="min-w-0">
                       {/* No ledger: the party typed by hand leads the row. */}
-                      <span className="block truncate font-extrabold text-[#0A1F17]" title={String(r.party || r.party_name || '')}>
-                        {r.party || r.party_name}
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate font-extrabold text-[#0A1F17]" title={String(r.party || r.party_name || '')}>
+                          {r.party || r.party_name}
+                        </span>
+                        {grouped && !child && kidCount.has(id) && (
+                          <button
+                            type="button"
+                            onClick={() => toggleFold(id)}
+                            title={unfolded.has(id) ? 'Fold the payments made out of this receipt' : 'Show the payments made out of this receipt'}
+                            className={cn(
+                              'flex h-5 flex-none items-center gap-0.5 rounded-full border pl-1 pr-1.5 text-[10px] font-extrabold',
+                              unfolded.has(id) ? 'border-[#0B6B45] bg-[#0B6B45] text-white' : 'border-[#BFDCC9] bg-[#EEF7F0] text-[#0B6B45] hover:bg-[#E0F0E5]'
+                            )}
+                          >
+                            <ChevronRight className="h-3 w-3 transition-transform" style={{ transform: unfolded.has(id) ? 'rotate(90deg)' : undefined }} />
+                            {kidCount.get(id)} payment{kidCount.get(id) === 1 ? '' : 's'}
+                          </button>
+                        )}
                       </span>
                       {!!r.party && !!r.party_name && (
                         <span className="block truncate text-[11px] font-semibold text-[#5A6B62]" title={`Party: ${String(r.party_name)}`}>
