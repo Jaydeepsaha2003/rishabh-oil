@@ -251,7 +251,7 @@ export interface Api {
     ledgerMap: (companyId?: number) => Promise<Row[]>
     renameLedger: (id: number, name: string, companyId?: number) => Promise<{ id: number; from: string; to: string }>
     mergePreview: (fromId: number, intoId: number, companyId?: number) => Promise<Row>
-    mergeLedgers: (fromId: number, intoId: number, keepName?: string, keep?: number[], companyId?: number) => Promise<{ id: number; name: string; lines: number; removed: boolean }>
+    mergeLedgers: (fromId: number, intoId: number, keepName?: string, keep?: number[], companyId?: number, crossSideOk?: boolean) => Promise<{ id: number; name: string; lines: number; removed: boolean }>
     mapLedger: (postsAs: string, useName: string, note?: string) => Promise<{ id: number }>
     unmapLedger: (id: number) => Promise<{ id: number }>
     releasePreview: (id: number) => Promise<Row>

@@ -34,6 +34,9 @@ export function LedgerMergeDialog({
   const [q, setQ] = useState('')
   const [into, setInto] = useState<Row | null>(null)
   const [pv, setPv] = useState<Row | null>(null)
+  // Admin override of the customer/supplier refusal — asked again for each preview.
+  const [crossOk, setCrossOk] = useState(false)
+  useEffect(() => setCrossOk(false), [pv])
   const [keep, setKeep] = useState<'into' | 'from' | 'custom'>('into')
   const [custom, setCustom] = useState('')
   const [busy, setBusy] = useState(false)
@@ -101,7 +104,7 @@ export function LedgerMergeDialog({
     }
   }
   const merge = async (): Promise<void> => {
-    if (!from || !into || !pv || pv.blocked) return
+    if (!from || !into || !pv || (pv.blocked && !crossOk)) return
     const lines = ((pv.companies as Row[]) || []).reduce((t, x) => t + Number(x.lines || 0), 0)
     if (
       !window.confirm(
@@ -111,7 +114,7 @@ export function LedgerMergeDialog({
       return
     setBusy(true)
     try {
-      const r = await window.api.journal.mergeLedgers(from.id, Number(into.id), keepName, [...kept], companyId)
+      const r = await window.api.journal.mergeLedgers(from.id, Number(into.id), keepName, [...kept], companyId, !!pv.blocked && crossOk)
       toast.success(`Merged in ${coName} — ${r.lines} line(s) now on ${r.name}${r.removed ? '' : `; ${from.name} stays for the other company`}`)
       onDone?.()
       onClose()
@@ -174,9 +177,21 @@ export function LedgerMergeDialog({
           {into && !pv && <p className="text-muted-foreground">Reading what would move…</p>}
           {pv && (
             <>
-              {pv.blocked ? (
-                <p className="rounded-md bg-rose-50 px-3 py-2 font-medium text-rose-800">{String(pv.blocked)}</p>
-              ) : (
+              {pv.blocked && (
+                <div className="rounded-md bg-rose-50 px-3 py-2 text-rose-800">
+                  <p className="font-medium">{String(pv.blocked)}</p>
+                  {!!pv.cross_side && (
+                    <label className="mt-2 flex cursor-pointer items-start gap-2 text-[12px] font-semibold">
+                      <input type="checkbox" checked={crossOk} onChange={(e) => setCrossOk(e.target.checked)} className="mt-0.5" />
+                      <span>
+                        This party is really only one side (e.g. a Tally ledger under a supplier group holding a customer&apos;s money) — merge anyway. Everything lands on the kept
+                        ledger and its group.
+                      </span>
+                    </label>
+                  )}
+                </div>
+              )}
+              {pv.blocked && !crossOk ? null : (
                 <div className="rounded-md border">
                   <div className="border-b bg-[#F4F7F3] px-3 py-1.5 text-[11px] font-bold uppercase tracking-wide text-muted-foreground">
                     Moves from {from?.name} — {coName} only
@@ -312,7 +327,7 @@ export function LedgerMergeDialog({
                 </div>
               )}
 
-              {!pv.blocked && (
+              {(!pv.blocked || crossOk) && (
                 <div className="grid gap-1.5">
                   <span className="text-[11px] font-bold uppercase tracking-wide text-muted-foreground">The one ledger is named</span>
                   {(
@@ -345,7 +360,7 @@ export function LedgerMergeDialog({
           <Button variant="outline" onClick={onClose} disabled={busy}>
             Close
           </Button>
-          <Button onClick={() => void merge()} disabled={busy || !pv || !!pv.blocked || !keepName || unresolved > 0} title={unresolved ? 'Resolve the same-money pairs first' : undefined}>
+          <Button onClick={() => void merge()} disabled={busy || !pv || (!!pv.blocked && !crossOk) || !keepName || unresolved > 0} title={unresolved ? 'Resolve the same-money pairs first' : undefined}>
             {busy ? 'Merging…' : 'Merge'}
           </Button>
         </DialogFooter>

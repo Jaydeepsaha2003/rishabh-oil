@@ -113,6 +113,10 @@ export async function previewLedgerMerge(fromId: number, intoId: number, company
     from,
     into,
     blocked,
+    // The only refusal is customer-vs-supplier: an admin may override it for a
+    // party that is really one side only (Shivam: a supplier-group Tally ledger
+    // holding a customer's receipts).
+    cross_side: !!blocked,
     copies: copies.rows.map((r) => ({ ...(r as unknown as Row) })),
     groups_differ: clean(from.acc_group) !== clean(into.acc_group),
     companies: per.rows.map((r) => ({ ...(r as unknown as Row) })),
@@ -134,11 +138,13 @@ export async function mergeLedgers(
   // Tally copies the desk has looked at and says are real, separate entries.
   keep: number[] = [],
   // Only this company's books (see COMPANY BY COMPANY above); none = all.
-  companyId?: number
+  companyId?: number,
+  // The admin has said this party is one side only: merge across customer/supplier.
+  crossSideOk = false
 ): Promise<{ id: number; name: string; lines: number; removed: boolean }> {
   const scope = n(companyId)
   const pv = await previewLedgerMerge(fromId, intoId, scope || undefined)
-  if (pv.blocked) throw new Error(String(pv.blocked))
+  if (pv.blocked && !(crossSideOk && pv.cross_side)) throw new Error(String(pv.blocked))
   // No merge that leaves the same money on the ledger twice.
   const kept = new Set(keep.map(Number))
   const open = (pv.copies as Row[]).filter((x) => !kept.has(n(x.copy_id)))

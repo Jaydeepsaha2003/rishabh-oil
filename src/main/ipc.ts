@@ -1151,10 +1151,10 @@ export function registerIpc(): void {
     const { previewLedgerMerge } = await import('./ledgerMerge')
     return previewLedgerMerge(Number(fromId), Number(intoId), Number(companyId) || undefined)
   })
-  handle('journal:mergeLedgers', async (_e, { fromId, intoId, keepName, keep, companyId }: { fromId: number; intoId: number; keepName?: string; keep?: number[]; companyId?: number }) => {
+  handle('journal:mergeLedgers', async (_e, { fromId, intoId, keepName, keep, companyId, crossSideOk }: { fromId: number; intoId: number; keepName?: string; keep?: number[]; companyId?: number; crossSideOk?: boolean }) => {
     await assertAdmin('Merging ledgers')
     const { mergeLedgers } = await import('./ledgerMerge')
-    return mergeLedgers(Number(fromId), Number(intoId), keepName, Array.isArray(keep) ? keep.map(Number) : [], Number(companyId) || undefined)
+    return mergeLedgers(Number(fromId), Number(intoId), keepName, Array.isArray(keep) ? keep.map(Number) : [], Number(companyId) || undefined, crossSideOk === true)
   })
   handle('journal:renameLedger', (_e, { id, name, companyId }: { id: number; name: string; companyId?: number }) =>
     renameLedger(id, name, companyId)

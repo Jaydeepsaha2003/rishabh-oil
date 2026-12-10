@@ -357,8 +357,8 @@ const api = {
     renameLedger: (id: number, name: string, companyId?: number): Promise<{ id: number; from: string; to: string }> =>
       ipcRenderer.invoke('journal:renameLedger', { id, name, companyId }),
     mergePreview: (fromId: number, intoId: number, companyId?: number): Promise<Row> => ipcRenderer.invoke('journal:mergePreview', { fromId, intoId, companyId }),
-    mergeLedgers: (fromId: number, intoId: number, keepName?: string, keep?: number[], companyId?: number): Promise<{ id: number; name: string; lines: number; removed: boolean }> =>
-      ipcRenderer.invoke('journal:mergeLedgers', { fromId, intoId, keepName, keep, companyId }),
+    mergeLedgers: (fromId: number, intoId: number, keepName?: string, keep?: number[], companyId?: number, crossSideOk?: boolean): Promise<{ id: number; name: string; lines: number; removed: boolean }> =>
+      ipcRenderer.invoke('journal:mergeLedgers', { fromId, intoId, keepName, keep, companyId, crossSideOk }),
     mapLedger: (postsAs: string, useName: string, note?: string): Promise<{ id: number }> =>
       ipcRenderer.invoke('journal:mapLedger', { postsAs, useName, note }),
     unmapLedger: (id: number): Promise<{ id: number }> => ipcRenderer.invoke('journal:unmapLedger', { id }),
