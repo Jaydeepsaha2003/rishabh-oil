@@ -371,7 +371,7 @@ export function CashRegister({
     }
   }
 
-  const GRID = '28px 100px minmax(180px,1.4fr) minmax(140px,1fr) 136px 132px 70px minmax(96px,.6fr) 170px 168px'
+  const GRID = '28px 100px minmax(180px,1.4fr) minmax(140px,1fr) 136px 132px 70px minmax(96px,.6fr) 170px 112px'
   const tab = (on: boolean): string =>
     cn('flex h-8 items-center gap-1.5 rounded-[6px] px-3 text-[12px] font-extrabold transition-colors', on ? 'bg-[#0B3D2E] text-white shadow-sm' : 'text-[#33473E] hover:bg-[#EEF4EC]')
   const pill = (on: boolean): string => cn('rounded-[5px] px-1.5 text-[10.5px] font-extrabold tabular-nums', on ? 'bg-white/15 text-[#C7F03F]' : 'bg-[#EEF3EC] text-[#5A6B62]')
@@ -755,14 +755,22 @@ export function CashRegister({
                         type="button"
                         onClick={() => setPayFor(id)}
                         title={`Payments out of this receipt · ${formatINR(n(r.paid_total))} paid · ${formatINR(n(r.left_total))} left`}
+                        aria-label="Payments out of this receipt"
                         className={cn(
-                          'mr-1 flex h-6 items-center gap-1 rounded-[4px] border px-2 text-[10.5px] font-extrabold',
+                          'relative mr-1 flex h-7 w-7 items-center justify-center rounded-[6px] border',
                           n(r.left_total) > 0.004 ? 'border-[#F0C2BE] bg-[#FDF3F2] text-[#B3261E] hover:bg-[#FBE5E3]' : 'border-[#BFDCC9] bg-[#EEF7F0] text-[#0B6B45]'
                         )}
                       >
-                        <ArrowLeftRight className="h-3 w-3" /> Payments
+                        <ArrowLeftRight className="h-3.5 w-3.5" />
                         {(r.payments as Row[]).length > 0 && (
-                          <span className="ml-0.5 min-w-[16px] rounded-full bg-current/10 px-1 text-center leading-[16px] ring-1 ring-current/25">{(r.payments as Row[]).length}</span>
+                          <span
+                            className={cn(
+                              'absolute -right-1.5 -top-1.5 min-w-[16px] rounded-full px-1 text-center text-[9.5px] font-extrabold leading-[16px] text-white ring-2 ring-white',
+                              n(r.left_total) > 0.004 ? 'bg-[#B3261E]' : 'bg-[#0B6B45]'
+                            )}
+                          >
+                            {(r.payments as Row[]).length}
+                          </span>
                         )}
                       </button>
                     )}
