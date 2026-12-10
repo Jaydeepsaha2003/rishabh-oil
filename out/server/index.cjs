@@ -36612,6 +36612,10 @@ async function previewLedgerMerge(fromId, intoId, companyId) {
     from,
     into,
     blocked,
+    // The only refusal is customer-vs-supplier: an admin may override it for a
+    // party that is really one side only (Shivam: a supplier-group Tally ledger
+    // holding a customer's receipts).
+    cross_side: !!blocked,
     copies: copies.rows.map((r) => ({ ...r })),
     groups_differ: clean5(from.acc_group) !== clean5(into.acc_group),
     companies: per.rows.map((r) => ({ ...r })),
@@ -36621,10 +36625,10 @@ async function previewLedgerMerge(fromId, intoId, companyId) {
     company_id: scope2 || null
   };
 }
-async function mergeLedgers(fromId, intoId, keepName, keep = [], companyId) {
+async function mergeLedgers(fromId, intoId, keepName, keep = [], companyId, crossSideOk = false) {
   const scope2 = n56(companyId);
   const pv = await previewLedgerMerge(fromId, intoId, scope2 || void 0);
-  if (pv.blocked) throw new Error(String(pv.blocked));
+  if (pv.blocked && !(crossSideOk && pv.cross_side)) throw new Error(String(pv.blocked));
   const kept = new Set(keep.map(Number));
   const open = pv.copies.filter((x) => !kept.has(n56(x.copy_id)));
   if (open.length) {
@@ -49170,10 +49174,10 @@ function registerIpc() {
     const { previewLedgerMerge: previewLedgerMerge2 } = await Promise.resolve().then(() => (init_ledgerMerge(), ledgerMerge_exports));
     return previewLedgerMerge2(Number(fromId), Number(intoId), Number(companyId) || void 0);
   });
-  handle("journal:mergeLedgers", async (_e, { fromId, intoId, keepName, keep, companyId }) => {
+  handle("journal:mergeLedgers", async (_e, { fromId, intoId, keepName, keep, companyId, crossSideOk }) => {
     await assertAdmin("Merging ledgers");
     const { mergeLedgers: mergeLedgers2 } = await Promise.resolve().then(() => (init_ledgerMerge(), ledgerMerge_exports));
-    return mergeLedgers2(Number(fromId), Number(intoId), keepName, Array.isArray(keep) ? keep.map(Number) : [], Number(companyId) || void 0);
+    return mergeLedgers2(Number(fromId), Number(intoId), keepName, Array.isArray(keep) ? keep.map(Number) : [], Number(companyId) || void 0, crossSideOk === true);
   });
   handle(
     "journal:renameLedger",
