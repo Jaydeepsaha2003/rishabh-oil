@@ -111,6 +111,10 @@ export function CashRegister({
   const [payFor, setPayFor] = useState<number | null>(null)
   // All, or only cash in (Dr) / cash out (Cr).
   const [side, setSide] = useState<'all' | 'dr' | 'cr'>('all')
+  // GROUPED: each cash receipt with the payments (tokens) made out of it right
+  // under it — one payment or many. Off = plain date order.
+  const [grouped, setGrouped] = useState(() => localStorage.getItem('cashreg.grouped') !== '0')
+  useEffect(() => localStorage.setItem('cashreg.grouped', grouped ? '1' : '0'), [grouped])
   // WHERE FROM · WHERE TO: cash in and cash out added up by party / area.
   const [whereOpen, setWhereOpen] = useState(false)
   const colF = useColFilterStore()
@@ -159,6 +163,34 @@ export function CashRegister({
     { key: 'bal', get: (r) => formatINR(Math.abs(balAfter.get(n(r.id)) || 0)), sort: 'num' }
   ])
   const shown = cf.rows
+  // What is left of its receipt after each payment made out of it, in date order over every row.
+  const leftAfter = useMemo(() => {
+    const m = new Map<number, number>()
+    const left = new Map<number, number>()
+    for (const r of rows) if (r.side === 'dr') left.set(n(r.id), n(r.amount))
+    for (const r of rows) {
+      const p = n(r.against_cash_id)
+      if (r.side !== 'cr' || !left.has(p)) continue
+      left.set(p, r2(left.get(p)! - n(r.amount)))
+      m.set(n(r.id), left.get(p)!)
+    }
+    return m
+  }, [rows])
+  // The rows as drawn: grouped puts each payment under its receipt when that receipt is shown too.
+  const view = useMemo((): { r: Row; child: boolean }[] => {
+    if (!grouped) return shown.map((r) => ({ r, child: false }))
+    const ids = new Set(shown.map((r) => n(r.id)))
+    const isKid = (r: Row): boolean => r.side === 'cr' && ids.has(n(r.against_cash_id))
+    const kids = new Map<number, Row[]>()
+    for (const r of shown) if (isKid(r)) kids.set(n(r.against_cash_id), [...(kids.get(n(r.against_cash_id)) || []), r])
+    const out: { r: Row; child: boolean }[] = []
+    for (const r of shown) {
+      if (isKid(r)) continue
+      out.push({ r, child: false })
+      for (const k of kids.get(n(r.id)) || []) out.push({ r: k, child: true })
+    }
+    return out
+  }, [shown, grouped])
   const tIn = shown.reduce((t, r) => t + (r.side === 'dr' ? n(r.amount) : 0), 0)
   const tOut = shown.reduce((t, r) => t + (r.side === 'cr' ? n(r.amount) : 0), 0)
   const opening = n(data?.opening)
@@ -323,7 +355,7 @@ export function CashRegister({
     }
   }
 
-  const GRID = '28px 108px minmax(190px,1.3fr) minmax(170px,1.1fr) 136px 136px 100px minmax(180px,1fr) 156px 150px'
+  const GRID = '28px 100px minmax(180px,1.4fr) minmax(140px,1fr) 136px 132px 70px minmax(96px,.6fr) 170px 168px'
   const tab = (on: boolean): string =>
     cn('flex h-8 items-center gap-1.5 rounded-[6px] px-3 text-[12px] font-extrabold transition-colors', on ? 'bg-[#0B3D2E] text-white shadow-sm' : 'text-[#33473E] hover:bg-[#EEF4EC]')
   const pill = (on: boolean): string => cn('rounded-[5px] px-1.5 text-[10.5px] font-extrabold tabular-nums', on ? 'bg-white/15 text-[#C7F03F]' : 'bg-[#EEF3EC] text-[#5A6B62]')
@@ -386,6 +418,17 @@ export function CashRegister({
               <ArrowUpRight className="h-3.5 w-3.5" /> Cash out <span className={pill(side === 'cr')}>{countOut}</span>
             </button>
           </div>
+          <button
+            type="button"
+            onClick={() => setGrouped((g) => !g)}
+            title={grouped ? 'Payments are shown under the receipt they were paid out of — click for plain date order' : 'Show each payment under the receipt it was paid out of'}
+            className={cn(
+              'flex h-8 items-center gap-1.5 rounded-[8px] border px-2.5 text-[11.5px] font-bold',
+              grouped ? 'border-[#0B6B45] bg-[#E9F5EE] text-[#0B6B45]' : 'border-[#DCE6DC] bg-white text-[#33473E] hover:border-[#9FC2AC]'
+            )}
+          >
+            <Split className="h-3.5 w-3.5" /> {grouped ? 'Grouped by receipt' : 'Date order'}
+          </button>
           {/* The period */}
           <div className="flex flex-wrap items-center gap-1.5">
             {QUICK.map((x) => (
@@ -434,7 +477,9 @@ export function CashRegister({
             </span>
             <div className="min-w-0">
               <div className={cn(cap, x.k.startsWith('Closing') && '!text-[#9FC2AC]')}>{x.k}</div>
-              <div className={cn('truncate text-[20px] font-extrabold tabular-nums tracking-[-0.02em]', x.tone)}>{x.v}</div>
+              <div className={cn('whitespace-nowrap text-[clamp(15px,1.35vw,20px)] font-extrabold tabular-nums tracking-[-0.02em]', x.tone)} title={x.v}>
+                {x.v}
+              </div>
               <div className={cn('text-[10.5px] font-semibold', x.k.startsWith('Closing') ? 'text-[#9FC2AC]' : 'text-[#7A8C82]')}>{x.sub}</div>
             </div>
           </div>
@@ -497,8 +542,8 @@ export function CashRegister({
 
       {/* THE REGISTER — takes the rest of the panel; the head stays put while it scrolls. */}
       <div className="flex min-h-[320px] flex-1 flex-col overflow-auto rounded-[12px] border border-[#DCE6DC] bg-white">
-        <div className="flex flex-1 flex-col" style={{ minWidth: 1180 }}>
-          <div className="sticky top-0 z-10 grid items-center bg-[#0B3D2E] text-[9.5px] font-extrabold uppercase tracking-[.1em] text-[#DCEFE4]" style={{ gridTemplateColumns: GRID, minHeight: 42 }}>
+        <div className="flex flex-1 flex-col" style={{ minWidth: 1160 }}>
+          <div className="min-w-max sticky top-0 z-10 grid items-center bg-[#0B3D2E] text-[9.5px] font-extrabold uppercase tracking-[.1em] text-[#DCEFE4]" style={{ gridTemplateColumns: GRID, minHeight: 42 }}>
             <span />
             <span className="px-2">{cf.head('date', 'Date', { onDark: true })}</span>
             <span className="flex items-center gap-3 px-2">
@@ -534,7 +579,7 @@ export function CashRegister({
             </div>
           )}
           {data && rows.length > 0 && !shown.length && <div className="py-10 text-center text-[12.5px] font-semibold text-[#5A6B62]">No entry matches the search, the Dr / Cr choice or the column filters.</div>}
-          {shown.map((r, i) => {
+          {view.map(({ r, child }, i) => {
             const id = n(r.id)
             const parts = r.splits as Row[]
             const links = r.links as Row[]
@@ -545,7 +590,13 @@ export function CashRegister({
             return (
               <Fragment key={id}>
                 <div
-                  className={cn('group grid items-center border-b border-[#EEF3EE] bg-white text-[12.5px] hover:bg-[#F7FBF4]', i % 2 && 'bg-[#FCFDFB]', isOpen && '!bg-[#F3FBE2]')}
+                  className={cn(
+                    'group grid min-w-max items-center border-b border-[#EEF3EE] bg-white text-[12.5px] hover:bg-[#F7FBF4]',
+                    !grouped && i % 2 && 'bg-[#FCFDFB]',
+                    child && '!bg-[#FBF8F7] shadow-[inset_3px_0_0_#E8B4AE]',
+                    grouped && !child && r.side === 'dr' && 'shadow-[inset_3px_0_0_#0B6B45]',
+                    isOpen && '!bg-[#F3FBE2]'
+                  )}
                   style={{ gridTemplateColumns: GRID, minHeight: 44 }}
                 >
                   <button
@@ -565,7 +616,8 @@ export function CashRegister({
                     <ChevronRight className="h-3.5 w-3.5 transition-transform" style={{ transform: isOpen ? 'rotate(90deg)' : undefined }} />
                   </button>
                   <span className="px-2 font-bold tabular-nums text-[#0A1F17]">{formatDate(String(r.entry_date))}</span>
-                  <span className="flex min-w-0 items-center gap-2 px-2">
+                  <span className={cn('flex min-w-0 items-center gap-2 px-2', child && 'pl-6')}>
+                    {child && <span className="-ml-3 h-4 w-3 flex-none rounded-bl-[4px] border-b-2 border-l-2 border-[#E8B4AE]" />}
                     <span className={cn('flex h-5 w-5 flex-none items-center justify-center rounded-full', r.side === 'dr' ? 'bg-[#E6F5EC] text-[#0B6B45]' : 'bg-[#FDECEA] text-[#B3261E]')}>
                       {r.side === 'dr' ? <ArrowDownLeft className="h-3 w-3" /> : <ArrowUpRight className="h-3 w-3" />}
                     </span>
@@ -579,7 +631,7 @@ export function CashRegister({
                           {String(r.party_name)}
                         </span>
                       )}
-                      {!!r.against && (
+                      {!!r.against && !child && (
                         <span
                           className="mt-0.5 inline-block max-w-full truncate rounded-[3px] border border-[#C6DAF0] bg-[#F4F8FD] px-1.5 text-[10px] font-bold text-[#1B4E82]"
                           title={`Paid ${r.against.part ? `against ${String(r.against.part)}'s part of` : 'out of'} the cash received on ${formatDate(String(r.against.entry_date))} from ${String(r.against.from || '')}`}
@@ -594,6 +646,19 @@ export function CashRegister({
                   </span>
                   <span className="px-2 text-right font-bold tabular-nums text-[#0B6B45]" data-sum={r.side === 'dr' ? n(r.amount) : 0} data-sum-col="cash:dr" data-sum-label="Debit">
                     {r.side === 'dr' ? formatINR(n(r.amount)) : ''}
+                    {r.side === 'dr' && n(r.paid_total) > 0.004 && (
+                      <span className="mt-1 block" title={`${formatINR(n(r.paid_total))} paid out · ${formatINR(n(r.left_total))} left in hand`}>
+                        <span className="ml-auto block h-[3px] w-[104px] overflow-hidden rounded-full bg-[#F3DEDB]">
+                          <span
+                            className={cn('block h-full rounded-full', n(r.left_total) > 0.004 ? 'bg-[#E0705F]' : 'bg-[#0B6B45]')}
+                            style={{ width: `${Math.min(100, (n(r.paid_total) / Math.max(n(r.amount), 1)) * 100)}%` }}
+                          />
+                        </span>
+                        <span className={cn('mt-0.5 block whitespace-nowrap text-[10px] font-bold', n(r.left_total) > 0.004 ? 'text-[#B3261E]' : 'text-[#0B6B45]')}>
+                          {n(r.left_total) > 0.004 ? `${formatINR(n(r.left_total))} left` : 'all paid out'}
+                        </span>
+                      </span>
+                    )}
                   </span>
                   <span className="px-2 text-right font-bold tabular-nums text-[#B3261E]" data-sum={r.side === 'cr' ? n(r.amount) : 0} data-sum-col="cash:cr" data-sum-label="Credit">
                     {r.side === 'cr' ? formatINR(n(r.amount)) : ''}
@@ -632,7 +697,13 @@ export function CashRegister({
                     )}
                     {!links.length && !rights.edit && <span className="text-[11px] text-[#B7CDBF]">—</span>}
                   </span>
-                  <span className={cn('px-2 text-right font-extrabold tabular-nums', bal >= 0 ? 'text-[#0A1F17]' : 'text-[#B3261E]')}>{drcr(bal)}</span>
+                  {child && leftAfter.has(id) ? (
+                    <span className="whitespace-nowrap px-2 text-right text-[11.5px] font-bold tabular-nums text-[#8A5300]" title="What is left of the receipt after this payment">
+                      {leftAfter.get(id)! > 0.004 ? `${formatINR(leftAfter.get(id)!)} left` : 'receipt cleared'}
+                    </span>
+                  ) : (
+                    <span className={cn('whitespace-nowrap px-2 text-right font-extrabold tabular-nums', bal >= 0 ? 'text-[#0A1F17]' : 'text-[#B3261E]')}>{drcr(bal)}</span>
+                  )}
                   <span className="sticky right-0 flex items-center justify-end gap-0.5 self-stretch bg-inherit px-2 shadow-[-6px_0_8px_-6px_rgba(10,31,23,.18)]">
                     {r.side === 'dr' && (
                       <button
@@ -645,7 +716,9 @@ export function CashRegister({
                         )}
                       >
                         <ArrowLeftRight className="h-3 w-3" /> Payments
-                        {(r.payments as Row[]).length > 0 && <span className="rounded-[3px] bg-white/70 px-1">{(r.payments as Row[]).length}</span>}
+                        {(r.payments as Row[]).length > 0 && (
+                          <span className="ml-0.5 min-w-[16px] rounded-full bg-current/10 px-1 text-center leading-[16px] ring-1 ring-current/25">{(r.payments as Row[]).length}</span>
+                        )}
                       </button>
                     )}
                     {rights.edit && (
@@ -739,7 +812,7 @@ export function CashRegister({
             )
           })}
           {shown.length > 0 && (
-            <div className="grid items-center bg-[#F3F8F2] text-[12.5px] font-extrabold" style={{ gridTemplateColumns: GRID, minHeight: 40 }}>
+            <div className="min-w-max grid items-center bg-[#F3F8F2] text-[12.5px] font-extrabold" style={{ gridTemplateColumns: GRID, minHeight: 40 }}>
               <span />
               <span className="col-span-3 px-2 text-[#0A1F17]">
                 Total · {shown.length} {shown.length === 1 ? 'entry' : 'entries'}
@@ -749,7 +822,7 @@ export function CashRegister({
               <span className="px-2 text-right tabular-nums text-[#B3261E]">{formatINR(tOut)}</span>
               <span />
               <span />
-              <span className="px-2 text-right tabular-nums text-[#0A1F17]">{drcr(closing)}</span>
+              <span className="whitespace-nowrap px-2 text-right tabular-nums text-[#0A1F17]">{drcr(closing)}</span>
               <span />
             </div>
           )}
