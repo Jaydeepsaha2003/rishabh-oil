@@ -1473,6 +1473,7 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
     const map = new Map<string, { label: string; cells: Record<string, Cell>; total: number }>()
     const totals: Record<string, number> = {}
     let grand = 0
+    const seenLorry = new Set<string>()
     for (const t of moveTankers) {
       if (!inCategory(t)) continue
       const created = dstr(t.created_at)
@@ -1489,7 +1490,11 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
       const row = map.get(key)!
       const cell = (row.cells[stage] ??= { count: 0, qty: 0, items: [] })
       // A shared lorry's parts are one tanker: counted once (its own line), qty from every part.
-      const one = !Number(t.split_group) || Number(t.split_group) === Number(t.id) ? 1 : 0
+      // Counted once per lorry in each cell — whichever of its parts is here.
+      // Keying on the head part alone dropped a lorry whose head was at another stage.
+      const lorry = `${stage}|${Number(t.split_group) || `t${t.id}`}`
+      const one = seenLorry.has(`${key}|${lorry}`) ? 0 : 1
+      seenLorry.add(`${key}|${lorry}`)
       cell.count += one
       cell.qty += Number(t.loaded_qty) || Number(t.received_qty) || 0
       cell.items.push({

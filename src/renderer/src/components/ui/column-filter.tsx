@@ -67,7 +67,7 @@ export function ColumnFilter({
     setStaged(new Set(value.length ? value : options.map((o) => o.value)))
     setQuery('')
     // Let the popover mount before focusing, or the caret lands nowhere.
-    const t = window.setTimeout(() => searchRef.current?.focus(), 30)
+    const t = window.setTimeout(() => searchRef.current?.focus({ preventScroll: true }), 30)
     return () => window.clearTimeout(t)
   }, [open]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -147,7 +147,7 @@ export function ColumnFilter({
             <Filter className={cn('h-3 w-3', active && 'fill-current')} />
           </button>
         </PopoverTrigger>
-        <PopoverContent align={align} className={FILTER_PANEL_CLASS}>
+        <PopoverContent align={align} collisionPadding={8} className={FILTER_PANEL_CLASS}>
           <FilterPanelHeader label={label} onClose={() => setOpen(false)} />
           {onSort && (
             <div className="flex gap-1 border-b px-2 py-1.5">

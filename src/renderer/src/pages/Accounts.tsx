@@ -9523,6 +9523,34 @@ Delete ${doc}?`)) return
       setTfNoting(null)
     }
   }
+  // Every ticked line rejected with one reason — the single-line rule, line by line.
+  async function tfRejectPicked(): Promise<void> {
+    const rows = tfPickedRows.filter((r) => r.rejected_id == null)
+    if (!rows.length) return void toast.error('The ticked lines are already rejected')
+    const total = rows.reduce((t, r) => t + Math.abs(n(r.amount)), 0)
+    if (!window.confirm(`Reject ${rows.length} ticked line${rows.length === 1 ? '' : 's'} of ${formatINR(total)}? They leave Provisional and are never billed. Nothing is posted.`)) return
+    const reason = window.prompt(`Why are these ${rows.length} lines rejected?`)?.trim()
+    if (!reason) {
+      if (reason === '') toast.error('A reason is needed to reject')
+      return
+    }
+    const done: number[] = []
+    const failed: string[] = []
+    for (const r of rows) {
+      setTfNoting(Number(r.id))
+      try {
+        await window.api.transporterFreight.reject(Number(r.id), reason, cid)
+        done.push(Number(r.id))
+      } catch (e) {
+        failed.push(`${String(r.vehicle_no || r.doc_no || r.id)}: ${errText(e)}`)
+      }
+    }
+    setTfNoting(null)
+    setTfPicked((s) => s.filter((id) => !done.includes(id)))
+    if (done.length) toast.success(`Rejected ${done.length} line${done.length === 1 ? '' : 's'} — see them under the Rejected filter`)
+    if (failed.length) toast.error(`${failed.length} not rejected — ${failed.join(' · ')}`)
+    await loadTFreight()
+  }
   async function tfUnreject(row: Row): Promise<void> {
     if (!window.confirm('Un-reject this line? It goes back to Provisional, ready to bill.')) return
     setTfNoting(Number(row.id))
@@ -11587,6 +11615,16 @@ Delete ${doc}?`)) return
                   style={{ border: '1px solid #C3D2C6', fontSize: 12, fontWeight: 800, color: A.inkMid }}
                 >
                   Clear
+                </button>
+                <button
+                  type="button"
+                  disabled={tfNoting != null}
+                  onClick={() => void tfRejectPicked()}
+                  className="flex h-9 items-center gap-[7px] whitespace-nowrap rounded-[7px] px-[13px]"
+                  style={{ border: '1px solid #F0C2BE', background: '#FDF3F2', fontSize: 12, fontWeight: 800, color: A.bad }}
+                >
+                  <X className="h-4 w-4" />
+                  Reject {tfPickedRows.length} ticked
                 </button>
                 <button
                   type="button"

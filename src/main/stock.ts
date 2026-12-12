@@ -10,6 +10,7 @@ import {
 } from './company'
 import { getSetting } from './repos'
 import { ensureStockAdjustments } from './stockAdjust'
+import { ensureOuts } from './consignment'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Row = Record<string, any>
@@ -43,6 +44,18 @@ const SKU_BOX_MULT =
 // opening = every movement strictly before `from`, the flow columns cover only
 // [from, to], and stock (closing) = opening + the period's net. Without a range
 // it is the lifetime view it always was (opening 0, flows all-time).
+// MNC STOCK IS PHYSICAL STOCK (Book Stock = what is in the tanks).
+//
+// A party's (MNC's) oil deposited at our site is in our tanks from the day it
+// lands — the opening dip counts it, and a deposit after the count is a receipt.
+// Its purchase invoice only moves ownership, so an invoice drawing on such a
+// pool (a supplier + product with deposits on record) is NOT a receipt again,
+// and the party taking its own oil back (consignment_outs) goes out as Dispatch.
+// A direct MNC purchase with no deposit pool still lands on its invoice.
+// shortcut: an invoice larger than its pool's deposits is all treated as a draw; split it if a pool is ever over-invoiced.
+const MNC_POOLED = (o: string): string => `COALESCE(${o}.is_consignment, 0) = 1 AND EXISTS (
+  SELECT 1 FROM consignment_stock mp WHERE mp.company_id = ${o}.company_id AND mp.supplier_id = ${o}.supplier_id AND mp.product_id = ${o}.oil_type_id)`
+
 export async function stockLevels(
   range?: { from?: string; to?: string },
   companyIds?: number[]
@@ -55,6 +68,7 @@ export async function stockLevels(
   const cidList = (companyIds || []).map(Number).filter((x) => x > 0)
   if (!cidList.length) cidList.push(...(await companiesOfFactory()))
   await ensureStockAdjustments()
+  await ensureOuts()
   const ph = cidList.map(() => '?').join(', ')
   const from = String(range?.from || '')
   const to = String(range?.to || '')
@@ -67,7 +81,8 @@ export async function stockLevels(
   // sold straight through, on our books but never on our floor.
   const SOURCES = {
     received: {
-      base: `SELECT oil_type_id AS pid, SUM(received_qty) AS q FROM orders WHERE status = 'received' AND COALESCE(affects_stock, 1) = 1 AND company_id IN (${ph})`,
+      base: `SELECT oil_type_id AS pid, SUM(received_qty) AS q FROM orders o WHERE status = 'received' AND COALESCE(affects_stock, 1) = 1 AND company_id IN (${ph})
+               AND NOT (${MNC_POOLED('o')})`,
       // Dated when the oil actually landed — the day the tanker was emptied,
       // which is what received_date records. Stock is a physical register, so
       // a tanker invoiced at the end of one month and emptied in the next is
@@ -83,6 +98,19 @@ export async function stockLevels(
                   THEN order_date
                   ELSE COALESCE(received_date, order_date) END`,
       group: 'GROUP BY oil_type_id'
+    },
+    // An MNC's oil landing in our tanks (not the opening balance — the dip has that).
+    mncIn: {
+      base: `SELECT product_id AS pid, SUM(qty) AS q FROM consignment_stock
+              WHERE COALESCE(is_opening, 0) = 0 AND company_id IN (${ph})`,
+      date: 'deposit_date',
+      group: 'GROUP BY product_id'
+    },
+    // The MNC taking its own oil back out of our tanks.
+    mncOut: {
+      base: `SELECT product_id AS pid, SUM(qty) AS q FROM consignment_outs WHERE company_id IN (${ph})`,
+      date: 'out_date',
+      group: 'GROUP BY product_id'
     },
     // Recirculation is excluded from all three production sources.
     //
@@ -502,8 +530,8 @@ export async function stockLevels(
     const open =
       restate +
       (brought.total.get(id) || 0) +
-      g(opening, 'received') + g(opening, 'produced') + g(opening, 'byProduct') + g(opening, 'transferredIn') + g(opening, 'adjusted') -
-      g(opening, 'consumed') - g(opening, 'sold') - g(opening, 'transferredOut') - g(opening, 'packedOut') +
+      g(opening, 'received') + g(opening, 'mncIn') + g(opening, 'produced') + g(opening, 'byProduct') + g(opening, 'transferredIn') + g(opening, 'adjusted') -
+      g(opening, 'consumed') - g(opening, 'sold') - g(opening, 'mncOut') - g(opening, 'transferredOut') - g(opening, 'packedOut') +
       g(opening, 'returnedIn') - g(opening, 'returnedOut')
     // What actually gets shown as "Opening" — Raw + PP, the adjustment held
     // out and given its own column instead. Subtracted from the full `open`
@@ -515,7 +543,7 @@ export async function stockLevels(
     // is added to it two lines down.
     const adjPortion = (brought.adj.get(id) || 0) + restate
     const openingShown = Math.round((open - adjPortion) * 1000) / 1000
-    const rec = g(period, 'received') - g(period, 'returnedOut')
+    const rec = g(period, 'received') + g(period, 'mncIn') - g(period, 'returnedOut')
     // A by-product of someone else's batch is produced stock all the same, so
     // it lands in the same column rather than needing one of its own.
     const prod = g(period, 'produced') + g(period, 'byProduct')
@@ -523,7 +551,8 @@ export async function stockLevels(
     // The restatement, on both columns at once. Deliberately kept out of every
     // figure that feeds Closing.
     const ppEq = g(period, 'ppEquiv')
-    const sld = g(period, 'sold') - g(period, 'returnedIn')
+    // The MNC's stock outs leave with the dispatches (shown apart on the hover and as mnc_out).
+    const sld = g(period, 'sold') + g(period, 'mncOut') - g(period, 'returnedIn')
     const tIn = g(period, 'transferredIn')
     const tOut = g(period, 'transferredOut')
     // Oil that left the tank to be packed. Its own column, because "where did
@@ -599,6 +628,8 @@ export async function stockLevels(
       // that Adjusted above holds. They cancel; `stock` uses the raw `cons`.
       consumed: Math.round((cons + ppEq) * 1000) / 1000,
       sold: sld,
+      mnc_in: g(period, 'mncIn'),
+      mnc_out: g(period, 'mncOut'),
       transferred_in: tIn,
       transferred_out: tOut,
       packed_out: packed,
@@ -839,6 +870,7 @@ export async function stockPartyBreakdown(
           LEFT JOIN suppliers s ON s.id = o.supplier_id
           LEFT JOIN companies co ON co.id = o.company_id
           WHERE o.status = 'received' AND COALESCE(o.affects_stock, 1) = 1 AND o.company_id IN (${ph}) ${recB.sql}
+            AND NOT (${MNC_POOLED('o')})
           GROUP BY o.oil_type_id, s.name, o.company_id
           HAVING SUM(o.received_qty) > 0
           ORDER BY qty DESC`,
@@ -849,6 +881,29 @@ export async function stockPartyBreakdown(
       party: multi ? `${r.company || '—'} · ${r.party}` : String(r.party),
       qty: Number(r.qty) || 0
     })
+  // MNC oil in and out of our tanks — see MNC_POOLED.
+  await ensureOuts()
+  for (const [tbl, dt, where, list, label] of [
+    ['consignment_stock', 'x.deposit_date', 'AND COALESCE(x.is_opening, 0) = 0', 'receipt', 'MNC stock in'],
+    ['consignment_outs', 'x.out_date', '', 'dispatch', 'MNC stock out']
+  ] as const) {
+    const b = bounds(dt)
+    const r = await c.execute({
+      sql: `SELECT x.product_id AS pid, COALESCE(s.name, 'Unknown') AS party, co.name AS company, SUM(x.qty) AS qty
+              FROM ${tbl} x
+              LEFT JOIN suppliers s ON s.id = x.supplier_id
+              LEFT JOIN companies co ON co.id = x.company_id
+             WHERE x.company_id IN (${ph}) ${where} ${b.sql}
+             GROUP BY x.product_id, s.name, x.company_id
+            HAVING SUM(x.qty) > 0`,
+      args: [...cidList, ...b.args]
+    })
+    for (const x of r.rows)
+      ensure(Number(x.pid))[list].push({
+        party: `${multi ? `${x.company || '—'} · ` : ''}${String(x.party)} (${label})`,
+        qty: Number(x.qty) || 0
+      })
+  }
 
   // A PACKED sale of a finished good leaves from the SKU shelf, not from the
   // bulk tank — the oil came out of the tank earlier, as packing, and is

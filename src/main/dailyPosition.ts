@@ -86,7 +86,8 @@ export async function dailyPosition(opts: { all?: boolean } = {}): Promise<Row> 
   const movement: Row[] = []
   for (const p of parts) {
     for (const m of (p.movement as Row[]) || []) {
-      const k = String(m.id)
+      // shortcut: a shared lorry whose parts sit in two companies' books shows its first company's part only; sum them if that ever happens.
+      const k = String(m.lorry || m.id)
       if (seen.has(k)) continue
       seen.add(k)
       movement.push(m)
@@ -248,8 +249,18 @@ async function positionOne(): Promise<Row> {
       if (stage < 0) continue
       if (t.order_id && n(t.company_id) !== cid) continue
       const since = day10(t[STAGES[stage].dateKey] || t.loaded_date || t.created_at)
+      // ONE LORRY, ONE TANKER: the parts of a shared lorry (split_group) at the
+      // same stage fold into one row carrying their combined quantity — the
+      // Purchases page counts it once, so the dashboard must too.
+      const lorry = `${n(t.split_group) || `t${n(t.id)}`}|${status}`
+      const same = movement.find((m) => m.lorry === lorry)
+      if (same) {
+        same.qty_mt = r3(n(same.qty_mt) + (String(t.uom || 'MT').toUpperCase() === 'MT' ? n(t.loaded_qty) : 0))
+        continue
+      }
       movement.push({
         id: n(t.id),
+        lorry,
         // Whose books it is in — none until billed (it shows under every company).
         company_id: t.order_id ? n(t.company_id) : null,
         tanker_no: t.tanker_no ?? null,

@@ -236,7 +236,7 @@ export async function consignmentAvailable(supplierId: number, productId: number
 // Invoiced − Taken back). gate_entry_id is kept for the gate-out it will be
 // matched with once the gate side records it.
 let outsReady = false
-async function ensureOuts(): Promise<void> {
+export async function ensureOuts(): Promise<void> {
   if (outsReady) return
   await getClient().execute(`CREATE TABLE IF NOT EXISTS consignment_outs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
