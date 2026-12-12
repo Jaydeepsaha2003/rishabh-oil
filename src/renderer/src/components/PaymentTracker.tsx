@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDownLeft,
   ArrowDownWideNarrow,
+  ArrowRight,
   ArrowUpDown,
   ArrowUpRight,
   CalendarCheck2,
@@ -33,6 +34,7 @@ import {
   X
 } from 'lucide-react'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { DatePicker } from '@/components/ui/date-picker'
 import { formatINR } from '@/lib/format'
 import { useDrawerEscape } from '@/lib/escape'
 import { cn } from '@/lib/utils'
@@ -144,6 +146,9 @@ function useTrackerView(rows: Row[], firstSort: 'due' | 'amount' | 'lender' = 'd
   const [lender, setLender] = useState('all')
   const [lenderOpen, setLenderOpen] = useState(false)
   const [q, setQ] = useState('')
+  // A From → To range on the due date, on top of the window chips. A row with no due date falls outside any range.
+  const [dFrom, setDFrom] = useState('')
+  const [dTo, setDTo] = useState('')
   const [showSettled, setShowSettled] = useState(false)
   const [sort, setSort] = useState<'due' | 'amount' | 'lender'>(firstSort)
   // A FUNNEL ON EVERY COLUMN (filter + sort, Excel style) — on the rows inside every group.
@@ -162,6 +167,8 @@ function useTrackerView(rows: Row[], firstSort: 'due' | 'amount' | 'lender' = 'd
           (skip === 'dir' || dir === 'all' || x.dir === dir) &&
           (skip === 'kind' || !kinds.length || kinds.includes(x.kind as Kind)) &&
           (skip === 'lender' || lender === 'all' || x.lender === lender) &&
+          (!dFrom || String(x.due_date || '').slice(0, 10) >= dFrom) &&
+          (!dTo || (!!x.due_date && String(x.due_date).slice(0, 10) <= dTo)) &&
           (!query || `${x.ref} ${x.party} ${x.lender} ${x.via || ''} ${x.detail}`.toLowerCase().includes(query))
       )
     const ordered = base(null)
@@ -244,17 +251,19 @@ function useTrackerView(rows: Row[], firstSort: 'due' | 'amount' | 'lender' = 'd
       footOut: outSum(liveShown),
       footIn: inSum(liveShown)
     }
-  }, [rows, q, win, dir, kinds, lender, showSettled, sort, cfStore.state])
+  }, [rows, q, win, dir, kinds, lender, showSettled, sort, cfStore.state, dFrom, dTo])
 
-  const filtered = win !== 'all' || dir !== 'all' || kinds.length > 0 || lender !== 'all' || !!q.trim()
+  const filtered = win !== 'all' || dir !== 'all' || kinds.length > 0 || lender !== 'all' || !!q.trim() || !!dFrom || !!dTo
   const clear = (): void => {
+    setDFrom('')
+    setDTo('')
     setWin('all')
     setDir('all')
     setKinds([])
     setLender('all')
     setQ('')
   }
-  return { win, setWin, dir, setDir, kinds, setKinds, lender, setLender, lenderOpen, setLenderOpen, q, setQ, showSettled, setShowSettled, sort, setSort, v, filtered, clear }
+  return { win, setWin, dir, setDir, kinds, setKinds, lender, setLender, lenderOpen, setLenderOpen, q, setQ, dFrom, setDFrom, dTo, setDTo, showSettled, setShowSettled, sort, setSort, v, filtered, clear }
 }
 
 export function PaymentTracker({
@@ -279,7 +288,7 @@ export function PaymentTracker({
   // Whether this viewer may open that register at all.
   canAct: (r: Row) => boolean
 }): React.JSX.Element {
-  const { win, setWin, dir, setDir, kinds, setKinds, lender, setLender, lenderOpen, setLenderOpen, q, setQ, showSettled, setShowSettled, sort, setSort, v, filtered, clear } =
+  const { win, setWin, dir, setDir, kinds, setKinds, lender, setLender, lenderOpen, setLenderOpen, q, setQ, dFrom, setDFrom, dTo, setDTo, showSettled, setShowSettled, sort, setSort, v, filtered, clear } =
     useTrackerView(rows, 'lender')
   const [helpOpen, setHelpOpen] = useState(false)
   // FOLDED GROUPS: by NBFC every group starts folded (its header carries the
@@ -423,6 +432,29 @@ export function PaymentTracker({
                   </button>
                 )
               })}
+            </div>
+            {/* DUE FROM → TO */}
+            <div
+              className={cn('flex h-[36px] items-center rounded-[4px] border bg-[#EAF0E9] p-0.5', dFrom || dTo ? 'border-[#0B6B45]' : 'border-[#DCE7DB]')}
+              title="Only what falls due between these two dates"
+            >
+              <span className="px-1.5 text-[10px] font-extrabold uppercase tracking-[.08em] text-[#5A6B62]">Due</span>
+              <DatePicker value={dFrom} onChange={(x) => setDFrom(x || '')} placeholder="From" className="h-7 w-[124px] rounded-[3px] border-0 bg-transparent px-2 text-[11.5px] font-bold tabular-nums text-[#0A1F17] shadow-none hover:bg-white/70 [&>svg]:mr-1.5 [&>svg]:text-[#0B6B45] [&>svg]:opacity-100" />
+              <ArrowRight className="mx-0.5 h-3.5 w-3.5 flex-none text-[#9AAAA0]" />
+              <DatePicker value={dTo} onChange={(x) => setDTo(x || '')} placeholder="To" className="h-7 w-[124px] rounded-[3px] border-0 bg-transparent px-2 text-[11.5px] font-bold tabular-nums text-[#0A1F17] shadow-none hover:bg-white/70 [&>svg]:mr-1.5 [&>svg]:text-[#0B6B45] [&>svg]:opacity-100" />
+              {(dFrom || dTo) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDFrom('')
+                    setDTo('')
+                  }}
+                  aria-label="Clear the due date range"
+                  className="mr-0.5 rounded-[3px] p-1 text-[#5A6B62] hover:bg-white/70"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
             <div className="flex gap-0.5 rounded-[4px] border border-[#DCE7DB] bg-[#EAF0E9] p-0.5">
               {DIRS.map(([k, label, Icon]) => {

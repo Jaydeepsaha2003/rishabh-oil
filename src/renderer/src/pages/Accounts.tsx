@@ -3895,6 +3895,7 @@ export function Accounts({
               // kept beside — not the reference in the number's place.
               note_no: v.voucher_code || v.vch_no,
               vch_ref: v.voucher_code && v.vch_no && v.vch_no !== v.voucher_code ? v.vch_no : '',
+              manual_no: v.voucher_code && v.vch_no && v.vch_no !== v.voucher_code ? v.vch_no : '',
               note_date: v.entry_date,
               // The party is the side the note moves: debited on a debit
               // note, credited on a credit note.
@@ -4260,7 +4261,7 @@ export function Accounts({
     setDnKind(String(r.dn_kind || ''))
     setVchType(String(r.note_type) === 'credit' ? 'CREDIT NOTE' : 'DEBIT NOTE')
     setVchDate(String(r.note_date || todayISO()).slice(0, 10))
-    setVchNo(String(r.note_no || ''))
+    setVchNo(String(r.manual_no || ''))
     setNarration(String(r.narration || ''))
     setRawAlter(false)
     setNoteMode(true)
@@ -4894,7 +4895,6 @@ export function Accounts({
         // typed on the screen has no number field to go to there — it goes at
         // the head of the narration instead of being dropped.
         // (Altering keeps the note's own number, so nothing is prefixed.)
-        const refNo = noteEditId != null ? '' : vchNo.trim()
         const noteValues = {
           note_type: vchType === 'DEBIT NOTE' ? 'debit' : 'credit',
           ...(vchType === 'DEBIT NOTE' && dnKind ? { dn_kind: dnKind } : {}),
@@ -4915,7 +4915,8 @@ export function Accounts({
           gst_type: gridGst.active ? noteGstType : typedGstType,
           // An altered credit note keeps the sales bargain it credited back.
           ...(noteEditId != null ? { bargain_id: noteBargain ? Number(noteBargain) : null } : {}),
-          narration: [refNo ? `Ref ${refNo}` : '', narration.trim()].filter(Boolean).join(' · ') || null,
+          manual_no: vchNo.trim() || null,
+          narration: narration.trim() || null,
           // The party line's bill-wise split — Agst Ref against the invoices
           // picked. It was dropped on this path, so a stock note always landed
           // On Account whatever the panel said.
@@ -5408,9 +5409,9 @@ export function Accounts({
     setNoteBargain(nr.bargain_id == null ? '' : String(nr.bargain_id))
     setVchType(t)
     setVchDate(String(nr.note_date || v.entry_date || todayISO()).slice(0, 10))
-    // The note's number shows on the number card; the Reference box is for a
-    // party's own reference, and is left empty.
-    setVchNo('')
+    // The auto number shows on the number card; the Reference box is the
+    // note's manual (Tally) number.
+    setVchNo(String(nr.manual_no || ''))
     setVchCode(String(nr.note_no || ''))
     setPostedMsg(null)
     setNarration(String(nr.narration || ''))
@@ -8823,7 +8824,7 @@ Delete ${doc}?`)) return
       if (nrFrom && d < nrFrom) return false
       if (nrTo && d > nrTo) return false
       if (!q) return true
-      return [r.note_no, r.party_name, r.narration, r.against_account, r.against_ref]
+      return [r.note_no, r.manual_no, r.party_name, r.narration, r.against_account, r.against_ref]
         .some((x) => String(x || '').toUpperCase().includes(q))
     })
   }, [noteRows, noteKindFilter, nrFrom, nrTo, nrSearch])
@@ -8919,7 +8920,7 @@ Delete ${doc}?`)) return
 
   const dNoteCf = colFilter<Row>(colF, 'd:notes', noteRegRows, [
     { key: 'date', get: (r) => formatDate(r.note_date), sort: 'num' },
-    { key: 'no', get: (r) => r.note_no },
+    { key: 'no', get: (r) => r.manual_no || r.note_no },
     { key: 'type', get: (r) => (String(r.note_type) === 'credit' ? 'Credit' : 'Debit') },
     { key: 'party', get: (r) => r.party_name },
     { key: 'against', get: (r) => r.against_account },
@@ -9022,7 +9023,7 @@ Delete ${doc}?`)) return
                           <ChevronRight className={cn('h-3.5 w-3.5 text-muted-foreground transition-transform', open && 'rotate-90')} />
                         </td>
                         <td className="whitespace-nowrap px-2 py-1.5 tabular-nums">{formatDate(r.note_date)}</td>
-                        <td className="px-2 py-1.5 font-medium">{r.note_no}</td>
+                        <td className="px-2 py-1.5 font-medium">{r.manual_no || r.note_no}</td>
                         <td className="px-2 py-1.5">
                           <span className={cn('rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase', credit ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700')}>
                             {credit ? 'Credit' : 'Debit'}
@@ -12207,7 +12208,7 @@ Delete ${doc}?`)) return
             ]
           : [
               { key: 'Date', get: (r) => formatDate(r.note_date), sort: 'num' },
-              { key: 'Vch no', get: (r) => r.note_no },
+              { key: 'Vch no', get: (r) => r.manual_no || r.note_no },
               { key: 'Party', get: (r) => r.party_name },
               { key: 'Kind', get: (r) => (String(r.note_type) === 'debit' ? 'Debit note' : 'Credit note') },
               { key: 'Ref', get: (r) => noteAgainst(r) },
@@ -12367,7 +12368,7 @@ Delete ${doc}?`)) return
       230,
       Math.max(96, chipW(base.map((r) => String((isPur ? r.oil_code || r.oil_name : r.product_name) || '—')), 10))
     )
-    const noteW = widest(base.map((r) => String(r.note_no || '—')), 700, 12, 22, 90, 260)
+    const noteW = widest(base.map((r) => String(r.manual_no || r.note_no || '—')), 700, 12, 22, 90, 260)
     const agW = Math.max(
       120,
       base.some((r) => r.from_voucher && noteAgainst(r) === 'Entered as a voucher') ? chipW(['Entered as a voucher'], 9.5) : 0,
@@ -12558,7 +12559,7 @@ Delete ${doc}?`)) return
       const debit = String(r.note_type) === 'debit'
       return [
         <span key="d" style={{ ...fig(11.5, 600, '#33473E'), padding: '0 10px 0 14px' }}>{formatDate(r.note_date)}</span>,
-        <span key="i" style={{ ...fig(12, 700), ...cellPad }}>{String(r.note_no || '—')}</span>,
+        <span key="i" style={{ ...fig(12, 700), ...cellPad }}>{String(r.manual_no || r.note_no || '—')}</span>,
         <span key="p" style={{ ...cellPad, fontSize: 12, fontWeight: 800, whiteSpace: 'normal', overflowWrap: 'anywhere', lineHeight: 1.35, padding: '6px 10px' }}>
           {String(r.party_name || '—')}
         </span>,
@@ -16528,7 +16529,7 @@ Delete ${doc}?`)) return
                     voucher's vch no: the Day Book prints it, and the ledger's
                     Ref column falls back to it. */}
                 <div className="min-w-0">
-                  <div style={cap}>Reference</div>
+                  <div style={cap}>{vchType === 'CREDIT NOTE' ? 'CN no' : vchType === 'DEBIT NOTE' ? 'DN no' : vchType === 'JOURNAL' ? 'JV no' : 'Reference'}</div>
                   <input
                     value={vchNo}
                     onChange={(e) => setVchNo(e.target.value)}

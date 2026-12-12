@@ -318,6 +318,8 @@ export async function createNote(v: Row, existingId?: number): Promise<{ id: num
     : undefined
   if (existingId && !prior) throw new Error('That note no longer exists')
   const noteNo = prior ? String(prior.note_no) : await nextNoteNo(type, cid)
+  // Typed number wins; a caller that does not send one keeps what the note had.
+  const manualNo = v.manual_no !== undefined ? String(v.manual_no || '').trim() || null : prior?.manual_no ? String(prior.manual_no) : null
 
   // Reverse whatever the note posted before re-posting it, so an edit never
   // leaves a stale voucher, ledger row or item line behind. Same
@@ -371,8 +373,8 @@ export async function createNote(v: Row, existingId?: number): Promise<{ id: num
   const je = await postJournal({
     date,
     vchType: type === 'debit' ? 'DEBIT NOTE' : 'CREDIT NOTE',
-    vchNo: noteNo,
-    narration: narration || `${type === 'debit' ? 'Debit' : 'Credit'} note ${noteNo}`,
+    vchNo: manualNo || noteNo,
+    narration: narration || `${type === 'debit' ? 'Debit' : 'Credit'} note ${manualNo || noteNo}`,
     companyId: cid,
     lines:
       type === 'debit'
@@ -471,12 +473,12 @@ export async function createNote(v: Row, existingId?: number): Promise<{ id: num
       sql: `UPDATE notes SET
         note_type = ?, note_date = ?, party_type = ?, party_id = ?, against_account = ?,
         base_amount = ?, gst_pct = ?, gst_amount = ?, total_amount = ?, narration = ?,
-        journal_entry_id = ?, ledger_table = ?, ledger_id = ?, against_ref = ?, bargain_id = ?
+        journal_entry_id = ?, ledger_table = ?, ledger_id = ?, against_ref = ?, bargain_id = ?, manual_no = ?
         WHERE id = ? AND company_id = ?`,
       args: [
         type, date, partyType, partyId, against,
         base, gstPct, gst, total, narration,
-        je.id, table, Number(led.lastInsertRowid), againstRef, bargainId || null,
+        je.id, table, Number(led.lastInsertRowid), againstRef, bargainId || null, manualNo,
         existingId as number, cid
       ]
     })
@@ -485,12 +487,12 @@ export async function createNote(v: Row, existingId?: number): Promise<{ id: num
     const ins = await c.execute({
       sql: `INSERT INTO notes
         (company_id, note_type, note_no, note_date, party_type, party_id, against_account,
-         base_amount, gst_pct, gst_amount, total_amount, narration, journal_entry_id, ledger_table, ledger_id, against_ref, bargain_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         base_amount, gst_pct, gst_amount, total_amount, narration, journal_entry_id, ledger_table, ledger_id, against_ref, bargain_id, manual_no)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       args: [
         cid, type, noteNo, date, partyType, partyId, against,
         base, gstPct, gst, total, narration,
-        je.id, table, Number(led.lastInsertRowid), againstRef, bargainId || null
+        je.id, table, Number(led.lastInsertRowid), againstRef, bargainId || null, manualNo
       ]
     })
     noteId = Number(ins.lastInsertRowid)

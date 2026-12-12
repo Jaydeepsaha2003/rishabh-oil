@@ -3625,6 +3625,9 @@ const REQUIRED_COLUMNS: { table: string; column: string; type: string }[] = [
   // The desk's own voucher type (PURCHASE OTHERS under Purchase) — a label on
   // top of the basic type, which keeps the number series (voucherSubtypes.ts).
   { table: 'journal_entries', column: 'vch_subtype', type: 'TEXT' },
+  // The note's own number as typed (Tally's CN/DN no). Shown in the register and
+  // posted as the voucher's vch no, so the Tally missing-notes check matches on it.
+  { table: 'notes', column: 'manual_no', type: 'TEXT' },
   // The bank's own date for a Reco voucher (cheque cleared / credited) — the
   // value date entered from the Day Book; nothing posts on it.
   { table: 'journal_entries', column: 'value_date', type: 'TEXT' },
