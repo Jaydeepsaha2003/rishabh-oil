@@ -10621,6 +10621,7 @@ async function createNote(v, existingId) {
   const prior = existingId ? (await c.execute({ sql: "SELECT * FROM notes WHERE id = ? AND company_id = ?", args: [existingId, cid] })).rows[0] : void 0;
   if (existingId && !prior) throw new Error("That note no longer exists");
   const noteNo = prior ? String(prior.note_no) : await nextNoteNo(type, cid);
+  const manualNo = v.manual_no !== void 0 ? String(v.manual_no || "").trim() || null : prior?.manual_no ? String(prior.manual_no) : null;
   if (prior) {
     await undoNoteTopups(n12(existingId));
     if (prior.journal_entry_id != null) {
@@ -10655,8 +10656,8 @@ async function createNote(v, existingId) {
   const je = await postJournal({
     date,
     vchType: type === "debit" ? "DEBIT NOTE" : "CREDIT NOTE",
-    vchNo: noteNo,
-    narration: narration || `${type === "debit" ? "Debit" : "Credit"} note ${noteNo}`,
+    vchNo: manualNo || noteNo,
+    narration: narration || `${type === "debit" ? "Debit" : "Credit"} note ${manualNo || noteNo}`,
     companyId: cid,
     lines: type === "debit" ? [
       { account: partyName2, group: kind.group, dr: total },
@@ -10734,7 +10735,7 @@ async function createNote(v, existingId) {
       sql: `UPDATE notes SET
         note_type = ?, note_date = ?, party_type = ?, party_id = ?, against_account = ?,
         base_amount = ?, gst_pct = ?, gst_amount = ?, total_amount = ?, narration = ?,
-        journal_entry_id = ?, ledger_table = ?, ledger_id = ?, against_ref = ?, bargain_id = ?
+        journal_entry_id = ?, ledger_table = ?, ledger_id = ?, against_ref = ?, bargain_id = ?, manual_no = ?
         WHERE id = ? AND company_id = ?`,
       args: [
         type,
@@ -10752,6 +10753,7 @@ async function createNote(v, existingId) {
         Number(led.lastInsertRowid),
         againstRef,
         bargainId || null,
+        manualNo,
         existingId,
         cid
       ]
@@ -10761,8 +10763,8 @@ async function createNote(v, existingId) {
     const ins = await c.execute({
       sql: `INSERT INTO notes
         (company_id, note_type, note_no, note_date, party_type, party_id, against_account,
-         base_amount, gst_pct, gst_amount, total_amount, narration, journal_entry_id, ledger_table, ledger_id, against_ref, bargain_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         base_amount, gst_pct, gst_amount, total_amount, narration, journal_entry_id, ledger_table, ledger_id, against_ref, bargain_id, manual_no)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       args: [
         cid,
         type,
@@ -10780,7 +10782,8 @@ async function createNote(v, existingId) {
         table,
         Number(led.lastInsertRowid),
         againstRef,
-        bargainId || null
+        bargainId || null,
+        manualNo
       ]
     });
     noteId = Number(ins.lastInsertRowid);
@@ -43595,6 +43598,9 @@ var REQUIRED_COLUMNS = [
   // The desk's own voucher type (PURCHASE OTHERS under Purchase) — a label on
   // top of the basic type, which keeps the number series (voucherSubtypes.ts).
   { table: "journal_entries", column: "vch_subtype", type: "TEXT" },
+  // The note's own number as typed (Tally's CN/DN no). Shown in the register and
+  // posted as the voucher's vch no, so the Tally missing-notes check matches on it.
+  { table: "notes", column: "manual_no", type: "TEXT" },
   // The bank's own date for a Reco voucher (cheque cleared / credited) — the
   // value date entered from the Day Book; nothing posts on it.
   { table: "journal_entries", column: "value_date", type: "TEXT" },
