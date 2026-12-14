@@ -24119,7 +24119,7 @@ async function listTags(companyId) {
                  (SELECT GROUP_CONCAT(DISTINCT l.entity) FROM tag_links l WHERE l.tag_id = t.id) AS used_on
             FROM tags t
            WHERE t.company_id = ?
-           ORDER BY used DESC, TRIM(UPPER(t.name))`
+           ORDER BY TRIM(UPPER(t.name))`
   });
   return toPlain20(res);
 }
@@ -24223,7 +24223,7 @@ var init_tags = __esm({
     init_currentUser();
     n25 = (v) => Number(v) || 0;
     ENTITIES = ["order", "sale", "lc", "bd", "trading", "voucher"];
-    clean3 = (v) => String(v ?? "").trim().replace(/\s+/g, " ").slice(0, 40);
+    clean3 = (v) => String(v ?? "").trim().replace(/\s+/g, " ").toUpperCase().slice(0, 40);
     refOf = (v) => String(v ?? "").trim();
   }
 });
@@ -27969,6 +27969,7 @@ var init_repos = __esm({
         "default_rate_per_ton",
         "reverse_charge",
         "gst_registration",
+        "gstin",
         "active"
       ],
       customers: [
@@ -43601,6 +43602,8 @@ var REQUIRED_COLUMNS = [
   // The note's own number as typed (Tally's CN/DN no). Shown in the register and
   // posted as the voucher's vch no, so the Tally missing-notes check matches on it.
   { table: "notes", column: "manual_no", type: "TEXT" },
+  // The transporter's GST number, kept on the master.
+  { table: "transporters", column: "gstin", type: "TEXT" },
   // The bank's own date for a Reco voucher (cheque cleared / credited) — the
   // value date entered from the Day Book; nothing posts on it.
   { table: "journal_entries", column: "value_date", type: "TEXT" },
