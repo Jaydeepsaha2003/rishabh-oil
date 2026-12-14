@@ -22,6 +22,7 @@ const fields: FieldDef[] = [
       { value: 'unregistered', label: 'Unregistered' }
     ]
   },
+  { key: 'gstin', label: 'GST number', type: 'text' },
   { key: 'contact', label: 'Contact', type: 'text' },
   { key: 'gst_pct', label: 'GST %', type: 'number', required: true, default: 0 },
   { key: 'tds_pct', label: 'TDS %', type: 'number', required: true, default: 0 },
@@ -43,6 +44,7 @@ const columns: ColumnDef[] = [
   { key: 'name', label: 'Name' },
   { key: 'company_type', label: 'Type' },
   { key: 'gst_registration', label: 'GST', filterable: true, value: (r) => (String(r.gst_registration || '') === 'unregistered' ? 'Unregistered' : 'Registered') },
+  { key: 'gstin', label: 'GST no' },
   { key: 'gst_pct', label: 'GST %', align: 'right' },
   { key: 'tds_pct', label: 'TDS %', align: 'right' },
   { key: 'reverse_charge', label: 'RCM', type: 'switch' },

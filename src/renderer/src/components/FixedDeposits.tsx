@@ -211,6 +211,21 @@ export function FixedDeposits({ lcs, onCount, onOpenLc }: { lcs: Row[]; onCount?
             </button>
           )}
         </label>
+        {(st !== 'all' || bank !== 'all' || !!q.trim() || fdCf.active > 0 || !!fdCf.sorted) && (
+          <button
+            type="button"
+            onClick={() => {
+              setSt('all')
+              setBank('all')
+              setQ('')
+              fdCf.clear()
+              fdCf.clearSort()
+            }}
+            className="flex h-[38px] items-center gap-1.5 rounded-[4px] border border-[#C9DCCF] bg-white px-3 text-[12px] font-extrabold uppercase tracking-[.04em] text-[#B3261E] hover:bg-[#FDF3F2]"
+          >
+            <X className="h-3.5 w-3.5" /> Clear filters
+          </button>
+        )}
       </div>
 
       {/* REGISTER */}
@@ -995,6 +1010,11 @@ export function LienDialog({ init, fds, lcs, onClose, onSaved }: { init: Row; fd
     setV((p) => ({ ...p, amount: String(r2(Math.min(need.left, free))) }))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [need, v.fd_id])
+  // The lien is dated the LC's open date by default; it can still be changed.
+  useEffect(() => {
+    const d = String(lcs.find((l) => n(l.id) === n(v.lc_id))?.open_date || '').slice(0, 10)
+    if (d) setV((p) => ({ ...p, date: d }))
+  }, [v.lc_id, lcs])
   const usable = fds.filter((x) => x.status !== 'closed' && x.status !== 'matured' && n(x.free_amount) > 0.004)
   const open = lcs.filter(lcOpen)
   async function save(): Promise<void> {
@@ -1118,9 +1138,11 @@ export function LcFdSecurity({ lc, lcs }: { lc: Row; lcs: Row[] }): React.JSX.El
   const [liens, setLiens] = useState<Row[] | null>(null)
   const [fds, setFds] = useState<Row[]>([])
   const [adding, setAdding] = useState(false)
+  const [left, setLeft] = useState(0)
   const load = useCallback(() => {
     window.api.fd.lcLiens(n(lc.id)).then(setLiens).catch(() => setLiens([]))
     window.api.fd.list().then(setFds).catch(() => setFds([]))
+    window.api.fd.lcNeed(n(lc.id)).then((x) => setLeft(n(x.left))).catch(() => setLeft(0))
   }, [lc.id])
   useEffect(load, [load])
   const live = (liens || []).filter((l) => l.active)
@@ -1131,6 +1153,11 @@ export function LcFdSecurity({ lc, lcs }: { lc: Row; lcs: Row[] }): React.JSX.El
         <PiggyBank className="h-4 w-4 text-[#0B3D2E]" />
         <span className="text-[11px] font-extrabold uppercase tracking-[.12em] text-[#0B3D2E]">FD security</span>
         {held > 0.004 && <span className="rounded-full bg-[#F4F8FD] px-2 py-0.5 text-[11px] font-extrabold tabular-nums text-[#1B4E82]">{formatINR(held)} held</span>}
+        {lcOpen(lc) && left > 0.004 && (
+          <span title="LC margin not yet covered by an FD lien" className="rounded-full bg-[#FFF4E5] px-2 py-0.5 text-[11px] font-extrabold tabular-nums text-[#8A5300]">
+            {formatINR(left)} pending to link
+          </span>
+        )}
         {lcOpen(lc) && (
           <button type="button" onClick={() => setAdding(true)} className="ml-auto flex h-7 items-center gap-1 rounded-[4px] bg-[#0B3D2E] px-2.5 text-[11px] font-extrabold text-[#C7F03F] hover:bg-[#0F4A38]">
             <Plus className="h-3.5 w-3.5" /> Assign FD

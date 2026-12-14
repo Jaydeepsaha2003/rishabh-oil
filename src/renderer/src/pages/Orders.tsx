@@ -8177,7 +8177,8 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
                       tab === 'tankers' ? 'bg-[#0B3D2E] text-[#C7F03F]' : 'bg-[#EAF0E9] text-[#33473E]'
                     )}
                   >
-                    {visibleTankers.length}
+                    {/* A shared lorry (two invoices, one tanker) counts once, as the table shows it. */}
+                    {new Set(visibleTankers.map((t) => Number(t.split_group) || `t${t.id}`)).size}
                   </span>
                 )}
               </TabsTrigger>

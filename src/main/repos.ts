@@ -55,6 +55,7 @@ const TABLES: Record<string, string[]> = {
     'default_rate_per_ton',
     'reverse_charge',
     'gst_registration',
+    'gstin',
     'active'
   ],
   customers: [

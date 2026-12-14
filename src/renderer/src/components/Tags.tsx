@@ -297,7 +297,7 @@ export function TagPicker({
               <input
                 autoFocus
                 value={q}
-                onChange={(e) => setQ(e.target.value)}
+                onChange={(e) => setQ(e.target.value.toUpperCase())}
                 placeholder="Find or type a new tag"
                 className="w-full border-0 bg-transparent text-[12.5px] font-medium outline-none placeholder:text-muted-foreground/60"
               />
@@ -423,7 +423,7 @@ export function TagDraftPicker({
             <input
               autoFocus
               value={q}
-              onChange={(e) => setQ(e.target.value)}
+              onChange={(e) => setQ(e.target.value.toUpperCase())}
               placeholder="Find or type a new tag"
               className="w-full border-0 bg-transparent text-[12.5px] font-medium outline-none placeholder:text-muted-foreground/60"
             />

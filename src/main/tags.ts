@@ -50,7 +50,8 @@ function entityOf(v: unknown): TagEntity {
 // Trimmed, squeezed and capped. A tag is a label somebody reads in a chip —
 // leading spaces and double spaces are typing, not meaning, and a tag longer
 // than a chip can hold is a note that belongs in the remarks.
-const clean = (v: unknown): string => String(v ?? '').trim().replace(/\s+/g, ' ').slice(0, 40)
+// Tags are upper case: new and renamed ones are saved that way.
+const clean = (v: unknown): string => String(v ?? '').trim().replace(/\s+/g, ' ').toUpperCase().slice(0, 40)
 
 const refOf = (v: unknown): string => String(v ?? '').trim()
 
@@ -97,7 +98,7 @@ export async function listTags(companyId?: number): Promise<Row[]> {
                  (SELECT GROUP_CONCAT(DISTINCT l.entity) FROM tag_links l WHERE l.tag_id = t.id) AS used_on
             FROM tags t
            WHERE t.company_id = ?
-           ORDER BY used DESC, TRIM(UPPER(t.name))`
+           ORDER BY TRIM(UPPER(t.name))`
   })
   return toPlain(res)
 }

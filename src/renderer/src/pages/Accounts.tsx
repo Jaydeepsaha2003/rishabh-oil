@@ -10007,7 +10007,10 @@ Delete ${doc}?`)) return
                 const reg = String(head.gst_registration || '') !== 'unregistered'
                 const sh = reg ? all?.short || 0 : pickedShort
                 const shGst = reg ? all?.shortGst || 0 : 0
-                const qq = n(head.provisional) === 1 ? n(head.dispatch_qty) : n(head.received_qty) || n(head.dispatch_qty)
+                // The saved rate, and the qty it was charged on; worked back only when no rate is saved
+                // (amount ÷ dispatched qty read 600.09 on a ₹600 bill charged on the received qty).
+                const savedRate = n(head.freight_rate)
+                const qq = savedRate > 0 && fr ? fr / savedRate : n(head.provisional) === 1 ? n(head.dispatch_qty) : n(head.received_qty) || n(head.dispatch_qty)
                 // Freight's own GST is on the bill too; leaving it out made this line disagree with the summary.
                 const net = Math.round((fr + (reg ? (fr * c.gstPct) / 100 : 0) - sh - shGst) * 100) / 100
                 return (
@@ -10018,7 +10021,7 @@ Delete ${doc}?`)) return
                         {head.party_name ? ` · ${String(head.party_name)}` : ''}
                       </div>
                       <div style={{ fontFamily: MONO, fontVariantNumeric: FIGS, fontSize: 10.5, fontWeight: 600, color: A.muted, marginTop: 2 }}>
-                        {qq > 0 && fr ? `${q3(qq)} MT × ${formatINR(fr / qq)}` : 'freight'}
+                        {qq > 0 && fr ? `${q3(qq)} MT × ${formatINR(savedRate > 0 ? savedRate : fr / qq)}` : 'freight'}
                         {n(head.provisional) === 1 ? ' · estimated' : ''}
                       </div>
                     </div>
@@ -14123,6 +14126,23 @@ Delete ${doc}?`)) return
           <div style={{ minWidth: 860 }}>
             <div className="grid" style={{ ...headRow, gridTemplateColumns: M_GRID }}>
               <span className="flex items-center gap-2" style={{ padding: '0 14px' }}>
+                {/* Tick every ledger on screen in one go — then Hide N in the bar above. */}
+                <input
+                  type="checkbox"
+                  aria-label="Tick every ledger shown"
+                  title="Tick every ledger shown (filter the list first), then Hide them in one go"
+                  disabled={!shownLedgerIds.length}
+                  checked={shownLedgerIds.length > 0 && shownLedgerIds.every((x) => mPicked.has(x))}
+                  onChange={(e) =>
+                    setMPicked((cur) => {
+                      const next = new Set(cur)
+                      for (const x of shownLedgerIds) if (e.target.checked) next.add(x)
+                      else next.delete(x)
+                      return next
+                    })
+                  }
+                  className="h-3.5 w-3.5 accent-[#C7F03F]"
+                />
                 {msCf.head('group', 'Group', { onDark: true })} · {msCf.head('ledger', 'Ledger', { onDark: true })}
               </span>
               <span style={{ padding: '0 10px' }}>{msCf.head('nature', 'Nature', { onDark: true })}</span>
