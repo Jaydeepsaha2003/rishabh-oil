@@ -8856,16 +8856,21 @@ Delete ${doc}?`)) return
       if (noteKindFilter !== 'all' && String(r.note_type) !== noteKindFilter) continue
       const d = String(r.note_date || '').slice(0, 10)
       if (d < from || d > to) continue
-      const m = /^(.*?)(\d+)$/.exec(String(r.note_no || '').trim())
+      // The TALLY series: only notes carrying their manual (Tally) number count —
+      // an app-made note's auto number is another series (see noteUnnumbered).
+      // DN/0100 and DN/100 are one number.
+      if (!String(r.manual_no || '').trim()) continue
+      const m = /^(.*?)(\d+)$/.exec(String(r.manual_no).trim())
       if (!m) continue
-      const pfx = m[1]
+      const pfx = m[1].toUpperCase()
       if (!seen.has(pfx)) seen.set(pfx, new Set())
       seen.get(pfx)!.add(Number(m[2]))
     }
     const out: { prefix: string; first: number; last: number; missing: number[] }[] = []
     for (const [prefix, nums] of seen) {
       const all = [...nums].sort((a, b) => a - b)
-      const first = nrFrom ? all[0] : 1
+      // From the lowest seen: the books start mid-year, so Tally's series here does not start at 1.
+      const first = all[0]
       const last = all[all.length - 1]
       // shortcut: a stray huge number (typo) is not walked, over 5000 wide is skipped.
       if (last - first > 5000) continue
@@ -8874,6 +8879,16 @@ Delete ${doc}?`)) return
       out.push({ prefix, first, last, missing })
     }
     return out.sort((a, b) => a.prefix.localeCompare(b.prefix))
+  }, [noteRows, noteVchRows, noteKindFilter, nrFrom, nrTo])
+  // Notes in the same window with no CN/DN no typed yet — left out of the series above.
+  const noteUnnumbered = useMemo(() => {
+    const from = nrFrom || `${fyStartYear()}-04-01`
+    const to = nrTo || `${fyStartYear() + 1}-03-31`
+    return [...noteRows, ...noteVchRows].filter((r) => {
+      if (noteKindFilter !== 'all' && String(r.note_type) !== noteKindFilter) return false
+      const d = String(r.note_date || '').slice(0, 10)
+      return d >= from && d <= to && !String(r.manual_no || '').trim()
+    })
   }, [noteRows, noteVchRows, noteKindFilter, nrFrom, nrTo])
   const noteRegTotals = useMemo(
     () =>
@@ -13028,9 +13043,15 @@ Delete ${doc}?`)) return
                       Missing {noteKindFilter === 'credit' ? 'credit' : noteKindFilter === 'debit' ? 'debit' : ''} note numbers
                     </div>
                     <div className="mb-2" style={{ fontSize: 10.5, fontWeight: 600, color: '#5A6B62' }}>
-                      {nrFrom || nrTo ? 'In the dates filtered above' : 'This financial year, counted from 1'} · notes and note vouchers
+                      {nrFrom || nrTo ? 'In the dates filtered above' : 'This financial year'} · by the CN / DN no (Tally no), from the lowest one entered
                     </div>
-                    {!noteGaps.length && <div style={{ fontSize: 11.5, color: '#5A6B62' }}>No numbered notes in this period.</div>}
+                    {!noteGaps.length && <div style={{ fontSize: 11.5, color: '#5A6B62' }}>No note with a CN / DN no in this period.</div>}
+                    {noteUnnumbered.length > 0 && (
+                      <div className="mb-2 rounded-[4px] border border-[#F2DDB4] bg-[#FFF8EC] px-2 py-1.5" style={{ fontSize: 10.5, fontWeight: 600, color: '#8A5300' }}>
+                        {noteUnnumbered.length} note{noteUnnumbered.length === 1 ? '' : 's'} with no CN / DN no typed yet, so not counted:{' '}
+                        {noteUnnumbered.map((r) => String(r.note_no || '')).join(', ')}. Open each and type its Tally no.
+                      </div>
+                    )}
                     {noteGaps.map((g) => (
                       <div key={g.prefix} className="mb-2 last:mb-0">
                         <div style={{ fontSize: 11.5, fontWeight: 800, color: '#33473E' }}>
