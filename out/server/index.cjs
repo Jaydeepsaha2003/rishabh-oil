@@ -24516,7 +24516,10 @@ function computeMoney(i) {
   const blendedRate = lineQty > 0 ? round235(lines.reduce((s7, l) => s7 + n27(l.rate) * n27(l.qty), 0) / lineQty) : 0;
   const rawPremium = round235(i.invoiceRate - blendedRate);
   const ratePremium = Math.abs(rawPremium) < 0.01 ? 0 : rawPremium;
-  const billedRate = (raw) => i.rateRoundOff == null ? Math.ceil(raw) : round235(raw + n27(i.rateRoundOff));
+  const billedRate = (raw) => (
+    // 1e-6: 24.88 x 120720 / 24.88 is 120720.00000000001 in floating point, which ceil made 120721.
+    i.rateRoundOff == null ? Math.ceil(raw - 1e-6) : round235(raw + n27(i.rateRoundOff))
+  );
   const taxableValue = lines.length > 1 && lineQty > 0 ? lines.reduce((s7, l) => {
     const days = l.interestDays != null ? n27(l.interestDays) : interestDays;
     const addl = l.additionalInterest != null ? n27(l.additionalInterest) : i.additionalInterest || 0;
