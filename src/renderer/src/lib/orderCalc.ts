@@ -87,7 +87,8 @@ export function computeMoney(i: MoneyInput): MoneyResult {
   // existing purchase was struck on), a number is the agreed per-unit
   // adjustment, and 0 is none at all.
   const billedRate = (raw: number): number =>
-    i.rateRoundOff == null ? Math.ceil(raw) : r2(raw + num(i.rateRoundOff))
+    // 1e-6: 24.88 x 120720 / 24.88 is 120720.00000000001 in floating point, which ceil made 120721.
+    i.rateRoundOff == null ? Math.ceil(raw - 1e-6) : r2(raw + num(i.rateRoundOff))
   const taxableValue =
     lines.length > 1 && lineQty > 0
       ? lines.reduce((s, l) => {

@@ -1316,6 +1316,10 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
   const allCoIds = coCtx.companies.filter((c) => c.active).map((c) => Number(c.id))
   const allCos = !!coCtx.allCompanies && allCoIds.length > 1
   const allCoKey = allCos ? allCoIds.join(',') : ''
+  // The header's All companies widens Tanker movement too, not just the purchase list.
+  useEffect(() => {
+    setMoveCompany((m) => (allCos ? 'all' : m === 'all' ? 'active' : m))
+  }, [allCos])
   // Another company's row is worked on in its own company: switch, then open.
   const otherCoClick = (e: React.MouseEvent, row: Row): void => {
     if (!allCos || Number(row.company_id) === Number(coCtx.companyId)) return
