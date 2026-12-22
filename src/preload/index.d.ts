@@ -716,6 +716,9 @@ export interface Api {
     reopen: (id: number) => Promise<{ id: number }>
     remove: (id: number) => Promise<{ id: number }>
     addLien: (values: { fd_id: number; lc_id: number; amount: number; date?: string; note?: string }) => Promise<{ id: number }>
+    move: (values: { id: number; company_id: number; pin: string }) => Promise<{ id: number; company_id: number }>
+    setPin: (values: { pin: string; old_pin?: string }) => Promise<{ set: true }>
+    pinStatus: () => Promise<{ set: boolean }>
     releaseLien: (id: number, date?: string) => Promise<{ id: number }>
     deleteLien: (id: number) => Promise<{ id: number }>
     trimLien: (id: number) => Promise<{ id: number; amount: number }>

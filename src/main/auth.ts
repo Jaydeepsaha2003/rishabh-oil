@@ -16,13 +16,13 @@ function toPlain(res: ResultSet): Row[] {
 }
 
 // scrypt via Node's built-in crypto — no native module, packages cleanly on all platforms.
-function hashPassword(pw: string): string {
+export function hashPassword(pw: string): string {
   const salt = randomBytes(16).toString('hex')
   const hash = scryptSync(pw, salt, 64).toString('hex')
   return `${salt}:${hash}`
 }
 
-function verifyPassword(pw: string, stored: string): boolean {
+export function verifyPassword(pw: string, stored: string): boolean {
   const [salt, hash] = (stored || '').split(':')
   if (!salt || !hash) return false
   const computed = scryptSync(pw, salt, 64)

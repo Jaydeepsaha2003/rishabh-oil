@@ -3630,6 +3630,8 @@ const REQUIRED_COLUMNS: { table: string; column: string; type: string }[] = [
   { table: 'notes', column: 'manual_no', type: 'TEXT' },
   // The transporter's GST number, kept on the master.
   { table: 'transporters', column: 'gstin', type: 'TEXT' },
+  // Each user's own 4-digit PIN (hashed) for moving an FD to the other company.
+  { table: 'users', column: 'fd_pin', type: 'TEXT' },
   // The bank's own date for a Reco voucher (cheque cleared / credited) — the
   // value date entered from the Day Book; nothing posts on it.
   { table: 'journal_entries', column: 'value_date', type: 'TEXT' },

@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
-import { ArrowUpRight, CheckCircle2, ChevronDown, Landmark, Link2, Loader2, Lock, Pencil, PiggyBank, Plus, RotateCcw, Search, Trash2, Unlock, Wallet, X } from 'lucide-react'
+import { ArrowRightLeft, ArrowUpRight, CheckCircle2, ChevronDown, Landmark, Link2, Loader2, Lock, Pencil, PiggyBank, Plus, RotateCcw, Search, Trash2, Unlock, Wallet, X } from 'lucide-react'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { DatePicker } from '@/components/ui/date-picker'
@@ -8,6 +8,7 @@ import { formatDate, formatINR, todayISO } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { RowActions } from '@/components/ui/row-actions'
 import { colFilter, useColFilterStore } from '@/lib/colFilters'
+import { useCompany } from '@/lib/companyContext'
 
 // FIXED DEPOSITS (fixedDeposits.ts): every FD the company holds, how much of it
 // is held as security against LCs, and how much is free. A lien releases by
@@ -61,6 +62,7 @@ export function FixedDeposits({ lcs, onCount, onOpenLc }: { lcs: Row[]; onCount?
   const [form, setForm] = useState<Row | null>(null)
   const [lien, setLien] = useState<Row | null>(null)
   const [closing, setClosing] = useState<Row | null>(null)
+  const [moving, setMoving] = useState<Row | null>(null)
 
   const load = useCallback(() => {
     window.api.fd
@@ -385,6 +387,13 @@ export function FixedDeposits({ lcs, onCount, onOpenLc }: { lcs: Row[]; onCount?
                                 icon: Pencil,
                                 onClick: () => setForm({ ...f, amount: String(f.amount), interest_pct: String(f.interest_pct), maturity_amount: f.maturity_amount ? String(f.maturity_amount) : '' })
                               },
+                              {
+                                label: 'Move to other company',
+                                icon: ArrowRightLeft,
+                                disabled: lienLive.length > 0,
+                                disabledReason: 'Under lien — release it first',
+                                onClick: () => setMoving(f)
+                              },
                               f.status === 'closed'
                                 ? { label: 'Reopen', icon: RotateCcw, onClick: () => void act(() => window.api.fd.reopen(id), `${f.fd_no} reopened`) }
                                 : { label: n(f.days_left) > 0 ? 'Preclose / encash' : 'Close — matured', icon: CheckCircle2, onClick: () => setClosing({ id, fd_no: f.fd_no, date: todayISO(), amount: String(n(f.maturity_value)) }) },
@@ -523,6 +532,7 @@ export function FixedDeposits({ lcs, onCount, onOpenLc }: { lcs: Row[]; onCount?
       )}
       {form && <FdForm init={form} lcs={lcs} onClose={() => setForm(null)} onSaved={() => { setForm(null); load() }} />}
       {lien && <LienDialog init={lien} fds={all} lcs={lcs} onClose={() => setLien(null)} onSaved={() => { setLien(null); load() }} />}
+      {moving && <MoveFdDialog fd={moving} onClose={() => setMoving(null)} onMoved={() => { setMoving(null); load() }} />}
       {closing && (
         <CloseFdDialog
           init={closing}
@@ -534,6 +544,117 @@ export function FixedDeposits({ lcs, onCount, onOpenLc }: { lcs: Row[]; onCount?
         />
       )}
     </div>
+  )
+}
+
+/** Move an FD to the other company, confirmed with the user's own 4-digit PIN (set here the first time). */
+function MoveFdDialog({ fd, onClose, onMoved }: { fd: Row; onClose: () => void; onMoved: () => void }): React.JSX.Element {
+  const { companies } = useCompany()
+  const others = companies.filter((c) => c.active && Number(c.id) !== n(fd.company_id))
+  const [to, setTo] = useState(others.length === 1 ? String(others[0].id) : '')
+  const [hasPin, setHasPin] = useState<boolean | null>(null)
+  const [pin, setPin] = useState('')
+  const [pin2, setPin2] = useState('')
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    window.api.fd
+      .pinStatus()
+      .then((r) => setHasPin(r.set))
+      .catch(() => setHasPin(true))
+  }, [])
+  const digits = (v: string): string => v.replace(/\D/g, '').slice(0, 4)
+  const ready = !!to && pin.length === 4 && (hasPin || pin2 === pin)
+  async function go(): Promise<void> {
+    setBusy(true)
+    try {
+      if (!hasPin) {
+        await window.api.fd.setPin({ pin })
+        setHasPin(true)
+      }
+      await window.api.fd.move({ id: n(fd.id), company_id: Number(to), pin })
+      toast.success(`${String(fd.fd_no)} moved to ${String(others.find((c) => String(c.id) === to)?.name || 'the other company')}`)
+      onMoved()
+    } catch (e) {
+      toast.error(errText(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Dialog open onOpenChange={(o) => !o && !busy && onClose()}>
+      <DialogContent className="max-w-[420px] p-0">
+        <div className="bg-[#0B3D2E] px-5 py-3.5 text-white">
+          <div className="text-[9.5px] font-extrabold uppercase tracking-[.14em] text-[#C7F03F]">Fixed deposit</div>
+          <DialogTitle className="text-[16px] font-extrabold text-white">Move {String(fd.fd_no)} to another company</DialogTitle>
+        </div>
+        <div className="space-y-3 px-5 py-4">
+          <div>
+            <span className={lbl}>Move to</span>
+            <Select value={to} onValueChange={setTo}>
+              <SelectTrigger className="h-9">
+                <SelectValue placeholder="Choose the company" />
+              </SelectTrigger>
+              <SelectContent>
+                {others.map((c) => (
+                  <SelectItem key={String(c.id)} value={String(c.id)}>
+                    {String(c.name)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          {hasPin === false && (
+            <div className="rounded-[5px] border border-[#C6DAF0] bg-[#F4F8FD] px-3 py-2 text-[11.5px] font-semibold text-[#1B4E82]">
+              First time: choose your own 4-digit PIN. You will type it every time you move an FD.
+            </div>
+          )}
+          <div className={cn('grid gap-3', hasPin === false && 'grid-cols-2')}>
+            <div>
+              <span className={lbl}>{hasPin === false ? 'New PIN' : 'Your PIN'}</span>
+              <input
+                type="password"
+                inputMode="numeric"
+                autoComplete="off"
+                aria-label={hasPin === false ? 'New PIN' : 'Your PIN'}
+                value={pin}
+                onChange={(e) => setPin(digits(e.target.value))}
+                placeholder="••••"
+                className={cn(inp, 'tracking-[.4em]')}
+              />
+            </div>
+            {hasPin === false && (
+              <div>
+                <span className={lbl}>Type it again</span>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  aria-label="Type the PIN again"
+                  value={pin2}
+                  onChange={(e) => setPin2(digits(e.target.value))}
+                  placeholder="••••"
+                  className={cn(inp, 'tracking-[.4em]')}
+                />
+              </div>
+            )}
+          </div>
+          <div className="text-[11px] font-semibold text-[#7A8C82]">The FD goes to the other company. A lien must be released first; no voucher is posted.</div>
+        </div>
+        <div className="flex justify-end gap-2 border-t border-[#E4ECE3] bg-[#FBFCFA] px-5 py-3">
+          <button type="button" onClick={onClose} className="h-9 rounded-[5px] border border-[#C9DCCF] bg-white px-4 text-[12px] font-extrabold text-[#33473E]">
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={busy || !ready || hasPin == null}
+            onClick={() => void go()}
+            className="flex h-9 items-center gap-1.5 rounded-[5px] bg-[#0B3D2E] px-5 text-[12px] font-extrabold text-[#C7F03F] hover:bg-[#0F4A38] disabled:opacity-50"
+          >
+            {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />} <ArrowRightLeft className="h-3.5 w-3.5" /> Move FD
+          </button>
+        </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 

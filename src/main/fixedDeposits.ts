@@ -2,6 +2,8 @@ import type { ResultSet } from '@libsql/client'
 import { getClient, todayISO } from './db'
 import { getActiveCompanyId } from './company'
 import { withDbTransaction } from './dbTransaction'
+import { getCurrentUser } from './currentUser'
+import { hashPassword, verifyPassword } from './auth'
 
 // ---------------------------------------------------------------------------
 // FIXED DEPOSITS, and the LCs they secure.
@@ -232,6 +234,53 @@ export async function reopenFd(id: number): Promise<{ id: number }> {
  * it posts nothing). Refused only when an LC repayment / preclosure already
  * settled one of its liens: undo that first, as for the lien itself.
  */
+// MOVE AN FD TO THE OTHER COMPANY. Anyone who may edit FDs can do it, confirmed
+// with their own 4-digit PIN (users.fd_pin, hashed), set the first time.
+async function myPin(): Promise<{ id: number; pin: string | null }> {
+  const { id } = getCurrentUser()
+  if (!id) throw new Error('Sign in to move an FD')
+  const r = await getClient().execute({ sql: 'SELECT fd_pin FROM users WHERE id = ?', args: [id] })
+  return { id, pin: r.rows[0]?.fd_pin ? String(r.rows[0].fd_pin) : null }
+}
+const fourDigits = (v: unknown): string => {
+  const p = String(v ?? '').trim()
+  if (!/^\d{4}$/.test(p)) throw new Error('The PIN is 4 digits')
+  return p
+}
+
+/** Whether the signed-in user has set their FD PIN yet. */
+export async function fdPinSet(): Promise<{ set: boolean }> {
+  return { set: !!(await myPin()).pin }
+}
+
+/** Set (or change) the signed-in user's FD PIN. Changing needs the old one.
+ * shortcut: a forgotten PIN has no reset screen — clear users.fd_pin for that user. */
+export async function setFdPin(v: { pin: string; old_pin?: string }): Promise<{ set: true }> {
+  const me = await myPin()
+  if (me.pin && !verifyPassword(String(v.old_pin ?? ''), me.pin)) throw new Error('The old PIN is wrong')
+  await getClient().execute({ sql: 'UPDATE users SET fd_pin = ? WHERE id = ?', args: [hashPassword(fourDigits(v.pin)), me.id] })
+  return { set: true }
+}
+
+export async function moveFdCompany(v: { id: number; company_id: number; pin: string }): Promise<{ id: number; company_id: number }> {
+  const me = await myPin()
+  if (!me.pin) throw new Error('Set your 4-digit FD PIN first')
+  if (!verifyPassword(fourDigits(v.pin), me.pin)) throw new Error('Wrong PIN')
+  const to = n(v.company_id)
+  const co = await getClient().execute({ sql: 'SELECT id, name FROM companies WHERE id = ?', args: [to] })
+  if (!co.rows.length) throw new Error('Pick the company to move it to')
+  return withDbTransaction(async () => {
+    const fd = (await listFds()).find((x) => n(x.id) === n(v.id))
+    if (!fd) throw new Error('That FD is not in this company')
+    if (n(fd.company_id) === to) throw new Error(`${fd.fd_no} is already in ${String(co.rows[0].name)}`)
+    // A lien ties it to an LC of this company — free it there first.
+    const held = (fd.liens as Row[]).find((l) => l.active)
+    if (held) throw new Error(`${fd.fd_no} is under lien on ${held.lc_no || 'an LC'} — release the lien before moving it`)
+    await getClient().execute({ sql: 'UPDATE fixed_deposits SET company_id = ? WHERE id = ?', args: [to, n(v.id)] })
+    return { id: n(v.id), company_id: to }
+  })
+}
+
 export async function deleteFd(id: number): Promise<{ id: number }> {
   return withDbTransaction(async () => {
     const fd = (await listFds()).find((x) => n(x.id) === n(id))

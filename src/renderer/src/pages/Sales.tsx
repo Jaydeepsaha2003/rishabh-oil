@@ -3843,7 +3843,8 @@ function SalesTab({
                   // lines the row up: every cell is label / 36px control /
                   // caption at the same heights, so the controls share one
                   // baseline instead of each cell centring its own contents.
-                  'mt-3 items-start gap-x-3 gap-y-2 rounded-[4px] border-[#DCE7DB] bg-[#F7FAF6] p-3 sm:grid-cols-2 lg:grid-cols-4 [&_input]:!h-9 [&_input]:!rounded-[4px] [&_input]:!border-[#C3D2C6] [&_input]:!text-[13.5px] [&_[data-slot=select-trigger]]:!h-9 [&_[data-slot=select-trigger]]:!rounded-[4px] [&_[data-slot=select-trigger]]:!border-[#C3D2C6] [&_[data-slot=select-trigger]]:!text-[12.5px] [&_[data-slot=date-picker]]:!h-9 [&_[data-slot=date-picker]]:!rounded-[4px] [&_[data-slot=date-picker]]:!border-[#C3D2C6] [&_[data-slot=date-picker]]:!text-[13.5px] [&>div]:!gap-1 [&_label]:!mb-0 [&_label]:!text-[11px] [&_label]:!font-semibold [&_label]:!leading-[14px] [&_label]:!text-[#33473E] [&_p]:!text-[#5A6B62]'
+                  // Fixed, narrow columns: the fields are short, and stretched over a wide screen they read as empty bars.
+                  'mt-3 items-start gap-x-3 gap-y-2 rounded-[4px] border-[#DCE7DB] bg-[#F7FAF6] p-3 sm:grid-cols-2 lg:grid-cols-[240px_170px_150px_150px] lg:justify-start [&_input]:!h-9 [&_input]:!rounded-[4px] [&_input]:!border-[#C3D2C6] [&_input]:!text-[13.5px] [&_[data-slot=select-trigger]]:!h-9 [&_[data-slot=select-trigger]]:!rounded-[4px] [&_[data-slot=select-trigger]]:!border-[#C3D2C6] [&_[data-slot=select-trigger]]:!text-[12.5px] [&_[data-slot=date-picker]]:!h-9 [&_[data-slot=date-picker]]:!rounded-[4px] [&_[data-slot=date-picker]]:!border-[#C3D2C6] [&_[data-slot=date-picker]]:!text-[13.5px] [&>div]:!gap-1 [&_label]:!mb-0 [&_label]:!text-[11px] [&_label]:!font-semibold [&_label]:!leading-[14px] [&_label]:!text-[#33473E] [&_p]:!text-[#5A6B62]'
               )}
             >
               <div className="flex flex-col gap-1.5">
@@ -3891,14 +3892,6 @@ function SalesTab({
                 <Input type="number" className="bg-white" value={header.transport_rate ?? ''} onChange={(e) => setHeaderField('transport_rate', e.target.value)} />
                 {!__WEB__ && <span className="text-[10px] text-muted-foreground">per case for a packed item, per MT for a loose one</span>}
               </div>
-              {/* Which transporter freight bill took this invoice's freight. */}
-              {editingGroup && (
-                <FreightBillsStrip
-                  kind="sale"
-                  ids={rows.filter((r) => String(r.invoice_group || `LEGACY-${r.id}`) === editingGroup).map((r) => Number(r.id))}
-                  onOpenVoucher={onOpenVoucher}
-                />
-              )}
               {/* The tolerance this delivery is judged by when it is weighed in
                   at the other end. Left blank it falls back to the sales
                   bargain, and then to the mill-wide default — so it only needs
@@ -3938,6 +3931,16 @@ function SalesTab({
                   </span>
                 )}
               </div>
+              {/* Which transporter freight bill took this invoice's freight — its own row under the fields. */}
+              {editingGroup && (
+                <div className="col-span-full">
+                  <FreightBillsStrip
+                    kind="sale"
+                    ids={rows.filter((r) => String(r.invoice_group || `LEGACY-${r.id}`) === editingGroup).map((r) => Number(r.id))}
+                    onOpenVoucher={onOpenVoucher}
+                  />
+                </div>
+              )}
               {/* What the checkbox does to the books. On the website this
                   moved into the ? beside the checkbox itself — as a paragraph
                   it was the tallest thing in a panel meant to be glanced at. */}
