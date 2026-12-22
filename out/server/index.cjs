@@ -3854,6 +3854,349 @@ var init_lcLedgers = __esm({
   }
 });
 
+// src/main/access.ts
+function toPlain3(res) {
+  return res.rows.map((r) => {
+    const o = {};
+    for (const col of res.columns) o[col] = r[col];
+    return o;
+  });
+}
+function machineIp() {
+  const ifaces = import_os.default.networkInterfaces();
+  for (const name of Object.keys(ifaces)) {
+    for (const ni of ifaces[name] || []) {
+      if (ni.family === "IPv4" && !ni.internal) return ni.address;
+    }
+  }
+  return "127.0.0.1";
+}
+async function isIpAllowed(ip) {
+  const c = getClient();
+  const res = await c.execute({ sql: "SELECT active FROM ip_access WHERE ip = ?", args: [ip] });
+  if (!res.rows.length) {
+    await c.execute({
+      sql: "INSERT INTO ip_access (ip, active, first_seen, last_seen) VALUES (?, 1, datetime('now'), datetime('now'))",
+      args: [ip]
+    });
+    return true;
+  }
+  await c.execute({ sql: "UPDATE ip_access SET last_seen = datetime('now') WHERE ip = ?", args: [ip] });
+  return !!res.rows[0].active;
+}
+async function recordSession(userId, username, ip) {
+  await getClient().execute({
+    sql: `INSERT INTO sessions (user_id, username, ip, last_seen) VALUES (?, ?, ?, datetime('now'))
+          ON CONFLICT(user_id, ip) DO UPDATE SET username = excluded.username, last_seen = datetime('now')`,
+    args: [userId, username, ip]
+  });
+}
+async function heartbeat(userId, username) {
+  const ip = machineIp();
+  const allowed = await isIpAllowed(ip);
+  if (!allowed) return { blocked: true };
+  await recordSession(userId, username, ip);
+  clearAccessCache();
+  const res = await getClient().execute({
+    sql: "SELECT role, full_name, permissions, active FROM users WHERE id = ? LIMIT 1",
+    args: [userId]
+  });
+  if (!res.rows.length) return { blocked: false, revoked: true };
+  const r = res.rows[0];
+  if (Number(r.active) === 0) return { blocked: false, revoked: true };
+  let permissions = {};
+  try {
+    permissions = r.permissions ? JSON.parse(String(r.permissions)) : {};
+  } catch {
+    permissions = {};
+  }
+  return {
+    blocked: false,
+    role: String(r.role || ""),
+    full_name: String(r.full_name || ""),
+    permissions
+  };
+}
+async function liveUsers() {
+  const res = await getClient().execute(
+    "SELECT * FROM sessions WHERE last_seen >= datetime('now', '-90 seconds') ORDER BY last_seen DESC"
+  );
+  return toPlain3(res);
+}
+async function listIps() {
+  return toPlain3(await getClient().execute("SELECT * FROM ip_access ORDER BY last_seen DESC"));
+}
+async function setIpActive(id, active) {
+  await getClient().execute({
+    sql: "UPDATE ip_access SET active = ? WHERE id = ?",
+    args: [active ? 1 : 0, id]
+  });
+  return { id };
+}
+async function logEvent(userId, username, ip, action, detail, companyId, entity, entityId, entityKey) {
+  await getClient().execute({
+    sql: `INSERT INTO user_logs (user_id, username, ip, action, detail, company_id, entity, entity_id, entity_key)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    args: [
+      userId,
+      username,
+      ip,
+      action,
+      detail || null,
+      companyId ?? null,
+      entity || null,
+      entityId ?? null,
+      entityKey || null
+    ]
+  });
+}
+async function entityHistory(entity, opts = {}) {
+  const names = (Array.isArray(entity) ? entity : [entity]).filter(Boolean);
+  const id = Number(opts.id) || null;
+  const key3 = opts.key ? String(opts.key) : null;
+  const detail = opts.detail ? String(opts.detail) : null;
+  if (!names.length || !id && !key3 && !detail) return [];
+  const match = [];
+  const args = [...names];
+  if (id) {
+    match.push("entity_id = ?");
+    args.push(id);
+  }
+  if (key3) {
+    match.push("entity_key = ?");
+    args.push(key3);
+  }
+  if (detail) {
+    match.push("(entity_id IS NULL AND entity_key IS NULL AND detail = ?)");
+    args.push(detail);
+  }
+  args.push(Math.min(Math.max(Number(opts.limit) || 200, 1), 500));
+  const res = await getClient().execute({
+    sql: `SELECT id, created_at, username, ip, action, detail
+          FROM user_logs
+          WHERE entity IN (${names.map(() => "?").join(",")})
+            AND (${match.join(" OR ")})
+          ORDER BY id ASC
+          LIMIT ?`,
+    args
+  });
+  return toPlain3(res);
+}
+async function listLogs(filter = {}) {
+  const where = [];
+  const args = [];
+  if (filter.username) {
+    const usernames = (Array.isArray(filter.username) ? filter.username : [filter.username]).filter(Boolean);
+    if (usernames.length) {
+      where.push(`username IN (${usernames.map(() => "?").join(",")})`);
+      args.push(...usernames);
+    }
+  }
+  if (filter.entity) {
+    const entities = (Array.isArray(filter.entity) ? filter.entity : [filter.entity]).filter(Boolean);
+    if (entities.length) {
+      where.push(`entity IN (${entities.map(() => "?").join(",")})`);
+      args.push(...entities);
+    }
+  }
+  if (filter.action) {
+    where.push("action = ?");
+    args.push(filter.action);
+  }
+  if (filter.from) {
+    where.push("created_at >= ?");
+    args.push(filter.from);
+  }
+  if (filter.to) {
+    where.push("created_at <= ?");
+    args.push(`${filter.to} 23:59:59`);
+  }
+  if (filter.q) {
+    where.push("(detail LIKE ? OR entity LIKE ? OR action LIKE ? OR username LIKE ?)");
+    const like = `%${filter.q}%`;
+    args.push(like, like, like, like);
+  }
+  const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
+  args.push(Math.min(Math.max(Number(filter.limit) || 500, 1), 2e3));
+  const rows2 = toPlain3(
+    await getClient().execute({
+      sql: `SELECT * FROM user_logs ${whereSql} ORDER BY id DESC LIMIT ?`,
+      args
+    })
+  );
+  const u = toPlain3(await getClient().execute("SELECT DISTINCT username FROM user_logs WHERE username IS NOT NULL ORDER BY username"));
+  const en = toPlain3(await getClient().execute("SELECT DISTINCT entity FROM user_logs WHERE entity IS NOT NULL AND entity != '' ORDER BY entity"));
+  return {
+    rows: rows2,
+    users: u.map((r) => String(r.username)),
+    entities: en.map((r) => String(r.entity))
+  };
+}
+async function cleanupLogs() {
+  const days = Number(await getSetting("log_retention_days") ?? "30") || 30;
+  await getClient().execute({
+    sql: `DELETE FROM user_logs WHERE created_at < datetime('now', '-' || ? || ' days')`,
+    args: [days]
+  });
+}
+var import_os;
+var init_access = __esm({
+  "src/main/access.ts"() {
+    import_os = __toESM(require("os"));
+    init_db();
+    init_repos();
+    init_access_gate();
+  }
+});
+
+// src/main/auth.ts
+function toPlain4(res) {
+  return res.rows.map((r) => {
+    const o = {};
+    for (const col of res.columns) o[col] = r[col];
+    return o;
+  });
+}
+function hashPassword(pw) {
+  const salt = (0, import_crypto.randomBytes)(16).toString("hex");
+  const hash = (0, import_crypto.scryptSync)(pw, salt, 64).toString("hex");
+  return `${salt}:${hash}`;
+}
+function verifyPassword(pw, stored) {
+  const [salt, hash] = (stored || "").split(":");
+  if (!salt || !hash) return false;
+  const computed = (0, import_crypto.scryptSync)(pw, salt, 64);
+  const expected = Buffer.from(hash, "hex");
+  return expected.length === computed.length && (0, import_crypto.timingSafeEqual)(computed, expected);
+}
+async function seedDefaultAdmin() {
+  const c = getClient();
+  const res = await c.execute("SELECT COUNT(*) AS n FROM users");
+  if (Number(res.rows[0].n) > 0) return;
+  await c.execute({
+    sql: "INSERT INTO users (username, password_hash, full_name, role, active) VALUES (?, ?, ?, 'admin', 1)",
+    args: ["admin", hashPassword("admin123"), "Rishabh Aggarwal"]
+  });
+  console.log("[auth] seeded default admin (admin / admin123)");
+}
+async function login(username, password) {
+  const ip = machineIp();
+  if (!await isIpAllowed(ip)) {
+    throw new Error("This device has been blocked by the administrator");
+  }
+  const res = await getClient().execute({
+    sql: "SELECT * FROM users WHERE lower(username) = lower(?) AND active = 1 LIMIT 1",
+    args: [username]
+  });
+  if (!res.rows.length) throw new Error("Invalid username or password");
+  const u = toPlain4(res)[0];
+  if (!verifyPassword(password, String(u.password_hash))) {
+    throw new Error("Invalid username or password");
+  }
+  await recordSession(Number(u.id), String(u.username), ip);
+  setCurrentUser(Number(u.id), String(u.username));
+  await logEvent(Number(u.id), String(u.username), ip, "login", null, null, "Session", null);
+  return {
+    id: u.id,
+    username: u.username,
+    full_name: u.full_name,
+    role: u.role,
+    permissions: parsePermissions(u.permissions)
+  };
+}
+function parsePermissions(value) {
+  if (!value) return {};
+  try {
+    const p = JSON.parse(String(value));
+    if (Array.isArray(p)) {
+      const out = {};
+      for (const k of p) out[String(k)] = "write";
+      return out;
+    }
+    return p && typeof p === "object" ? p : {};
+  } catch {
+    return {};
+  }
+}
+async function listUsers() {
+  const res = await getClient().execute(
+    "SELECT id, username, full_name, role, active, permissions, created_at FROM users ORDER BY id ASC"
+  );
+  return toPlain4(res);
+}
+async function createUser(v) {
+  if (!v.username) throw new Error("Username is required");
+  if (!v.password) throw new Error("Password is required");
+  const args = [
+    v.username,
+    hashPassword(String(v.password)),
+    v.full_name || null,
+    v.role || "viewer",
+    v.active ? 1 : 0,
+    JSON.stringify(v.permissions && typeof v.permissions === "object" ? v.permissions : {})
+  ];
+  try {
+    const res = await getClient().execute({
+      sql: "INSERT INTO users (username, password_hash, full_name, role, active, permissions) VALUES (?, ?, ?, ?, ?, ?)",
+      args
+    });
+    return { id: Number(res.lastInsertRowid) };
+  } catch (e) {
+    if (String(e.message).includes("UNIQUE")) throw new Error("Username already exists");
+    throw e;
+  }
+}
+async function assertTdsDeskAllowed(id, perms) {
+  const sales = perms?.sales;
+  if (!sales || typeof sales !== "object" || sales.scope !== "tds") return;
+  if (id == null) return;
+  const cur = await getClient().execute({ sql: "SELECT role, permissions FROM users WHERE id = ?", args: [id] });
+  const row = cur.rows[0];
+  if (!row) return;
+  if (String(row.role) === "admin") throw new Error("An admin already has the whole Sales page \u2014 the customer-TDS desk cannot be given to an admin");
+  let old = null;
+  try {
+    old = JSON.parse(String(row.permissions || "{}"));
+  } catch {
+    old = null;
+  }
+  const s7 = old?.sales;
+  const full = s7 === "write" || !!s7 && typeof s7 === "object" && !s7.scope && !!s7.view && !!s7.create && !!s7.edit && !!s7.delete;
+  if (full) {
+    throw new Error("This user has full access to the Sales page, so the customer-TDS desk cannot be assigned. Take their Sales access down first and save, then give the desk.");
+  }
+}
+async function updateUser(id, v) {
+  await assertTdsDeskAllowed(id, v.permissions);
+  const sets = ["full_name = ?", "role = ?", "active = ?", "permissions = ?"];
+  const args = [
+    v.full_name || null,
+    v.role || "viewer",
+    v.active ? 1 : 0,
+    JSON.stringify(v.permissions && typeof v.permissions === "object" ? v.permissions : {})
+  ];
+  if (v.password) {
+    sets.push("password_hash = ?");
+    args.push(hashPassword(String(v.password)));
+  }
+  args.push(id);
+  await getClient().execute({ sql: `UPDATE users SET ${sets.join(", ")} WHERE id = ?`, args });
+  return { id };
+}
+async function deleteUser(id) {
+  await getClient().execute({ sql: "DELETE FROM users WHERE id = ?", args: [id] });
+  return { id };
+}
+var import_crypto;
+var init_auth = __esm({
+  "src/main/auth.ts"() {
+    import_crypto = require("crypto");
+    init_db();
+    init_access();
+    init_currentUser();
+  }
+});
+
 // src/main/fixedDeposits.ts
 var fixedDeposits_exports = {};
 __export(fixedDeposits_exports, {
@@ -3861,17 +4204,20 @@ __export(fixedDeposits_exports, {
   closeFd: () => closeFd,
   deleteFd: () => deleteFd,
   deleteFdLien: () => deleteFdLien,
+  fdPinSet: () => fdPinSet,
   lcFdLiens: () => lcFdLiens,
   lcSecurityNeed: () => lcSecurityNeed,
   listFds: () => listFds,
+  moveFdCompany: () => moveFdCompany,
   releaseFdLien: () => releaseFdLien,
   reopenFd: () => reopenFd,
   saveFd: () => saveFd,
+  setFdPin: () => setFdPin,
   settleLcFds: () => settleLcFds,
   trimFdLien: () => trimFdLien,
   unsettleLcFds: () => unsettleLcFds
 });
-function toPlain3(res) {
+function toPlain5(res) {
   return res.rows.map((r) => {
     const o = {};
     for (const col of res.columns) o[col] = r[col];
@@ -3897,7 +4243,7 @@ async function ensureFd() {
     active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   )`);
-  const have = new Set(toPlain3(await c.execute("PRAGMA table_info(fixed_deposits)")).map((r) => String(r.name)));
+  const have = new Set(toPlain5(await c.execute("PRAGMA table_info(fixed_deposits)")).map((r) => String(r.name)));
   for (const [col, type] of [
     ["bank_kind", "TEXT"],
     // 'own' or 'lc' — which list the bank came from
@@ -3954,8 +4300,8 @@ async function listFds() {
   await ensureFd();
   const c = getClient();
   const cid = getActiveCompanyId();
-  const fds = toPlain3(await c.execute({ sql: "SELECT * FROM fixed_deposits WHERE company_id = ? AND active = 1 ORDER BY COALESCE(maturity_date, start_date), id", args: [cid] }));
-  const liens = toPlain3(await c.execute({ sql: `${LIEN_SQL} WHERE f.fd_id IN (SELECT id FROM fixed_deposits WHERE company_id = ?) ORDER BY f.marked_date, f.id`, args: [cid] }));
+  const fds = toPlain5(await c.execute({ sql: "SELECT * FROM fixed_deposits WHERE company_id = ? AND active = 1 ORDER BY COALESCE(maturity_date, start_date), id", args: [cid] }));
+  const liens = toPlain5(await c.execute({ sql: `${LIEN_SQL} WHERE f.fd_id IN (SELECT id FROM fixed_deposits WHERE company_id = ?) ORDER BY f.marked_date, f.id`, args: [cid] }));
   const today = todayISO();
   const heldOnLc = /* @__PURE__ */ new Map();
   for (const l of liens) if (lienState(l).active) heldOnLc.set(n4(l.lc_id), round22((heldOnLc.get(n4(l.lc_id)) || 0) + n4(l.amount)));
@@ -4048,6 +4394,38 @@ async function reopenFd(id) {
   await getClient().execute({ sql: "UPDATE fixed_deposits SET closed_date = NULL, closed_amount = NULL WHERE id = ?", args: [n4(id)] });
   return { id: n4(id) };
 }
+async function myPin() {
+  const { id } = getCurrentUser();
+  if (!id) throw new Error("Sign in to move an FD");
+  const r = await getClient().execute({ sql: "SELECT fd_pin FROM users WHERE id = ?", args: [id] });
+  return { id, pin: r.rows[0]?.fd_pin ? String(r.rows[0].fd_pin) : null };
+}
+async function fdPinSet() {
+  return { set: !!(await myPin()).pin };
+}
+async function setFdPin(v) {
+  const me = await myPin();
+  if (me.pin && !verifyPassword(String(v.old_pin ?? ""), me.pin)) throw new Error("The old PIN is wrong");
+  await getClient().execute({ sql: "UPDATE users SET fd_pin = ? WHERE id = ?", args: [hashPassword(fourDigits(v.pin)), me.id] });
+  return { set: true };
+}
+async function moveFdCompany(v) {
+  const me = await myPin();
+  if (!me.pin) throw new Error("Set your 4-digit FD PIN first");
+  if (!verifyPassword(fourDigits(v.pin), me.pin)) throw new Error("Wrong PIN");
+  const to = n4(v.company_id);
+  const co = await getClient().execute({ sql: "SELECT id, name FROM companies WHERE id = ?", args: [to] });
+  if (!co.rows.length) throw new Error("Pick the company to move it to");
+  return withDbTransaction(async () => {
+    const fd = (await listFds()).find((x) => n4(x.id) === n4(v.id));
+    if (!fd) throw new Error("That FD is not in this company");
+    if (n4(fd.company_id) === to) throw new Error(`${fd.fd_no} is already in ${String(co.rows[0].name)}`);
+    const held = fd.liens.find((l) => l.active);
+    if (held) throw new Error(`${fd.fd_no} is under lien on ${held.lc_no || "an LC"} \u2014 release the lien before moving it`);
+    await getClient().execute({ sql: "UPDATE fixed_deposits SET company_id = ? WHERE id = ?", args: [to, n4(v.id)] });
+    return { id: n4(v.id), company_id: to };
+  });
+}
 async function deleteFd(id) {
   return withDbTransaction(async () => {
     const fd = (await listFds()).find((x) => n4(x.id) === n4(id));
@@ -4127,7 +4505,7 @@ async function deleteFdLien(id) {
 }
 async function lcFdLiens(lcId) {
   await ensureFd();
-  const rows2 = toPlain3(
+  const rows2 = toPlain5(
     await getClient().execute({
       sql: `${LIEN_SQL.replace("FROM fd_liens f", "FROM fd_liens f JOIN fixed_deposits d ON d.id = f.fd_id").replace("SELECT f.*", "SELECT f.*, d.fd_no, d.bank AS fd_bank, d.amount AS fd_amount, d.maturity_date AS fd_maturity, d.interest_pct AS fd_rate")}
              WHERE f.lc_id = ? ORDER BY f.marked_date, f.id`,
@@ -4139,13 +4517,13 @@ async function lcFdLiens(lcId) {
 async function ensureFdClose() {
   await ensureFd();
   const c = getClient();
-  const lien = new Set(toPlain3(await c.execute("PRAGMA table_info(fd_liens)")).map((r) => String(r.name)));
+  const lien = new Set(toPlain5(await c.execute("PRAGMA table_info(fd_liens)")).map((r) => String(r.name)));
   for (const [col, type] of [["on_close", "TEXT"], ["setoff_amount", "REAL"], ["repayment_id", "INTEGER"]]) {
     if (!lien.has(col)) await c.execute(`ALTER TABLE fd_liens ADD COLUMN ${col} ${type}`);
   }
-  const fd = new Set(toPlain3(await c.execute("PRAGMA table_info(fixed_deposits)")).map((r) => String(r.name)));
+  const fd = new Set(toPlain5(await c.execute("PRAGMA table_info(fixed_deposits)")).map((r) => String(r.name)));
   if (!fd.has("closed_by_lien")) await c.execute("ALTER TABLE fixed_deposits ADD COLUMN closed_by_lien INTEGER");
-  const rep = new Set(toPlain3(await c.execute("PRAGMA table_info(lc_repayments)")).map((r) => String(r.name)));
+  const rep = new Set(toPlain5(await c.execute("PRAGMA table_info(lc_repayments)")).map((r) => String(r.name)));
   if (!rep.has("fd_setoff")) await c.execute("ALTER TABLE lc_repayments ADD COLUMN fd_setoff REAL");
 }
 async function settleLcFds(lcId, repaymentId, date, choices) {
@@ -4185,7 +4563,7 @@ async function unsettleLcFds(repaymentId) {
   if (!n4(repaymentId)) return;
   await ensureFdClose();
   const c = getClient();
-  const liens = toPlain3(await c.execute({ sql: "SELECT id, fd_id, on_close FROM fd_liens WHERE repayment_id = ?", args: [n4(repaymentId)] }));
+  const liens = toPlain5(await c.execute({ sql: "SELECT id, fd_id, on_close FROM fd_liens WHERE repayment_id = ?", args: [n4(repaymentId)] }));
   for (const l of liens) {
     if (l.on_close === "mature" || l.on_close === "setoff") {
       await c.execute({ sql: "UPDATE fixed_deposits SET closed_date = NULL, closed_amount = NULL, closed_by_lien = NULL WHERE id = ? AND closed_by_lien = ?", args: [n4(l.fd_id), n4(l.id)] });
@@ -4193,12 +4571,14 @@ async function unsettleLcFds(repaymentId) {
     await c.execute({ sql: "UPDATE fd_liens SET released_date = NULL, on_close = NULL, setoff_amount = NULL, repayment_id = NULL WHERE id = ?", args: [n4(l.id)] });
   }
 }
-var n4, round22, iso, daysBetween, ready2, LIEN_SQL;
+var n4, round22, iso, daysBetween, ready2, LIEN_SQL, fourDigits;
 var init_fixedDeposits = __esm({
   "src/main/fixedDeposits.ts"() {
     init_db();
     init_company();
     init_dbTransaction();
+    init_currentUser();
+    init_auth();
     n4 = (v) => Number.isFinite(Number(v)) ? Number(v) : 0;
     round22 = (v) => Math.round(v * 100) / 100;
     iso = (v) => String(v || "").slice(0, 10);
@@ -4210,6 +4590,11 @@ var init_fixedDeposits = __esm({
                            COALESCE((SELECT SUM(p.amount * (p.margin_pct - COALESCE(l.margin_pct, 0)) / 100) FROM lc_parts p
                                       WHERE p.lc_id = l.id AND p.margin_pct IS NOT NULL), 0) ELSE l.amount END, 2) AS lc_margin
                     FROM fd_liens f LEFT JOIN letters_of_credit l ON l.id = f.lc_id`;
+    fourDigits = (v) => {
+      const p = String(v ?? "").trim();
+      if (!/^\d{4}$/.test(p)) throw new Error("The PIN is 4 digits");
+      return p;
+    };
   }
 });
 
@@ -4253,7 +4638,7 @@ __export(treasury_exports, {
   syncLcFeeAdjustment: () => syncLcFeeAdjustment,
   treasuryAlerts: () => treasuryAlerts
 });
-function toPlain4(res) {
+function toPlain6(res) {
   return res.rows.map((r) => {
     const o = {};
     for (const col of res.columns) o[col] = r[col];
@@ -4367,7 +4752,7 @@ async function postLcOpening(lcId) {
     const c = getClient();
     const res = await c.execute({ sql: "SELECT * FROM letters_of_credit WHERE id = ?", args: [lcId] });
     if (!res.rows.length) return;
-    const lc = toPlain4(res)[0];
+    const lc = toPlain6(res)[0];
     await dropEntry(n5(lc.journal_entry_id) || null);
     await c.execute({ sql: "UPDATE letters_of_credit SET journal_entry_id = NULL WHERE id = ?", args: [lcId] });
   });
@@ -4389,7 +4774,7 @@ async function postLcUpfrontInterest(lcId, dateIn) {
     const c = getClient();
     const res = await c.execute({ sql: "SELECT * FROM letters_of_credit WHERE id = ?", args: [lcId] });
     if (!res.rows.length) throw new Error("LC not found");
-    const lc = toPlain4(res)[0];
+    const lc = toPlain6(res)[0];
     const bankAcc = await bankAccountFor(lc);
     const oldId = n5(lc.interest_journal_entry_id);
     const L = await lcLedgerNames();
@@ -4453,7 +4838,7 @@ async function syncLcFeeAdjustment(lcId) {
       args: [lcId]
     });
     if (!res.rows.length) return 0;
-    const lc = toPlain4(res)[0];
+    const lc = toPlain6(res)[0];
     const bankAcc = await bankAccountFor(lc);
     const iss = await c.execute({
       sql: `SELECT COALESCE(SUM(CASE WHEN status = 'settled' THEN amount ELSE 0 END), 0) AS settled,
@@ -4505,7 +4890,7 @@ async function refreshLcUpfrontInterest(lcId) {
       args: [lcId]
     });
     if (!res.rows.length) return;
-    const lc = toPlain4(res)[0];
+    const lc = toPlain6(res)[0];
     const jeId = n5(lc.interest_journal_entry_id);
     if (jeId) {
       const je = await c.execute({ sql: "SELECT entry_date FROM journal_entries WHERE id = ?", args: [jeId] });
@@ -4542,7 +4927,7 @@ async function postLcPrematureInterestRebate(lcId, direction, amount2, dateIn) {
       args: [lcId]
     });
     if (!res.rows.length) throw new Error("LC not found");
-    const lc = toPlain4(res)[0];
+    const lc = toPlain6(res)[0];
     const bankAcc = await bankAccountFor(lc);
     const payable = await lcPayable(lc);
     const L = await lcLedgerNames();
@@ -4584,7 +4969,7 @@ async function outstandingSaleRefsForLc(lcId) {
   const c = getClient();
   const res = await c.execute({ sql: "SELECT * FROM letters_of_credit WHERE id = ?", args: [lcId] });
   if (!res.rows.length) throw new Error("LC not found");
-  const lc = toPlain4(res)[0];
+  const lc = toPlain6(res)[0];
   if (String(lc.purpose || "") !== "trading") throw new Error("Payment IN only applies to a Trading LC");
   if (!lc.receivable_party_id) throw new Error("Set the party payment will be received from on this LC first");
   const custRes = await c.execute({ sql: "SELECT name FROM customers WHERE id = ?", args: [Number(lc.receivable_party_id)] });
@@ -4603,7 +4988,7 @@ async function outstandingSaleRefsForLc(lcId) {
           )`,
     args: [lcId]
   });
-  const dealRows = toPlain4(dealsRes);
+  const dealRows = toPlain6(dealsRes);
   if (!dealRows.length) throw new Error("This LC has no linked Trading deal to receive payment against");
   const dealIds = dealRows.map((d) => n5(d.id));
   const linksRes = await c.execute({
@@ -4611,7 +4996,7 @@ async function outstandingSaleRefsForLc(lcId) {
     args: []
   });
   const saleIdsByDeal = /* @__PURE__ */ new Map();
-  for (const r of toPlain4(linksRes)) {
+  for (const r of toPlain6(linksRes)) {
     const k = n5(r.deal_id);
     saleIdsByDeal.set(k, [...saleIdsByDeal.get(k) ?? [], n5(r.sale_id)]);
   }
@@ -4627,7 +5012,7 @@ async function outstandingSaleRefsForLc(lcId) {
           WHERE sl.id IN (${saleIds.join(",")}) GROUP BY key`,
     args: []
   });
-  const bills = toPlain4(salesRes).map((s7) => ({
+  const bills = toPlain6(salesRes).map((s7) => ({
     key: String(s7.key || "").trim(),
     invoice_no: String(s7.invoice_no || ""),
     sale_date: String(s7.sale_date || ""),
@@ -4646,7 +5031,7 @@ async function outstandingSaleRefsForLc(lcId) {
     args: [n5(lc.company_id) || getActiveCompanyId(), ...keys]
   });
   const settledMap = /* @__PURE__ */ new Map();
-  for (const r of toPlain4(settledRes)) settledMap.set(String(r.key), n5(r.amt));
+  for (const r of toPlain6(settledRes)) settledMap.set(String(r.key), n5(r.amt));
   const refs = bills.map((b) => ({ ...b, due: round23(b.due - (settledMap.get(b.key) || 0)) })).filter((b) => b.due > 5e-3);
   return { lc, customerName, refs };
 }
@@ -4722,7 +5107,7 @@ async function postSimplePaymentIn(kind, facilityId, amount2, dateIn, method, ac
     const table = kind === "lc" ? "letters_of_credit" : "bill_discountings";
     const res = await c.execute({ sql: `SELECT * FROM ${table} WHERE id = ?`, args: [n5(facilityId)] });
     if (!res.rows.length) throw new Error(kind === "lc" ? "LC not found" : "Discounted bill not found");
-    const row = toPlain4(res)[0];
+    const row = toPlain6(res)[0];
     const value = round23(n5(amount2));
     if (value < 5e-3) throw new Error("Enter the amount received");
     const date = String(dateIn || todayISO2()).slice(0, 10);
@@ -4746,7 +5131,7 @@ async function outstandingSaleRefsForBd(bdId) {
   const c = getClient();
   const res = await c.execute({ sql: "SELECT * FROM bill_discountings WHERE id = ?", args: [bdId] });
   if (!res.rows.length) throw new Error("Discounted bill not found");
-  const bd = toPlain4(res)[0];
+  const bd = toPlain6(res)[0];
   if (String(bd.purpose || "") !== "trading") throw new Error("Payment IN only applies to a Trading bill");
   if (!bd.receivable_party_id) throw new Error("Set the party payment will be received from on this bill first");
   const custRes = await c.execute({ sql: "SELECT name FROM customers WHERE id = ?", args: [Number(bd.receivable_party_id)] });
@@ -4765,7 +5150,7 @@ async function outstandingSaleRefsForBd(bdId) {
           )`,
     args: [bdId]
   });
-  const dealRows = toPlain4(dealsRes);
+  const dealRows = toPlain6(dealsRes);
   if (!dealRows.length) throw new Error("This bill has no linked Trading deal to receive payment against");
   const dealIds = dealRows.map((d) => n5(d.id));
   const linksRes = await c.execute({
@@ -4773,7 +5158,7 @@ async function outstandingSaleRefsForBd(bdId) {
     args: []
   });
   const saleIdsByDeal = /* @__PURE__ */ new Map();
-  for (const r of toPlain4(linksRes)) {
+  for (const r of toPlain6(linksRes)) {
     const k = n5(r.deal_id);
     saleIdsByDeal.set(k, [...saleIdsByDeal.get(k) ?? [], n5(r.sale_id)]);
   }
@@ -4789,7 +5174,7 @@ async function outstandingSaleRefsForBd(bdId) {
           WHERE sl.id IN (${saleIds.join(",")}) GROUP BY key`,
     args: []
   });
-  const bills = toPlain4(salesRes).map((x) => ({
+  const bills = toPlain6(salesRes).map((x) => ({
     key: String(x.key || "").trim(),
     invoice_no: String(x.invoice_no || ""),
     sale_date: String(x.sale_date || ""),
@@ -4809,7 +5194,7 @@ async function outstandingSaleRefsForBd(bdId) {
     args: [n5(bd.company_id) || getActiveCompanyId(), ...keys]
   });
   const settled = /* @__PURE__ */ new Map();
-  for (const r of toPlain4(settledRes)) settled.set(String(r.key), n5(r.amt));
+  for (const r of toPlain6(settledRes)) settled.set(String(r.key), n5(r.amt));
   const refs = bills.map((b) => ({ ...b, due: round23(b.due - (settled.get(b.key) || 0)) })).filter((b) => b.due > 5e-3);
   return { bd, customerName, refs };
 }
@@ -4887,9 +5272,9 @@ async function previewPaymentInVouchers() {
             WHERE pi.journal_entry_id IS NOT NULL` : `SELECT pi.id, pi.pay_date, pi.amount, pi.journal_entry_id, l.lc_no AS facility, l.company_id, co.name AS company
              FROM lc_payment_ins pi JOIN letters_of_credit l ON l.id = pi.lc_id LEFT JOIN companies co ON co.id = l.company_id
             WHERE pi.journal_entry_id IS NOT NULL`;
-    for (const r of toPlain4(await c.execute(sql))) {
+    for (const r of toPlain6(await c.execute(sql))) {
       const eid = n5(r.journal_entry_id);
-      const head = toPlain4(
+      const head = toPlain6(
         await c.execute({
           sql: `SELECT je.entry_date, je.narration, (SELECT nn.prefix || '/' || nn.serial FROM voucher_numbers nn WHERE nn.entry_id = je.id) AS code
                   FROM journal_entries je WHERE je.id = ?`,
@@ -4897,7 +5282,7 @@ async function previewPaymentInVouchers() {
         })
       )[0];
       if (!head) continue;
-      const lines = toPlain4(
+      const lines = toPlain6(
         await c.execute({
           sql: "SELECT a.name, jl.dr, jl.cr FROM journal_lines jl JOIN ledger_accounts a ON a.id = jl.account_id WHERE jl.entry_id = ? ORDER BY jl.dr DESC",
           args: [eid]
@@ -4929,7 +5314,7 @@ async function removePaymentInVouchers(keys) {
     for (const f of findings2) {
       if (!want.has(String(f.key))) continue;
       const eid = n5(f.entry_id);
-      const old = toPlain4(await c.execute({ sql: "SELECT a.name, jl.dr, jl.cr FROM journal_lines jl JOIN ledger_accounts a ON a.id = jl.account_id WHERE jl.entry_id = ?", args: [eid] }));
+      const old = toPlain6(await c.execute({ sql: "SELECT a.name, jl.dr, jl.cr FROM journal_lines jl JOIN ledger_accounts a ON a.id = jl.account_id WHERE jl.entry_id = ?", args: [eid] }));
       console.log(`[repairs] payment-in voucher ${String(f.code)} (${String(f.kind)} ${String(f.facility)}, ${String(f.date)}, ${String(f.amount)}) removed \u2014 lines ${JSON.stringify(old)}`);
       await dropEntry(eid);
       const table = f.kind === "lc" ? "lc_payment_ins" : "bd_payment_ins";
@@ -4944,7 +5329,7 @@ async function listBdPaymentIns(bdId) {
     sql: "SELECT * FROM bd_payment_ins WHERE bd_id = ? ORDER BY id DESC",
     args: [bdId]
   });
-  return toPlain4(res);
+  return toPlain6(res);
 }
 async function deleteBdPaymentIn(paymentInId) {
   return withDbTransaction(async () => {
@@ -4974,14 +5359,14 @@ async function listAllLcRepayments() {
           ORDER BY l.lc_no, r.repay_date, r.id`,
     args: [getActiveCompanyId()]
   });
-  return toPlain4(res);
+  return toPlain6(res);
 }
 async function listLcPaymentIns(lcId) {
   const res = await getClient().execute({
     sql: "SELECT * FROM lc_payment_ins WHERE lc_id = ? ORDER BY id DESC",
     args: [lcId]
   });
-  return toPlain4(res);
+  return toPlain6(res);
 }
 async function deleteLcPaymentIn(id) {
   return withDbTransaction(async () => {
@@ -5020,7 +5405,7 @@ async function settleLcBillsCombined(issuanceIds, dateIn, reuseEntryId) {
           WHERE i.id IN (${issuanceIds.map(() => "?").join(",")})`,
       args: issuanceIds
     });
-    const bills = toPlain4(res).filter((b) => String(b.status) !== "settled");
+    const bills = toPlain6(res).filter((b) => String(b.status) !== "settled");
     if (!bills.length) return null;
     const first = bills[0];
     if (bills.some((b) => n5(b.lc_id) !== n5(first.lc_id) || n5(b.company_id) !== n5(first.company_id) || n5(b.party_id) !== n5(first.party_id))) {
@@ -5036,7 +5421,7 @@ async function settleLcBillsCombined(issuanceIds, dateIn, reuseEntryId) {
     let fees = 0;
     const seen = /* @__PURE__ */ new Set();
     const partNos = [...new Set(bills.map((b) => n5(b.installment_no)).filter((x) => x > 0))];
-    const partRows = partNos.length ? toPlain4(
+    const partRows = partNos.length ? toPlain6(
       await c.execute({
         sql: `SELECT part_no, interest, charges FROM lc_parts WHERE lc_id = ? AND part_no IN (${partNos.map(() => "?").join(",")})`,
         args: [n5(first.lc_id), ...partNos]
@@ -5139,7 +5524,7 @@ async function resyncLcSettlement(lcId) {
     });
     if (!res.rows.length) return;
     const groups = /* @__PURE__ */ new Map();
-    for (const r of toPlain4(res)) {
+    for (const r of toPlain6(res)) {
       const je = n5(r.journal_entry_id);
       const atReceipt = n5(r.installment_no) <= 1 && !!r.payment_received_date;
       const date = atReceipt ? String(r.payment_received_date) : String(r.settled_date || "");
@@ -5202,7 +5587,7 @@ async function listLcRepayments(lcId) {
           WHERE r.lc_id = ? ORDER BY r.id DESC`,
     args: [lcId]
   });
-  return toPlain4(res);
+  return toPlain6(res);
 }
 async function postLcRepaymentEntry(repaymentId) {
   return withDbTransaction(async () => {
@@ -5219,7 +5604,7 @@ async function postLcRepaymentEntry(repaymentId) {
       args: [repaymentId]
     });
     if (!res.rows.length) throw new Error("Repayment not found");
-    const rep = toPlain4(res)[0];
+    const rep = toPlain6(res)[0];
     const bankAcc = await bankAccountFor(rep);
     const payable = await lcPayable(rep);
     const L = await lcLedgerNames();
@@ -5322,7 +5707,7 @@ async function fileLcRepaymentsAsPayments() {
 }
 async function repairLcRepaymentAccount() {
   const c = getClient();
-  const bad = toPlain4(
+  const bad = toPlain6(
     await c.execute(`SELECT jl.id AS line_id, jl.entry_id, r.lc_id
                        FROM journal_lines jl
                        JOIN ledger_accounts a ON a.id = jl.account_id
@@ -5337,7 +5722,7 @@ async function repairLcRepaymentAccount() {
       args: [n5(row.lc_id)]
     });
     if (!lcRes.rows.length) continue;
-    const want = (await lcPayable(toPlain4(lcRes)[0])).trim().toUpperCase();
+    const want = (await lcPayable(toPlain6(lcRes)[0])).trim().toUpperCase();
     const acc = await c.execute({
       sql: "SELECT id FROM ledger_accounts WHERE TRIM(UPPER(name)) = ? LIMIT 1",
       args: [want]
@@ -5512,7 +5897,7 @@ async function treasuryAlertsOne() {
   const c = getClient();
   const cid = getActiveCompanyId();
   const today = todayISO2();
-  const lcs = toPlain4(
+  const lcs = toPlain6(
     await c.execute({
       sql: `SELECT l.*, s.name AS supplier_name,
                    COALESCE((SELECT SUM(amount) FROM lc_issuances WHERE lc_id = l.id), 0) AS utilized
@@ -5523,7 +5908,7 @@ async function treasuryAlertsOne() {
     })
   );
   const lcExpiring = lcs.filter((l) => !l.preclosed_date).map((l) => ({ ...l, days_left: l.expiry_date ? daysBetween2(today, String(l.expiry_date)) : null })).filter((l) => l.days_left != null && l.days_left <= 15).sort((a, b) => a.days_left - b.days_left);
-  const lcBills = toPlain4(
+  const lcBills = toPlain6(
     await c.execute({
       sql: `SELECT i.*, l.lc_no, l.bank, s.name AS supplier_name, o.invoice_no
             FROM lc_issuances i
@@ -5535,7 +5920,7 @@ async function treasuryAlertsOne() {
     })
   );
   const lcBillsDue = lcBills.map((b) => ({ ...b, days_left: daysBetween2(today, String(b.due_date)) })).filter((b) => b.days_left <= 7).sort((a, b) => a.days_left - b.days_left);
-  const bd = toPlain4(
+  const bd = toPlain6(
     await c.execute({
       sql: `SELECT bd.*, nb.name AS nbfc_name,
                    COALESCE(s.name, cu.name) AS party_name
@@ -5574,7 +5959,7 @@ var init_treasury = __esm({
 });
 
 // src/main/facilities.ts
-function toPlain5(res) {
+function toPlain7(res) {
   return res.rows.map((r) => {
     const o = {};
     for (const col of res.columns) o[col] = r[col];
@@ -5603,7 +5988,7 @@ async function listFacilities() {
           ORDER BY f.active DESC, f.name`,
     args: [getActiveCompanyId()]
   });
-  return toPlain5(res).map((f) => {
+  return toPlain7(res).map((f) => {
     const committed = n6(f.lc_committed) + n6(f.other_outstanding);
     return {
       ...f,
@@ -5619,7 +6004,7 @@ async function listFacilityExposures(facilityId) {
     sql: "SELECT * FROM facility_exposures WHERE facility_id = ? ORDER BY kind, id",
     args: [facilityId]
   });
-  return toPlain5(res);
+  return toPlain7(res);
 }
 function facilityArgs(v) {
   return FACILITY_COLS.map((k) => {
@@ -5961,7 +6346,7 @@ __export(consignment_exports, {
   updateConsignment: () => updateConsignment,
   validateConsignmentLots: () => validateConsignmentLots
 });
-function toPlain6(res) {
+function toPlain8(res) {
   return res.rows.map((r) => {
     const o = {};
     for (const k of res.columns) o[k] = r[k];
@@ -6008,7 +6393,7 @@ async function saveOpeningStock(v) {
           ORDER BY id`,
     args: [cid, supplierId, productId]
   });
-  const lots = toPlain6(existing);
+  const lots = toPlain8(existing);
   const free = lots.filter((l) => l.order_id == null);
   const drawn = lots.filter((l) => l.order_id != null);
   const oldTotal = lots.reduce((s22, l) => s22 + n8(l.qty), 0);
@@ -6074,7 +6459,7 @@ async function listOpeningLots(supplierId, productId) {
           ORDER BY (order_id IS NOT NULL), lot_no, terminal_no, id`,
     args: [getActiveCompanyId(), supplierId, productId]
   });
-  return toPlain6(res);
+  return toPlain8(res);
 }
 async function listOpeningLog(supplierId, productId) {
   const res = await getClient().execute({
@@ -6083,7 +6468,7 @@ async function listOpeningLog(supplierId, productId) {
           ORDER BY id DESC LIMIT 20`,
     args: [getActiveCompanyId(), supplierId, productId]
   });
-  return toPlain6(res);
+  return toPlain8(res);
 }
 async function consignmentDeposited(supplierId, productId, companyId) {
   const res = await getClient().execute({
@@ -6150,11 +6535,11 @@ async function listConsignmentOuts(range) {
            WHERE ${where.join(" AND ")} ORDER BY co.out_date DESC, co.id DESC`,
     args
   });
-  return toPlain6(res);
+  return toPlain8(res);
 }
 async function gateOutsForLink() {
   await ensureOuts();
-  return toPlain6(
+  return toPlain8(
     await getClient().execute(`
       SELECT ge.id, ge.gate_entry_no, COALESCE(ge.out_date, ge.entry_date) AS out_date, ge.tanker_no, ge.received_qty, ge.uom,
              COALESCE(cu.name, s.name, ge.person, '') AS party, p.name AS product_name
@@ -6171,11 +6556,11 @@ async function gateOutsForLink() {
 async function linkConsignmentOut(id, gateId) {
   await ensureOuts();
   const c = getClient();
-  const o = toPlain6(await c.execute({ sql: "SELECT * FROM consignment_outs WHERE id = ? AND company_id = ?", args: [n8(id), getActiveCompanyId()] }))[0];
+  const o = toPlain8(await c.execute({ sql: "SELECT * FROM consignment_outs WHERE id = ? AND company_id = ?", args: [n8(id), getActiveCompanyId()] }))[0];
   if (!o) throw new Error("Stock out not found");
   if (o.gate_entry_id) throw new Error("This stock out came from its own Gate Out \u2014 it is linked already");
   if (gateId) {
-    const g = toPlain6(await c.execute({ sql: "SELECT id FROM gate_entries WHERE id = ? AND direction = 'out' AND rejected_at IS NULL", args: [n8(gateId)] }))[0];
+    const g = toPlain8(await c.execute({ sql: "SELECT id FROM gate_entries WHERE id = ? AND direction = 'out' AND rejected_at IS NULL", args: [n8(gateId)] }))[0];
     if (!g) throw new Error("That gate out was not found");
     const taken = (await c.execute({ sql: "SELECT id FROM consignment_outs WHERE (gate_entry_id = ? OR gate_link_id = ?) AND id <> ?", args: [n8(gateId), n8(gateId), n8(id)] })).rows[0];
     if (taken) throw new Error("That gate out is already linked to another stock out");
@@ -6197,7 +6582,7 @@ async function createConsignmentOut(v) {
   const gateId = n8(v.gate_link_id) || null;
   if (gateId) {
     const c = getClient();
-    const g = toPlain6(await c.execute({ sql: "SELECT id FROM gate_entries WHERE id = ? AND direction = 'out' AND rejected_at IS NULL", args: [gateId] }))[0];
+    const g = toPlain8(await c.execute({ sql: "SELECT id FROM gate_entries WHERE id = ? AND direction = 'out' AND rejected_at IS NULL", args: [gateId] }))[0];
     if (!g) throw new Error("That gate out was not found");
     const taken = (await c.execute({ sql: "SELECT id FROM consignment_outs WHERE gate_entry_id = ? OR gate_link_id = ?", args: [gateId, gateId] })).rows[0];
     if (taken) throw new Error("That gate out is already linked to another stock out");
@@ -6211,7 +6596,7 @@ async function createConsignmentOut(v) {
 async function mncHoldings() {
   await ensureOuts();
   const cid = getActiveCompanyId();
-  const pairs = toPlain6(
+  const pairs = toPlain8(
     await getClient().execute({
       sql: `SELECT DISTINCT cs.supplier_id, cs.product_id, s.name AS supplier_name, p.name AS product_name, COALESCE(p.code, p.name) AS product_code
               FROM consignment_stock cs LEFT JOIN suppliers s ON s.id = cs.supplier_id LEFT JOIN products p ON p.id = cs.product_id
@@ -6229,8 +6614,8 @@ async function mncHoldings() {
 async function syncMncGateOut(entryId) {
   await ensureOuts();
   const c = getClient();
-  const e = toPlain6(await c.execute({ sql: "SELECT * FROM gate_entries WHERE id = ?", args: [n8(entryId)] }))[0];
-  const linked = toPlain6(await c.execute({ sql: "SELECT id FROM consignment_outs WHERE gate_entry_id = ?", args: [n8(entryId)] }))[0];
+  const e = toPlain8(await c.execute({ sql: "SELECT * FROM gate_entries WHERE id = ?", args: [n8(entryId)] }))[0];
+  const linked = toPlain8(await c.execute({ sql: "SELECT id FROM consignment_outs WHERE gate_entry_id = ?", args: [n8(entryId)] }))[0];
   const live = e && String(e.direction) === "out" && n8(e.is_direct_mnc) === 1 && n8(e.supplier_id) && n8(e.oil_type_id) && String(e.status) === "completed" && !e.rejected_at && n8(e.received_qty) > 0;
   if (!live) {
     if (linked) await c.execute({ sql: "DELETE FROM consignment_outs WHERE id = ?", args: [n8(linked.id)] });
@@ -6276,7 +6661,7 @@ async function listConsignment(forModule) {
           ORDER BY cs.id DESC`,
     args: from ? [getActiveCompanyId(), from] : [getActiveCompanyId()]
   });
-  return toPlain6(res);
+  return toPlain8(res);
 }
 async function listUnbookedLots(supplierId, productId) {
   const where = ["cs.company_id = ?", "cs.order_id IS NULL"];
@@ -6306,7 +6691,7 @@ async function listUnbookedLots(supplierId, productId) {
           ORDER BY cs.deposit_date, cs.id`,
     args
   });
-  return toPlain6(res);
+  return toPlain8(res);
 }
 function toLotPicks(v) {
   if (!Array.isArray(v)) return [];
@@ -6340,7 +6725,7 @@ async function validateConsignmentLots(picks, supplierId, productId, orderId = 0
             FROM bargains WHERE id IN (${bargainIds.map(() => "?").join(",")})`,
       args: bargainIds
     });
-    for (const b of toPlain6(bres)) {
+    for (const b of toPlain8(bres)) {
       if (!await sameSupplierFamily(n8(b.supplier_id), supplierId) || n8(b.oil_type_id) !== productId) {
         throw new Error(`Bargain ${b.bargain_no} is not for this supplier and product`);
       }
@@ -6404,7 +6789,7 @@ async function planConsignmentDraw(picks, supplierId, productId, wantQty, orderI
       sql: `SELECT id, qty FROM consignment_stock WHERE id IN (${list2.map(() => "?").join(",")})`,
       args: list2.map((x) => x.id)
     });
-    for (const r of toPlain6(res)) byId.set(n8(r.id), r);
+    for (const r of toPlain8(res)) byId.set(n8(r.id), r);
   }
   const steps = [];
   let left = want;
@@ -6432,7 +6817,7 @@ async function planConsignmentDraw(picks, supplierId, productId, wantQty, orderI
             ORDER BY deposit_date, id`,
       args: orderId ? [cid, supplierId, productId, orderId] : [cid, supplierId, productId]
     });
-    for (const r of toPlain6(free)) {
+    for (const r of toPlain8(free)) {
       if (left <= 1e-6) break;
       if (mine.has(n8(r.id))) continue;
       eat(n8(r.id), n8(r.qty));
@@ -6452,7 +6837,7 @@ async function planConsignmentDraw(picks, supplierId, productId, wantQty, orderI
       sql: `SELECT id, bargain_no, rate_per_uom FROM bargains WHERE id IN (${bargainIds.map(() => "?").join(",")})`,
       args: bargainIds
     });
-    for (const b of toPlain6(bres)) named.set(n8(b.id), b);
+    for (const b of toPlain8(bres)) named.set(n8(b.id), b);
   }
   const lines = /* @__PURE__ */ new Map();
   const add = (bid, qty) => {
@@ -6503,7 +6888,7 @@ async function applyConsignmentDraw(orderId, plan, companyId) {
       sql: "SELECT * FROM consignment_stock WHERE id = ? LIMIT 1",
       args: [step.id]
     });
-    const parent = toPlain6(res)[0] || null;
+    const parent = toPlain8(res)[0] || null;
     if (!parent) continue;
     await c.execute({
       sql: `INSERT INTO consignment_stock
@@ -6585,7 +6970,7 @@ async function autoAssignConsignmentLots(orderId, supplierId, productId, qty, ba
 }
 async function releaseConsignmentLots(orderId) {
   const c = getClient();
-  const slices = toPlain6(
+  const slices = toPlain8(
     await c.execute({
       sql: "SELECT id, qty, split_from FROM consignment_stock WHERE order_id = ? AND split_from IS NOT NULL",
       args: [orderId]
@@ -6599,7 +6984,7 @@ async function releaseConsignmentLots(orderId) {
     if (!parent.rows.length) continue;
     await c.execute({
       sql: "UPDATE consignment_stock SET qty = ? WHERE id = ?",
-      args: [round3(n8(toPlain6(parent)[0].qty) + n8(sl.qty)), n8(sl.split_from)]
+      args: [round3(n8(toPlain8(parent)[0].qty) + n8(sl.qty)), n8(sl.split_from)]
     });
     await c.execute({ sql: "DELETE FROM consignment_stock WHERE id = ?", args: [n8(sl.id)] });
   }
@@ -6617,14 +7002,14 @@ async function unlinkConsignmentDraw(orderId) {
     sql: "SELECT COUNT(*) AS c FROM consignment_stock WHERE order_id = ?",
     args: [id]
   });
-  const freed = n8(toPlain6(before)[0]?.c);
+  const freed = n8(toPlain8(before)[0]?.c);
   if (!freed) throw new Error("This invoice is not holding any parcel");
   await releaseConsignmentLots(id);
   return { id, freed };
 }
 async function unlinkConsignmentDrawsFor(supplierId, productId) {
   const c = getClient();
-  const orders = toPlain6(
+  const orders = toPlain8(
     await c.execute({
       sql: `SELECT DISTINCT cs.order_id AS id
               FROM consignment_stock cs
@@ -6747,7 +7132,7 @@ async function consignmentSummary(range) {
     outSlice("opening"),
     outSlice("period")
   ]);
-  return toPlain6(base).map((r) => {
+  return toPlain8(base).map((r) => {
     const key3 = `${r.supplier_id}:${r.product_id}`;
     const opening = (depOpening.get(key3) || 0) - (invOpening.get(key3) || 0) - (outOpening.get(key3) || 0);
     const deposited = depPeriod.get(key3) || 0;
@@ -6775,7 +7160,7 @@ async function listConsignmentInvoices(range) {
     args.push(to);
   }
   const res = await getClient().execute({ sql: `${sql} ORDER BY o.order_date, o.id`, args });
-  return toPlain6(res);
+  return toPlain8(res);
 }
 async function listPendingGateArrivals() {
   const res = await getClient().execute({
@@ -6793,7 +7178,7 @@ async function listPendingGateArrivals() {
           ORDER BY ge.entry_date DESC, ge.id DESC`,
     args: []
   });
-  return toPlain6(res);
+  return toPlain8(res);
 }
 async function validateLot(v, existing, companyId) {
   const c = getClient();
@@ -6834,7 +7219,7 @@ async function validateLot(v, existing, companyId) {
       args: [n8(gateId)]
     });
     if (!ge.rows.length) throw new Error("That gate entry no longer exists");
-    const g = toPlain6(ge)[0];
+    const g = toPlain8(ge)[0];
     const family2 = async (id) => n8((await c.execute({ sql: "SELECT COALESCE(linked_party_id, id) AS m FROM suppliers WHERE id = ?", args: [id] })).rows[0]?.m) || id;
     if (n8(g.is_direct_mnc) === 1 && n8(g.supplier_id) && await family2(n8(g.supplier_id)) !== await family2(supplierId)) {
       const named = await c.execute({ sql: "SELECT name FROM suppliers WHERE id = ?", args: [n8(g.supplier_id)] });
@@ -6927,7 +7312,7 @@ async function updateConsignment(id, v) {
   const c = getClient();
   const cur = await c.execute({ sql: "SELECT * FROM consignment_stock WHERE id = ?", args: [id] });
   if (!cur.rows.length) throw new Error("Consignment entry not found");
-  const row = toPlain6(cur)[0];
+  const row = toPlain8(cur)[0];
   if (row.order_id != null) {
     const inv = await c.execute({
       sql: "SELECT invoice_no FROM orders WHERE id = ? LIMIT 1",
@@ -7065,7 +7450,7 @@ async function backfillConsignmentDraws() {
              AND COALESCE(o.ordered_qty, 0) > 0
              AND NOT EXISTS (SELECT 1 FROM consignment_stock cs WHERE cs.order_id = o.id)
            ORDER BY o.order_date, o.id`);
-  const orders = toPlain6(res);
+  const orders = toPlain8(res);
   let linked = 0;
   let skipped = 0;
   const notes = [];
@@ -7116,7 +7501,7 @@ async function consignmentKin(id) {
   const c = getClient();
   const cur = await c.execute({ sql: "SELECT * FROM consignment_stock WHERE id = ?", args: [n8(id)] });
   if (!cur.rows.length) throw new Error("That tanker is no longer on the register");
-  const row = toPlain6(cur)[0];
+  const row = toPlain8(cur)[0];
   const near = await c.execute({
     sql: `SELECT cs.*, ge.gate_entry_no, o.invoice_no
             FROM consignment_stock cs
@@ -7131,7 +7516,7 @@ async function consignmentKin(id) {
   });
   const mine = String(row.lot_no || "");
   const out = [];
-  for (const r of toPlain6(near)) {
+  for (const r of toPlain8(near)) {
     const theirs = String(r.lot_no || "");
     if (mine && theirs && theirs !== mine) continue;
     const k = tankerKin(row.tanker_no, r.tanker_no);
@@ -8189,7 +8574,7 @@ async function productionNeeds() {
   }
   return out;
 }
-function toPlain7(res) {
+function toPlain9(res) {
   return res.rows.map((r) => {
     const o = {};
     for (const col of res.columns) o[col] = r[col];
@@ -8370,16 +8755,16 @@ async function stockRegisters(companyIds, range) {
               AND ni.qty > 0 AND nt.company_id IN (${ph}) ${noteB.sql}`,
       args: [noteType, partyType, ...cidList, ...noteB.args]
     });
-    return toPlain7(res);
+    return toPlain9(res);
   };
   const bySeq = (a, b) => String(b.received_date || b.loaded_date || "").localeCompare(String(a.received_date || a.loaded_date || ""));
   const receipts = [
-    ...toPlain7(recTankers).map(withDeductible),
-    ...toPlain7(recDirect).map(withDeductible),
+    ...toPlain9(recTankers).map(withDeductible),
+    ...toPlain9(recDirect).map(withDeductible),
     // A purchase return carries no deductible — nothing was short-delivered.
     ...(await noteLines("debit", "supplier", "suppliers")).map((r) => ({ ...r, deductible: null }))
   ].sort(bySeq);
-  const dispatches = [...toPlain7(disp), ...await noteLines("credit", "customer", "customers")].sort(bySeq);
+  const dispatches = [...toPlain9(disp), ...await noteLines("credit", "customer", "customers")].sort(bySeq);
   return { receipts, dispatches };
 }
 var SKU_BOX_MULT, MNC_POOLED;
@@ -8399,7 +8784,7 @@ var init_stock = __esm({
 });
 
 // src/main/stockopenings.ts
-function toPlain8(res) {
+function toPlain10(res) {
   return res.rows.map((r) => {
     const o = {};
     for (const col of res.columns) o[col] = r[col];
@@ -8469,7 +8854,7 @@ async function listStockOpenings(companyId) {
     ppLinesByProduct(ppKey).catch(() => /* @__PURE__ */ new Map())
   ]);
   const savedBy = /* @__PURE__ */ new Map();
-  for (const r of toPlain8(saved)) savedBy.set(n9(r.product_id), r);
+  for (const r of toPlain10(saved)) savedBy.set(n9(r.product_id), r);
   const rows2 = levels.map((p) => {
     const id = n9(p.id);
     const s7 = savedBy.get(id);
@@ -8560,7 +8945,7 @@ async function duplicateProductNames() {
            ORDER BY k`,
     args: []
   });
-  return toPlain8(res).map((r) => {
+  return toPlain10(res).map((r) => {
     const cats = String(r.categories || "").split(" | ");
     return {
       key: r.k,
@@ -8591,8 +8976,8 @@ async function openingsVersion(companyId) {
       args: [scope2]
     })
   ]);
-  const a = toPlain8(o)[0] || {};
-  const b = toPlain8(pp)[0] || {};
+  const a = toPlain10(o)[0] || {};
+  const b = toPlain10(pp)[0] || {};
   return `${n9(a.n)}:${String(a.t || "")}|${n9(b.n)}:${String(b.t || "")}`;
 }
 async function assertOpeningsUnchanged(seen, companyId) {
@@ -8619,7 +9004,7 @@ async function saveStockOpenings(rows2, asOf, companyId, seenVersion) {
     {
       const k = keyed("");
       const r = await c.execute({ sql: `SELECT product_id, raw_tanks FROM stock_openings WHERE ${k.sql}`, args: k.args });
-      for (const x of toPlain8(r)) tanksOnFile.set(n9(x.product_id), parseRawTanks(x.raw_tanks));
+      for (const x of toPlain10(r)) tanksOnFile.set(n9(x.product_id), parseRawTanks(x.raw_tanks));
     }
     let saved = 0;
     let cleared = 0;
@@ -8691,7 +9076,7 @@ async function handOverOpeningPp(date, companyId) {
       (await c.execute({ sql: `SELECT MAX(as_of) AS d FROM stock_openings WHERE ${where.sql}`, args: where.args }).catch(() => ({ rows: [] }))).rows[0]?.d || ""
     ).slice(0, 10);
     if (!wasOn || wasOn === to) return { from: wasOn, moved: 0, rows: [] };
-    const live = toPlain8(
+    const live = toPlain10(
       await c.execute({
         sql: "SELECT product_id, stage_id, qty, ffa, formulation_id, COALESCE(in_use, 1) AS in_use FROM stock_opening_pp WHERE scope = ?",
         args: [scope2]
@@ -8784,7 +9169,7 @@ async function listOpeningSets(companyId) {
   const cid = n9(companyId) || getActiveCompanyId();
   const fid = await factoryOfCompanies([cid]);
   const scope2 = fid ? "factory_id = ?" : "factory_id IS NULL AND company_id = ?";
-  const rows2 = toPlain8(
+  const rows2 = toPlain10(
     await getClient().execute({
       sql: `SELECT s.*,
                    (SELECT COUNT(*) FROM stock_opening_set_lines l WHERE l.set_id = s.id) AS products,
@@ -8812,7 +9197,7 @@ async function listOpeningSets(companyId) {
 }
 async function openingSetLines(setId) {
   const c = getClient();
-  const rows2 = toPlain8(
+  const rows2 = toPlain10(
     await c.execute({
       sql: `SELECT l.*, p.name AS product_name, p.uom, p.category
               FROM stock_opening_set_lines l
@@ -8822,7 +9207,7 @@ async function openingSetLines(setId) {
       args: [n9(setId)]
     })
   );
-  const pp = toPlain8(
+  const pp = toPlain10(
     await c.execute({
       sql: `SELECT sp.product_id, sp.stage_id, sp.qty, sp.ffa, st.name AS stage_name, lot.id AS lot_id
                 FROM stock_opening_set_pp sp
@@ -8864,7 +9249,7 @@ async function openingSetLines(setId) {
 async function seedOpeningDayCount(companyId, date) {
   const c = getClient();
   const fid = await factoryOfCompanies([companyId]);
-  const rows2 = toPlain8(
+  const rows2 = toPlain10(
     await c.execute(
       fid ? {
         sql: `SELECT product_id, qty, COALESCE(pp_qty, 0) AS pp_qty,
@@ -8916,7 +9301,7 @@ async function listPpStages(companyId) {
            WHERE scope = ? ORDER BY sort_order, id`,
     args: [scope2]
   });
-  return toPlain8(res).map((r) => ({
+  return toPlain10(res).map((r) => ({
     id: n9(r.id),
     name: String(r.name),
     sort_order: n9(r.sort_order),
@@ -8942,7 +9327,7 @@ async function ppLinesByProduct(scope2) {
     args: [scope2]
   });
   const by = /* @__PURE__ */ new Map();
-  for (const r of toPlain8(res)) {
+  for (const r of toPlain10(res)) {
     const pid = n9(r.product_id);
     if (!by.has(pid)) by.set(pid, []);
     by.get(pid).push({
@@ -8975,7 +9360,7 @@ async function addPpStage(name, companyId) {
     args: [scope2, label2]
   });
   if (found.rows.length) {
-    const row = toPlain8(found)[0];
+    const row = toPlain10(found)[0];
     if (n9(row.active) !== 1) {
       await c.execute({ sql: "UPDATE stock_pp_stages SET active = 1 WHERE id = ?", args: [n9(row.id)] });
     }
@@ -9108,7 +9493,7 @@ async function ppTotalsByProduct(companyId) {
     args: [scope2]
   });
   const m = /* @__PURE__ */ new Map();
-  for (const r of toPlain8(res)) m.set(n9(r.product_id), r3(n9(r.t)));
+  for (const r of toPlain10(res)) m.set(n9(r.product_id), r3(n9(r.t)));
   return m;
 }
 async function ppOpeningDate(companyId) {
@@ -9135,7 +9520,7 @@ async function ppVessels(scope2, productId, ffa) {
            ORDER BY st.created_at, st.id`,
     args: [scope2, n9(productId), ffa]
   });
-  return toPlain8(res).map((r) => ({ stage_id: n9(r.stage_id), qty: r3(n9(r.qty)) })).filter((v) => v.qty > 5e-4);
+  return toPlain10(res).map((r) => ({ stage_id: n9(r.stage_id), qty: r3(n9(r.qty)) })).filter((v) => v.qty > 5e-4);
 }
 async function ppFreeByProduct(productIds, companyId) {
   const scope2 = await ppScope(companyId);
@@ -9182,7 +9567,7 @@ async function ppVesselBalances(productId, companyId) {
            ORDER BY st.created_at, st.id`,
     args: [scope2, n9(productId)]
   });
-  return toPlain8(res).map((r) => ({ ...r, qty: r3(n9(r.qty)), counted: r3(n9(r.counted)) })).filter((r) => n9(r.qty) > 5e-4);
+  return toPlain10(res).map((r) => ({ ...r, qty: r3(n9(r.qty)), counted: r3(n9(r.counted)) })).filter((r) => n9(r.qty) > 5e-4);
 }
 async function ppVesselsForReceiving(productId, companyId) {
   const scope2 = await ppScope(companyId);
@@ -9197,7 +9582,7 @@ async function ppVesselsForReceiving(productId, companyId) {
            ORDER BY st.created_at, st.id`,
     args: [scope2, n9(productId), scope2]
   });
-  return toPlain8(res).map((r) => ({ ...r, qty: r3(n9(r.qty)) }));
+  return toPlain10(res).map((r) => ({ ...r, qty: r3(n9(r.qty)) }));
 }
 async function writeOffPp(productId, stageId, qty, note, companyId) {
   const want = r3(qty);
@@ -9258,14 +9643,14 @@ async function movePp(productId, stageId, qty, toProductId, toStageId, note, com
     args: [scope2, from, fromStage]
   });
   if (!src.rows.length) throw new Error("There is nothing standing in that vessel");
-  assertNotRestated(toPlain8(src)[0], "moved");
+  assertNotRestated(toPlain10(src)[0], "moved");
   const dstRestate = await c.execute({
     sql: "SELECT ffa, formulation_id, in_use FROM stock_opening_pp WHERE scope = ? AND product_id = ? AND stage_id = ?",
     args: [scope2, to, toStage]
   });
-  if (dstRestate.rows.length) assertNotRestated(toPlain8(dstRestate)[0], "moved into");
-  const ffa = String(toPlain8(src)[0].ffa || "");
-  const avail = r3(n9(toPlain8(src)[0].avail));
+  if (dstRestate.rows.length) assertNotRestated(toPlain10(dstRestate)[0], "moved into");
+  const ffa = String(toPlain10(src)[0].ffa || "");
+  const avail = r3(n9(toPlain10(src)[0].avail));
   if (avail <= 5e-4) throw new Error("That vessel is already empty");
   if (want > avail + 5e-4) {
     throw new Error(`Only ${avail} is left in that vessel \u2014 cannot move ${want}`);
@@ -9335,7 +9720,7 @@ async function listPpWriteoffs(productId, companyId) {
            LIMIT 100`,
     args: [scope2, n9(productId)]
   });
-  return toPlain8(res);
+  return toPlain10(res);
 }
 async function ppDrawsForProduction(productionId) {
   const res = await getClient().execute({
@@ -9347,7 +9732,7 @@ async function ppDrawsForProduction(productionId) {
                   AND (COALESCE(sop.in_use, 1) = 0 OR (sop.ffa = 'with' AND sop.formulation_id IS NOT NULL)))`,
     args: [n9(productionId)]
   });
-  return toPlain8(res).map((r) => ({ product_id: n9(r.product_id), ffa: String(r.ffa || ""), qty: r3(n9(r.qty)) }));
+  return toPlain10(res).map((r) => ({ product_id: n9(r.product_id), ffa: String(r.ffa || ""), qty: r3(n9(r.qty)) }));
 }
 async function drawPp(productionId, productId, ffa, qty, companyId) {
   return withDbTransaction(async () => {
@@ -9581,7 +9966,7 @@ var init_recipeMath = __esm({
 });
 
 // src/main/production.ts
-function toPlain9(res) {
+function toPlain11(res) {
   return res.rows.map((r) => {
     const o = {};
     for (const col of res.columns) o[col] = r[col];
@@ -9622,7 +10007,7 @@ async function recipeSnapshot(fid, pinned = 0) {
     sql: "SELECT product_id, qty, kind, auto_calc, ffa_pct, loss_multiplier_pct, moisture_pct, byproduct_product_id FROM formulation_items WHERE formulation_id = ?",
     args: [fid]
   });
-  return { versionId: 0, items: toPlain9(items) };
+  return { versionId: 0, items: toPlain11(items) };
 }
 function customMixOf(v) {
   const raw = v?.custom_items;
@@ -9715,7 +10100,7 @@ async function listProduction(forModule) {
     ORDER BY p.prod_date DESC, p.id DESC
   `
   });
-  return toPlain9(res);
+  return toPlain11(res);
 }
 async function batchMix(productionId) {
   const c = getClient();
@@ -9730,7 +10115,7 @@ async function batchMix(productionId) {
            WHERE p.id = ?`,
     args: [productionId]
   });
-  const b = toPlain9(res)[0];
+  const b = toPlain11(res)[0];
   if (!b) throw new Error("That run is no longer there");
   const own = customMixOf({ custom_items: b.custom_items_json });
   const recipe = own || (n10(b.formulation_id) ? (await recipeSnapshot(n10(b.formulation_id), n10(b.formulation_version_id))).items : []);
@@ -9743,7 +10128,7 @@ async function batchMix(productionId) {
            ORDER BY i.id`,
     args: [productionId]
   });
-  const drawnRows = toPlain9(drawnRes);
+  const drawnRows = toPlain11(drawnRes);
   const ids = [...new Set(inputs.map((x) => n10(x.product_id)))];
   const names = /* @__PURE__ */ new Map();
   if (ids.length) {
@@ -9790,7 +10175,7 @@ async function getProductionItems(productionId) {
           ORDER BY i.id`,
     args: [productionId]
   });
-  return toPlain9(res);
+  return toPlain11(res);
 }
 async function productionReport(range, companyIds) {
   const c = getClient();
@@ -9833,7 +10218,7 @@ async function productionReport(range, companyIds) {
            ORDER BY p.prod_date, p.id`,
     args: scopeArgs
   });
-  const prods = toPlain9(prodRes);
+  const prods = toPlain11(prodRes);
   const byBatch = /* @__PURE__ */ new Map();
   if (prods.length) {
     const ids = prods.map((x) => n10(x.id));
@@ -9847,7 +10232,7 @@ async function productionReport(range, companyIds) {
              ORDER BY i.id`,
       args: ids
     });
-    for (const it of toPlain9(itemsRes)) {
+    for (const it of toPlain11(itemsRes)) {
       const k = n10(it.production_id);
       const list2 = byBatch.get(k);
       if (list2) list2.push(it);
@@ -9972,7 +10357,7 @@ async function productionReport(range, companyIds) {
              WHERE id IN (${extraIds.map(() => "?").join(", ")})`,
       args: extraIds
     });
-    for (const r of toPlain9(eres)) {
+    for (const r of toPlain11(eres)) {
       products.push({
         id: n10(r.id),
         name: String(r.name || ""),
@@ -10426,7 +10811,7 @@ __export(notes_exports, {
   undoNoteTopups: () => undoNoteTopups,
   updateNote: () => updateNote
 });
-function toPlain10(res) {
+function toPlain12(res) {
   return res.rows.map((r) => {
     const o = {};
     for (const col of res.columns) o[col] = r[col];
@@ -10470,7 +10855,7 @@ async function listNotes(companyId) {
           WHERE nt.company_id = ?
           ORDER BY nt.id DESC`
   });
-  return toPlain10(res);
+  return toPlain12(res);
 }
 async function listNoteItems(noteId) {
   const res = await getClient().execute({
@@ -10479,7 +10864,7 @@ async function listNoteItems(noteId) {
           WHERE ni.note_id = ? ORDER BY ni.id`,
     args: [noteId]
   });
-  return toPlain10(res);
+  return toPlain12(res);
 }
 async function partyByLedgerName(name, cid, preferred, group) {
   const c = getClient();
@@ -10845,7 +11230,7 @@ async function noteRelinkCandidates(noteId) {
              AND ABS(julianday(je.entry_date) - julianday(?)) <= 60`,
     args: [n12(note.company_id), vt, String(note.note_date)]
   });
-  return toPlain10(res).filter((r) => Math.abs(n12(r.amount) - n12(note.total_amount)) <= 1).sort((a, b) => Math.abs(Date.parse(String(a.entry_date)) - Date.parse(String(note.note_date))) - Math.abs(Date.parse(String(b.entry_date)) - Date.parse(String(note.note_date))));
+  return toPlain12(res).filter((r) => Math.abs(n12(r.amount) - n12(note.total_amount)) <= 1).sort((a, b) => Math.abs(Date.parse(String(a.entry_date)) - Date.parse(String(note.note_date))) - Math.abs(Date.parse(String(b.entry_date)) - Date.parse(String(note.note_date))));
 }
 async function relinkNote(noteId, entryId) {
   const c = getClient();
@@ -11246,7 +11631,7 @@ function todayLocal() {
   const d = /* @__PURE__ */ new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
-function toPlain11(res) {
+function toPlain13(res) {
   return res.rows.map((r) => {
     const o = {};
     for (const col of res.columns) o[col] = r[col];
@@ -11318,7 +11703,7 @@ async function postSaleInvoiceJournal(saleId, reuseEntryId) {
               WHERE s.id = ?`,
     args: [n14(saleId)]
   });
-  const rows2 = toPlain11(rowsRes);
+  const rows2 = toPlain13(rowsRes);
   if (!rows2.length) return;
   const first = rows2[0];
   const ids = rows2.map((r) => n14(r.id));
@@ -11449,7 +11834,7 @@ async function listCustomerLedger() {
     ORDER BY l.id DESC
   `
   });
-  return toPlain11(res);
+  return toPlain13(res);
 }
 async function listSalesForUnloadDesk(companyIds) {
   const cos = (companyIds || []).map((x) => Number(x)).filter((x) => Number.isFinite(x) && x > 0);
@@ -11505,7 +11890,7 @@ async function listSalesForUnloadDesk(companyIds) {
     ORDER BY s.sale_date DESC, s.id DESC
   `
   });
-  return toPlain11(res).map((r) => ({ ...r, customer: r.customer_master || r.customer }));
+  return toPlain13(res).map((r) => ({ ...r, customer: r.customer_master || r.customer }));
 }
 async function listSales(companyIds, forModule) {
   const cos = (companyIds || []).map((x) => Number(x)).filter((x) => Number.isFinite(x) && x > 0);
@@ -11577,7 +11962,7 @@ async function listSales(companyIds, forModule) {
     ORDER BY s.sale_date DESC, s.id DESC
   `
   });
-  return toPlain11(res).map((r) => ({ ...r, customer: r.customer_master || r.customer }));
+  return toPlain13(res).map((r) => ({ ...r, customer: r.customer_master || r.customer }));
 }
 function dayMonth(dateStr) {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateStr || "");
@@ -11600,7 +11985,7 @@ async function salesInvoiceSeries(companyId) {
   });
   const count = /* @__PURE__ */ new Map();
   const highest = /* @__PURE__ */ new Map();
-  for (const r of toPlain11(res)) {
+  for (const r of toPlain13(res)) {
     const m = String(r.invoice_no || "").trim().match(/^(.*?)[/\-]?(\d+)$/);
     if (!m || !m[1]) continue;
     const prefix3 = m[1].replace(/[/\-]+$/, "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
@@ -11650,7 +12035,7 @@ async function salesInvoiceGaps(companyId, range) {
     args: [cid]
   });
   const voided = /* @__PURE__ */ new Map();
-  for (const r of toPlain11(voidRes)) {
+  for (const r of toPlain13(voidRes)) {
     const pfx = String(r.prefix || "");
     if (!voided.has(pfx)) voided.set(pfx, /* @__PURE__ */ new Map());
     voided.get(pfx).set(n14(r.number), r);
@@ -11675,7 +12060,7 @@ async function salesInvoiceGaps(companyId, range) {
     args: vchArgs
   }).catch(() => null);
   const vouchered = /* @__PURE__ */ new Map();
-  for (const r of vchRes ? toPlain11(vchRes) : []) {
+  for (const r of vchRes ? toPlain13(vchRes) : []) {
     const m = String(r.vch_no || "").trim().match(/^(.*?)[/\\-]?(\d+)$/);
     if (!m || !m[1]) continue;
     const pfx = m[1].replace(/[/\\-]+$/, "");
@@ -11685,7 +12070,7 @@ async function salesInvoiceGaps(companyId, range) {
   const RANDOM_FLOOR = 1e6;
   const series = /* @__PURE__ */ new Map();
   const unparsed = [];
-  for (const r of toPlain11(res)) {
+  for (const r of toPlain13(res)) {
     const inv = String(r.invoice_no || "").trim();
     const m = inv.match(/^(.*?)[/\\-]?(\d+)$/);
     if (!m || !m[1]) {
@@ -11822,7 +12207,7 @@ async function listSalesBargains(from, to, companyIds, forModule) {
   `,
     args: vis ? [f, f, t, f, f, t, t, f, f, t, t, vis] : [f, f, t, f, f, t, t, f, f, t, t]
   });
-  return toPlain11(res).map((r) => ({ ...r, customer: r.customer_master || r.customer }));
+  return toPlain13(res).map((r) => ({ ...r, customer: r.customer_master || r.customer }));
 }
 async function listSalesBargainReturns(companyIds) {
   const cos = (companyIds || []).map((x) => Number(x)).filter((x) => Number.isFinite(x) && x > 0);
@@ -11843,7 +12228,7 @@ async function listSalesBargainReturns(companyIds) {
      WHERE nt.note_type = 'credit' AND nt.party_type = 'customer'
        ${cos.length ? `AND nt.company_id IN (${cos.join(",")})` : ""}
      ORDER BY nt.note_date, nt.id`);
-  return toPlain11(res);
+  return toPlain13(res);
 }
 async function listUnattributedReturns(companyIds) {
   const cos = (companyIds || []).map((x) => Number(x)).filter((x) => Number.isFinite(x) && x > 0);
@@ -11858,7 +12243,7 @@ async function listUnattributedReturns(companyIds) {
        ${cos.length ? `AND nt.company_id IN (${cos.join(",")})` : ""}
        AND NOT EXISTS (SELECT 1 FROM sales_bargains b WHERE ${RETURN_MATCH})
      ORDER BY nt.note_date, nt.id`);
-  return toPlain11(res);
+  return toPlain13(res);
 }
 async function nextSalesBargainNo(productId, customer, dateStr) {
   const c = getClient();
@@ -11957,7 +12342,7 @@ async function updateSalesBargain(id, v) {
     args: [id]
   });
   if (!cur.rows.length) throw new Error("Sales bargain not found");
-  const beforeRow = toPlain11(cur)[0];
+  const beforeRow = toPlain13(cur)[0];
   const oldRate = n14(cur.rows[0].rate);
   const sold = await salesBargainSold(id);
   if (sold > 1e-6) {
@@ -12027,7 +12412,7 @@ async function salesBargainLinkedInvoices(id) {
            ORDER BY s.sale_date, s.id`,
     args: [n14(id)]
   });
-  return toPlain11(res);
+  return toPlain13(res);
 }
 async function rerateSalesForBargain(bargainId, rate, saleIds) {
   const bid = n14(bargainId);
@@ -12046,7 +12431,7 @@ async function rerateSalesForBargain(bargainId, rate, saleIds) {
         failed.push({ id, invoice_no: "", reason: "That invoice no longer exists" });
         continue;
       }
-      const s7 = toPlain11(cur)[0];
+      const s7 = toPlain13(cur)[0];
       if (n14(s7.sales_bargain_id) !== bid) {
         failed.push({ id, invoice_no: String(s7.invoice_no || ""), reason: "No longer on this bargain" });
         continue;
@@ -12092,7 +12477,7 @@ async function deleteSalesBargain(id) {
     throw new Error("This sales bargain has sales linked to it. Delete those sales first.");
   }
   const cur = await getClient().execute({ sql: "SELECT * FROM sales_bargains WHERE id = ?", args: [id] });
-  const gone = cur.rows.length ? toPlain11(cur)[0] : null;
+  const gone = cur.rows.length ? toPlain13(cur)[0] : null;
   await getClient().execute({ sql: "DELETE FROM sales_bargains WHERE id = ?", args: [id] });
   if (gone) {
     await recordChanges(
@@ -12111,7 +12496,7 @@ async function adjustSalesBargainQty(id, delta, note, date) {
   const c = getClient();
   const res = await c.execute({ sql: "SELECT * FROM sales_bargains WHERE id = ?", args: [id] });
   if (!res.rows.length) throw new Error("Sales bargain not found");
-  const b = toPlain11(res)[0];
+  const b = toPlain13(res)[0];
   const d = Number(delta) || 0;
   if (d === 0) throw new Error("Enter a quantity to add or remove");
   const sold = Math.round(await salesBargainSold(id) * 1e3) / 1e3;
@@ -12137,7 +12522,7 @@ async function moveSalesBargainBalance(id, v) {
     const c = getClient();
     const res = await c.execute({ sql: "SELECT * FROM sales_bargains WHERE id = ?", args: [Number(id)] });
     if (!res.rows.length) throw new Error("Sales bargain not found");
-    const b = toPlain11(res)[0];
+    const b = toPlain13(res)[0];
     if (String(b.sale_type || "LOOSE") === "PACKED") {
       throw new Error("A packed bargain is priced on its own SKU rate card, so its balance cannot move to another product \u2014 reduce it and strike a new bargain instead");
     }
@@ -12155,7 +12540,7 @@ async function moveSalesBargainBalance(id, v) {
     }
     const date = v.date && String(v.date).slice(0, 10) || todayISO();
     const prods = await c.execute({ sql: "SELECT id, name, material_type FROM products WHERE id IN (?, ?)", args: [n14(b.product_id), toProd] });
-    const prodOf = (pid) => toPlain11(prods).find((r) => n14(r.id) === pid);
+    const prodOf = (pid) => toPlain13(prods).find((r) => n14(r.id) === pid);
     const cat = String(prodOf(toProd)?.material_type || "OIL").trim().toUpperCase().replace(/\s+/g, "_").replace(/^MISCELLANEOUS$/, "MISC");
     const note = String(v.note || "").trim();
     const expiry = String(b.rate_expiry_date || "").slice(0, 10);
@@ -12272,7 +12657,7 @@ function shortagePct(v) {
 }
 async function holdSaleClaims(saleIds) {
   if (!saleIds.length) return [];
-  return toPlain11(
+  return toPlain13(
     await getClient().execute({
       sql: `SELECT id, sale_id, entry_type, bill_id, note_id, waived_at, waived_by, waived_reason, waived_entry_id
               FROM transporter_ledger
@@ -12287,7 +12672,7 @@ async function restoreSaleClaims(held, toNew) {
   if (!held.length) return;
   const c = getClient();
   const newIds = [...new Set(toNew.values())];
-  const fresh = toPlain11(
+  const fresh = toPlain13(
     await c.execute({
       sql: `SELECT id, sale_id, entry_type FROM transporter_ledger WHERE sale_id IN (${newIds.map(() => "?").join(",")}) ORDER BY id`,
       args: newIds
@@ -12884,7 +13269,7 @@ async function repairSaleUnitsFromProduct() {
        AND UPPER(COALESCE(s.uom, '')) <> 'PCS'
      ORDER BY s.id`);
   let fixed = 0;
-  for (const r of toPlain11(res)) {
+  for (const r of toPlain13(res)) {
     console.log(
       `[sales] unit repair #${r.id} ${r.invoice_no}: ${r.name} \u2014 ${r.qty} ${r.line_uom} -> PCS (rate ${r.rate}, unchanged)`
     );
@@ -13041,7 +13426,7 @@ async function updateSaleInvoice(group, v) {
     });
     const heldBefore = String(existing.rows[0]?.invoice_no || "").trim().toUpperCase();
     const keepsItsNumber = !!heldBefore && heldBefore === String(v.invoice_no || "").trim().toUpperCase();
-    const weighed = toPlain11(existing).filter((r) => r.received_qty != null).map((r) => ({ id: n14(r.id), product_id: n14(r.product_id), packaging_id: n14(r.packaging_id), billed: n14(r.qty), qty: n14(r.received_qty), used: false }));
+    const weighed = toPlain13(existing).filter((r) => r.received_qty != null).map((r) => ({ id: n14(r.id), product_id: n14(r.product_id), packaging_id: n14(r.packaging_id), billed: n14(r.qty), qty: n14(r.received_qty), used: false }));
     const oldIds = existing.rows.map((r) => Number(r.id));
     const dealRefs = oldIds.length ? await getClient().execute(
       `SELECT (SELECT COUNT(*) FROM trading_deals WHERE sale_id IN (${oldIds.join(",")}))
@@ -13108,7 +13493,7 @@ async function setSaleInvoiceDate(id, date) {
     if (!own.rows.length) throw new Error("That sale no longer exists \u2014 check the file again");
     const head = own.rows[0];
     const from = String(head.sale_date || "").slice(0, 10);
-    const lines = toPlain11(
+    const lines = toPlain13(
       head.invoice_group ? await c.execute({ sql: "SELECT * FROM sales WHERE invoice_group = ? ORDER BY id", args: [String(head.invoice_group)] }) : await c.execute({ sql: "SELECT * FROM sales WHERE id = ?", args: [n14(id)] })
     );
     if (from === to) return { id: n14(lines[0]?.id) || n14(id), from, to };
@@ -13223,7 +13608,7 @@ async function backfillSalesGst() {
     WHERE COALESCE(s.gst_pct, 0) = 0 AND COALESCE(s.gst_amount, 0) = 0
   `);
   let applied = 0;
-  for (const r of toPlain11(sales)) {
+  for (const r of toPlain13(sales)) {
     const gstPct = n14(r.bargain_gst) > 0 ? n14(r.bargain_gst) : n14(r.customer_gst);
     if (gstPct <= 0) continue;
     const amount2 = n14(r.amount);
@@ -13286,7 +13671,7 @@ async function backfillSalesRoundOff() {
     ORDER BY s.id ASC
   `);
   const groups = /* @__PURE__ */ new Map();
-  for (const r of toPlain11(sales)) {
+  for (const r of toPlain13(sales)) {
     const g = String(r.invoice_group || `LEGACY-${r.id}`);
     if (!groups.has(g)) groups.set(g, []);
     groups.get(g).push(r);
@@ -13342,7 +13727,7 @@ async function restateStaleSalesRoundOff() {
     ORDER BY s.id ASC
   `);
   const groups = /* @__PURE__ */ new Map();
-  for (const r of toPlain11(sales)) {
+  for (const r of toPlain13(sales)) {
     const g = String(r.invoice_group || `LEGACY-${r.id}`);
     if (!groups.has(g)) groups.set(g, []);
     groups.get(g).push(r);
@@ -13449,14 +13834,14 @@ async function cancelInvoiceNo(v) {
 async function listCancelledInvoiceNos(companyId) {
   const cid = n14(companyId) || getActiveCompanyId();
   const c = getClient();
-  const voids = toPlain11(
+  const voids = toPlain13(
     await c.execute({
       sql: "SELECT id, prefix, number, reason, cancelled_on, created_by, kind FROM cancelled_invoice_nos WHERE company_id = ? ORDER BY prefix, number",
       args: [cid]
     })
   );
   if (!voids.length) return [];
-  const inv = toPlain11(
+  const inv = toPlain13(
     await c.execute({ sql: "SELECT invoice_no, sale_date FROM sales WHERE company_id = ? AND invoice_no IS NOT NULL", args: [cid] })
   );
   const key3 = (x) => x.toUpperCase().replace(/[^A-Z0-9]/g, "");
@@ -13549,7 +13934,7 @@ var init_sales = __esm({
 });
 
 // src/main/trading.ts
-function toPlain12(res) {
+function toPlain14(res) {
   return res.rows.map((r) => {
     const o = {};
     for (const col of res.columns) o[col] = r[col];
@@ -13574,11 +13959,11 @@ async function dealLineIds(dealIds, deals) {
     c.execute(`SELECT deal_id, order_id FROM trading_deal_orders WHERE deal_id IN (${list2}) ORDER BY line_no, id`),
     c.execute(`SELECT deal_id, sale_id FROM trading_deal_sales WHERE deal_id IN (${list2}) ORDER BY line_no, id`)
   ]);
-  for (const r of toPlain12(oRes)) {
+  for (const r of toPlain14(oRes)) {
     const k = n15(r.deal_id);
     orders.set(k, [...orders.get(k) ?? [], n15(r.order_id)]);
   }
-  for (const r of toPlain12(sRes)) {
+  for (const r of toPlain14(sRes)) {
     const k = n15(r.deal_id);
     sales.set(k, [...sales.get(k) ?? [], n15(r.sale_id)]);
   }
@@ -13604,7 +13989,7 @@ async function fetchOrderLines(ids) {
      FROM orders o LEFT JOIN suppliers s ON s.id = o.supplier_id
      WHERE o.id IN (${ids.join(",")})`
   );
-  for (const r of toPlain12(res)) m.set(n15(r.id), r);
+  for (const r of toPlain14(res)) m.set(n15(r.id), r);
   return m;
 }
 async function fetchSaleLines(ids) {
@@ -13617,7 +14002,7 @@ async function fetchSaleLines(ids) {
      FROM sales sl LEFT JOIN customers cu ON cu.id = sl.customer_id
      WHERE sl.id IN (${ids.join(",")})`
   );
-  for (const r of toPlain12(res)) m.set(n15(r.id), r);
+  for (const r of toPlain14(res)) m.set(n15(r.id), r);
   return m;
 }
 function saleRefKey(l) {
@@ -13637,7 +14022,7 @@ async function saleReceiptsByKey(companyId) {
     args: [companyId]
   });
   const m = /* @__PURE__ */ new Map();
-  for (const r of toPlain12(res)) m.set(String(r.key), n15(r.amount));
+  for (const r of toPlain14(res)) m.set(String(r.key), n15(r.amount));
   return m;
 }
 function groupSaleParties(sLines, receiptsByKey) {
@@ -13707,7 +14092,7 @@ async function listTradingDeals(forModule, companyIds) {
           ORDER BY td.deal_date DESC, td.id DESC`,
     args: [...cos.length ? [] : [cid], ...from ? [from] : []]
   });
-  const deals = toPlain12(res);
+  const deals = toPlain14(res);
   const dealIds = deals.map((d) => n15(d.id)).filter(Boolean);
   const { orders, sales } = await dealLineIds(dealIds, deals);
   const [orderRows, saleRows, receiptsByKey] = await Promise.all([
@@ -14023,7 +14408,7 @@ async function updateTradingDeal(id, v) {
     args: [id]
   });
   if (!cur.rows.length) throw new Error("Trading deal not found");
-  const deal = toPlain12(cur)[0];
+  const deal = toPlain14(cur)[0];
   const { orders, sales } = await dealLineIds([id], [deal]);
   const existingOrders = orders.get(id) ?? [];
   const existingSales = sales.get(id) ?? [];
@@ -14079,7 +14464,7 @@ async function deleteTradingDeal(id) {
     args: [id]
   });
   if (!res.rows.length) throw new Error("Trading deal not found");
-  const deal = toPlain12(res)[0];
+  const deal = toPlain14(res)[0];
   const { orders, sales } = await dealLineIds([id], [deal]);
   await c.execute({ sql: "DELETE FROM trading_deal_orders WHERE deal_id = ?", args: [id] });
   await c.execute({ sql: "DELETE FROM trading_deal_sales WHERE deal_id = ?", args: [id] });
@@ -14094,7 +14479,7 @@ async function entryOwners(cid) {
   const add = async (kind, sql) => {
     const res = await c.execute({ sql, args: [cid] }).catch(() => null);
     if (!res) return;
-    for (const r of toPlain12(res)) {
+    for (const r of toPlain14(res)) {
       const eid = n15(r.eid);
       if (eid && !m.has(eid)) m.set(eid, { kind, id: n15(r.iid), ref: String(r.ref || "") });
     }
@@ -14154,7 +14539,7 @@ async function listTradingPayments() {
           ORDER BY td.deal_date DESC, td.id DESC`,
     args: from ? [cid, from] : [cid]
   });
-  const deals = toPlain12(dealRes);
+  const deals = toPlain14(dealRes);
   const dealIds = deals.map((d) => n15(d.id)).filter(Boolean);
   const { orders, sales } = await dealLineIds(dealIds, deals);
   const chainRes = await c.execute({
@@ -14168,7 +14553,7 @@ async function listTradingPayments() {
     args: from ? [cid, cid, from] : [cid, cid]
   }).catch(() => null);
   const chainSaleGroups = /* @__PURE__ */ new Map();
-  for (const r of chainRes ? toPlain12(chainRes) : []) {
+  for (const r of chainRes ? toPlain14(chainRes) : []) {
     const key3 = -n15(r.id);
     if (!deals.some((d) => n15(d.id) === key3)) {
       let tags = [];
@@ -14183,7 +14568,7 @@ async function listTradingPayments() {
     if (n15(r.sale_company_id) === cid && r.sale_group) chainSaleGroups.set(key3, [...chainSaleGroups.get(key3) ?? [], String(r.sale_group)]);
   }
   for (const [key3, groups] of chainSaleGroups) {
-    const ids = toPlain12(
+    const ids = toPlain14(
       await c.execute({ sql: `SELECT id FROM sales WHERE invoice_group IN (${groups.map(() => "?").join(",")}) ORDER BY id`, args: groups })
     ).map((r) => n15(r.id));
     if (ids.length) sales.set(key3, [...sales.get(key3) ?? [], ...ids]);
@@ -14208,7 +14593,7 @@ async function listTradingPayments() {
           WHERE ba.method = 'agst_ref' AND je.company_id = ?`,
     args: [cid]
   });
-  const allocs = toPlain12(allocRes);
+  const allocs = toPlain14(allocRes);
   const byOrder = /* @__PURE__ */ new Map();
   const byAcctRef = /* @__PURE__ */ new Map();
   const byKey = /* @__PURE__ */ new Map();
@@ -14223,7 +14608,7 @@ async function listTradingPayments() {
   }
   const redirects = /* @__PURE__ */ new Map();
   const mapRes = await c.execute({ sql: "SELECT posts_as, use_name FROM ledger_map WHERE company_id = ? OR company_id IS NULL", args: [cid] }).catch(() => null);
-  for (const r of mapRes ? toPlain12(mapRes) : []) {
+  for (const r of mapRes ? toPlain14(mapRes) : []) {
     const k = up2(r.posts_as);
     redirects.set(k, [...redirects.get(k) ?? [], up2(r.use_name)]);
   }
@@ -14244,13 +14629,13 @@ async function listTradingPayments() {
          UNION ALL
          SELECT i.order_id AS oid, l.id AS iid, l.lc_no AS ref FROM lc_issuances i JOIN letters_of_credit l ON l.id = i.lc_id WHERE i.order_id IN (${list2})`
     ).catch(() => null);
-    for (const r of lcRows ? toPlain12(lcRows) : []) addFin(lcByOrder, n15(r.oid), { kind: "lc", id: n15(r.iid), ref: String(r.ref || "") });
+    for (const r of lcRows ? toPlain14(lcRows) : []) addFin(lcByOrder, n15(r.oid), { kind: "lc", id: n15(r.iid), ref: String(r.ref || "") });
     const bdRows = await c.execute(`SELECT bo.order_id AS oid, b.id AS iid, b.bd_no AS ref FROM bd_linked_orders bo JOIN bill_discountings b ON b.id = bo.bd_id WHERE bo.order_id IN (${list2})`).catch(() => null);
-    for (const r of bdRows ? toPlain12(bdRows) : []) addFin(bdByOrder, n15(r.oid), { kind: "bd", id: n15(r.iid), ref: String(r.ref || "") });
+    for (const r of bdRows ? toPlain14(bdRows) : []) addFin(bdByOrder, n15(r.oid), { kind: "bd", id: n15(r.iid), ref: String(r.ref || "") });
   }
   const [supTerms, cusTerms] = await Promise.all([
-    c.execute("SELECT id, credit_period_days FROM suppliers").then(toPlain12).catch(() => []),
-    c.execute("SELECT id, credit_period_days FROM customers").then(toPlain12).catch(() => [])
+    c.execute("SELECT id, credit_period_days FROM suppliers").then(toPlain14).catch(() => []),
+    c.execute("SELECT id, credit_period_days FROM customers").then(toPlain14).catch(() => [])
   ]);
   const supDays = new Map(supTerms.map((r) => [n15(r.id), n15(r.credit_period_days)]));
   const cusDays = new Map(cusTerms.map((r) => [n15(r.id), n15(r.credit_period_days)]));
@@ -14269,7 +14654,7 @@ async function listTradingPayments() {
                ORDER BY jl.id`,
       args: [cid, ...groups]
     }).catch(() => null);
-    for (const r of rows2 ? toPlain12(rows2) : []) {
+    for (const r of rows2 ? toPlain14(rows2) : []) {
       if (bankOf.has(n15(r.eid))) continue;
       const name = String(r.name || "");
       const run = (name.match(/\d{4,}/g) || []).sort((x, y) => y.length - x.length)[0] || "";
@@ -14463,7 +14848,7 @@ var init_trading = __esm({
 });
 
 // src/main/facilityLimits.ts
-function toPlain13(res) {
+function toPlain15(res) {
   return res.rows.map((r) => ({ ...r }));
 }
 function n16(v) {
@@ -14587,7 +14972,7 @@ async function listLimitHistory(kind, refId) {
   const id = n16(refId);
   if (!id) return [];
   const c = getClient();
-  const rows2 = toPlain13(
+  const rows2 = toPlain15(
     await c.execute({
       sql: `SELECT id, field, old_amount, new_amount, effective_date, note, created_at
               FROM facility_limit_log
@@ -14612,7 +14997,7 @@ async function listLimitHistory(kind, refId) {
                 LEFT JOIN bill_discountings bd ON bd.id = lr.bd_id
                WHERE lr.company_id = ? AND lr.nbfc_id = ?`,
       args: [cid, id]
-    }).then(toPlain13).catch(() => []);
+    }).then(toPlain15).catch(() => []);
     for (const r of cuts) {
       rows2.push({
         id: n16(r.id),
@@ -14688,7 +15073,7 @@ __export(lc_exports, {
   undoLcPartRepayment: () => undoLcPartRepayment,
   updateLC: () => updateLC
 });
-function toPlain14(res) {
+function toPlain16(res) {
   return res.rows.map((r) => {
     const o = {};
     for (const col of res.columns) o[col] = r[col];
@@ -14786,8 +15171,8 @@ async function listLCs(companyId, companyIds) {
     args: coArgs
   }).catch(() => null);
   const liensOf = /* @__PURE__ */ new Map();
-  for (const r of lienRows ? toPlain14(lienRows) : []) liensOf.set(n17(r.lc_id), [...liensOf.get(n17(r.lc_id)) || [], { fd_no: String(r.fd_no || ""), bank: String(r.bank || ""), amount: n17(r.amount) }]);
-  return toPlain14(res).map((l) => {
+  for (const r of lienRows ? toPlain16(lienRows) : []) liensOf.set(n17(r.lc_id), [...liensOf.get(n17(r.lc_id)) || [], { fd_no: String(r.fd_no || ""), bank: String(r.bank || ""), amount: n17(r.amount) }]);
+  return toPlain16(res).map((l) => {
     const linkedCount = n17(l.linked_invoice_count);
     const margin = Math.round((n17(l.amount) * n17(l.margin_pct) / 100 + n17(l.parts_margin_adj)) * 100) / 100;
     const interest = lcInterest(l);
@@ -14895,13 +15280,13 @@ async function getLcLimit(bankId, from, to, companyIds) {
               FROM bank_lc_limits WHERE company_id = ?`,
     args: [cid]
   });
-  let limit = limitRes.rows.length ? toPlain14(limitRes)[0] : { fixed_limit: 0, convertible_limit: 0, convertible_enabled: 0 };
+  let limit = limitRes.rows.length ? toPlain16(limitRes)[0] : { fixed_limit: 0, convertible_limit: 0, convertible_enabled: 0 };
   if (!bank && n17(limit.fixed_limit) === 0 && n17(limit.convertible_limit) === 0) {
     const legacy = await c.execute({
       sql: "SELECT fixed_limit, convertible_limit, convertible_enabled FROM lc_limits WHERE company_id = ?",
       args: [cid]
     });
-    if (legacy.rows.length) limit = toPlain14(legacy)[0];
+    if (legacy.rows.length) limit = toPlain16(legacy)[0];
   }
   const f = from ? String(from).slice(0, 10) : "";
   const t = to ? String(to).slice(0, 10) : "";
@@ -14923,7 +15308,7 @@ async function getLcLimit(bankId, from, to, companyIds) {
   });
   const byStage = { application: 0, open: 0, payment_received: 0 };
   let periodCount = 0;
-  for (const r of toPlain14(sumsRes)) {
+  for (const r of toPlain16(sumsRes)) {
     const stage = String(r.stage || "application");
     if (stage in byStage) byStage[stage] = n17(r.total);
     periodCount += n17(r.cnt);
@@ -14975,7 +15360,7 @@ async function listBankLcLimits() {
           ORDER BY b.name`,
     args: [cid, cid, cid, cid]
   });
-  return toPlain14(res).map((r) => {
+  return toPlain16(res).map((r) => {
     const total = round29(n17(r.fixed_limit) + (n17(r.convertible_enabled) ? n17(r.convertible_limit) : 0));
     return { ...r, convertible_enabled: !!n17(r.convertible_enabled), total_limit: total, available: round29(total - n17(r.utilized)) };
   });
@@ -15059,7 +15444,7 @@ function lcPartsMargin(lc, parts) {
 }
 async function lcParts(lcId) {
   const r = await getClient().execute({ sql: "SELECT * FROM lc_parts WHERE lc_id = ? ORDER BY part_no", args: [n17(lcId)] }).catch(() => null);
-  return r ? toPlain14(r) : [];
+  return r ? toPlain16(r) : [];
 }
 function partFigures(lc, amount2, payDate, maturity, first, ratePct, ownCharges, adj = 0) {
   const days = Math.max(0, daysBetween3(payDate, maturity));
@@ -15346,7 +15731,7 @@ async function listLCIssuances(lcId) {
           WHERE i.lc_id = ? ORDER BY i.id DESC`,
     args: [lcId]
   });
-  return toPlain14(res);
+  return toPlain16(res);
 }
 function lcArgs(v) {
   return LC_COLS.map((k) => {
@@ -15419,7 +15804,7 @@ async function assertLcNoNotTaken(v, id) {
     args: [cid, lcNo.toUpperCase(), n17(id)]
   });
   if (!res.rows.length) return;
-  const clash = toPlain14(res)[0];
+  const clash = toPlain16(res)[0];
   const when = String(clash.open_date || "").slice(0, 10);
   throw new Error(
     `LC ${lcNo} already exists in this company \u2014 ${clash.bank || "unknown bank"}${when ? `, opened ${when}` : ""}. Give this one a number of its own.`
@@ -15469,13 +15854,13 @@ async function resizeAutoLcBill(lcId) {
   const c = getClient();
   const lcRes = await c.execute({ sql: "SELECT * FROM letters_of_credit WHERE id = ?", args: [n17(lcId)] });
   if (!lcRes.rows.length) return;
-  const lc = toPlain14(lcRes)[0];
+  const lc = toPlain16(lcRes)[0];
   const res = await c.execute({
     sql: "SELECT id, amount, order_id, bill_no, installment_no FROM lc_issuances WHERE lc_id = ?",
     args: [n17(lcId)]
   });
   if (res.rows.length !== 1) return;
-  const bill = toPlain14(res)[0];
+  const bill = toPlain16(res)[0];
   if (n17(bill.order_id)) return;
   if (n17(bill.installment_no)) return;
   if (String(bill.bill_no || "").trim()) return;
@@ -15601,9 +15986,9 @@ async function moveLcPartyLines(lcId, oldSupplierId, newSupplierId, cid, preview
   if (!oldAcc || !newAcc || oldAcc === newAcc) return 0;
   const ids = /* @__PURE__ */ new Set();
   const add = (rows2) => rows2.forEach((r) => n17(r.e) && ids.add(n17(r.e)));
-  add(toPlain14(await c.execute({ sql: "SELECT journal_entry_id AS e FROM lc_issuances WHERE lc_id = ?", args: [lcId] })));
+  add(toPlain16(await c.execute({ sql: "SELECT journal_entry_id AS e FROM lc_issuances WHERE lc_id = ?", args: [lcId] })));
   add(
-    toPlain14(
+    toPlain16(
       await c.execute({
         sql: `SELECT journal_entry_id AS e FROM letters_of_credit WHERE id = ?
               UNION ALL SELECT preclose_interest_journal_entry_id FROM letters_of_credit WHERE id = ?
@@ -15614,23 +15999,23 @@ async function moveLcPartyLines(lcId, oldSupplierId, newSupplierId, cid, preview
     )
   );
   add(
-    toPlain14(
+    toPlain16(
       await c.execute({ sql: "SELECT rebate_journal_entry_id AS e FROM lc_parts WHERE lc_id = ? UNION ALL SELECT rebate_payout_journal_entry_id FROM lc_parts WHERE lc_id = ?", args: [lcId, lcId] }).catch(() => ({ rows: [] }))
     )
   );
   if (!ids.size) return 0;
   const list2 = [...ids];
   const inList = list2.map(() => "?").join(",");
-  const lines = toPlain14(
+  const lines = toPlain16(
     await c.execute({ sql: `SELECT id, entry_id, dr, cr FROM journal_lines WHERE account_id = ? AND entry_id IN (${inList})`, args: [oldAcc, ...list2] })
   );
   if (!lines.length) return 0;
   const lineIds = lines.map((l) => n17(l.id));
   const lineIn = lineIds.map(() => "?").join(",");
-  const allocs = toPlain14(await c.execute({ sql: `SELECT * FROM journal_bill_allocs WHERE line_id IN (${lineIn})`, args: lineIds }));
+  const allocs = toPlain16(await c.execute({ sql: `SELECT * FROM journal_bill_allocs WHERE line_id IN (${lineIn})`, args: lineIds }));
   if (preview) {
     const newOrders = new Set(
-      toPlain14(await c.execute({ sql: "SELECT id FROM orders WHERE supplier_id = ?", args: [newSupplierId] })).map((o) => n17(o.id))
+      toPlain16(await c.execute({ sql: "SELECT id FROM orders WHERE supplier_id = ?", args: [newSupplierId] })).map((o) => n17(o.id))
     );
     for (const l of lines) {
       const h = (await c.execute({
@@ -15684,7 +16069,7 @@ async function precloseLC(id, v) {
     const c = getClient();
     const res = await c.execute({ sql: "SELECT * FROM letters_of_credit WHERE id = ?", args: [id] });
     if (!res.rows.length) throw new Error("LC not found");
-    const lc = toPlain14(res)[0];
+    const lc = toPlain16(res)[0];
     if (lc.preclosed_date) throw new Error("This LC is already preclosed");
     if ((await lcParts(id)).length) {
       throw new Error("This LC was paid in parts \u2014 repay it part by part from \u22EE \u2192 Parts (each part has its own maturity and rebate).");
@@ -15745,7 +16130,7 @@ async function unPrecloseLC(id) {
     const c = getClient();
     const res = await c.execute({ sql: "SELECT * FROM letters_of_credit WHERE id = ?", args: [id] });
     if (!res.rows.length) throw new Error("LC not found");
-    const lc = toPlain14(res)[0];
+    const lc = toPlain16(res)[0];
     if (!lc.preclosed_date) throw new Error("This LC is not preclosed, so there is nothing to undo");
     if ((await lcParts(id)).length) {
       throw new Error("This LC was closed by repaying its parts \u2014 undo the last part repayment from \u22EE \u2192 Parts instead.");
@@ -15770,9 +16155,9 @@ async function unPrecloseLC(id) {
     const reopened = {
       on: (/* @__PURE__ */ new Date()).toISOString().slice(0, 10),
       preclose_date: String(lc.preclosed_date).slice(0, 10),
-      debited: round29(toPlain14(reps).reduce((t, r) => t + n17(r.amount), 0)),
-      comm_charges: round29(toPlain14(reps).reduce((t, r) => t + n17(r.comm_charges), 0)),
-      bank_charges: round29(toPlain14(reps).reduce((t, r) => t + n17(r.bank_charges), 0)),
+      debited: round29(toPlain16(reps).reduce((t, r) => t + n17(r.amount), 0)),
+      comm_charges: round29(toPlain16(reps).reduce((t, r) => t + n17(r.comm_charges), 0)),
+      bank_charges: round29(toPlain16(reps).reduce((t, r) => t + n17(r.bank_charges), 0)),
       rebate: n17(lc.preclose_premature_interest),
       rebate_route: lc.preclose_interest_route || null,
       margin_released: String(lc.preclose_settlement_direction || "") === "margin_released"
@@ -15934,13 +16319,13 @@ async function rejectLC(id, v) {
     const c = getClient();
     const r = await c.execute({ sql: "SELECT * FROM letters_of_credit WHERE id = ?", args: [n17(id)] });
     if (!r.rows.length) throw new Error("That LC no longer exists");
-    const lc = toPlain14(r)[0];
+    const lc = toPlain16(r)[0];
     if (String(lc.workflow_status || "") === "rejected") throw new Error("This application is already rejected");
     if (String(lc.stage || "application") !== "application") {
       throw new Error("Only an LC still at Application can be rejected \u2014 this one has been opened by the bank.");
     }
     if (lc.preclosed_date) throw new Error("This LC is closed");
-    const counts = toPlain14(
+    const counts = toPlain16(
       await c.execute({
         sql: `SELECT (SELECT COUNT(*) FROM lc_issuances WHERE lc_id = ?) AS bills,
                      (SELECT COUNT(*) FROM lc_repayments WHERE lc_id = ?) AS repayments,
@@ -15972,7 +16357,7 @@ async function reinstateLC(id) {
     const c = getClient();
     const r = await c.execute({ sql: "SELECT * FROM letters_of_credit WHERE id = ?", args: [n17(id)] });
     if (!r.rows.length) throw new Error("That LC no longer exists");
-    const lc = toPlain14(r)[0];
+    const lc = toPlain16(r)[0];
     if (String(lc.workflow_status || "") !== "rejected") throw new Error("This LC is not rejected");
     await assertWithinFacility(lc, n17(id));
     await c.execute({
@@ -15989,7 +16374,7 @@ async function repayLcParts(lcId, v) {
     const c = getClient();
     const r = await c.execute({ sql: "SELECT * FROM letters_of_credit WHERE id = ?", args: [n17(lcId)] });
     if (!r.rows.length) throw new Error("LC not found");
-    const lc = toPlain14(r)[0];
+    const lc = toPlain16(r)[0];
     if (lc.preclosed_date) throw new Error("This LC is already closed");
     const all = await lcParts(n17(lcId));
     if (!all.length) throw new Error("This LC was not paid in parts \u2014 use Repay / Preclose");
@@ -16006,7 +16391,7 @@ async function repayLcParts(lcId, v) {
     const comm = round29(n17(v.comm_charges));
     const bankCh = round29(n17(v.bank_charges));
     const { lcChargeRows: lcChargeRows2 } = await Promise.resolve().then(() => (init_treasury(), treasury_exports));
-    const lcBank = toPlain14(await getClient().execute({ sql: "SELECT bank FROM letters_of_credit WHERE id = ?", args: [n17(lcId)] }))[0];
+    const lcBank = toPlain16(await getClient().execute({ sql: "SELECT bank FROM letters_of_credit WHERE id = ?", args: [n17(lcId)] }))[0];
     const chargeRows = await lcChargeRows2(v.charges, String(lcBank?.bank || ""));
     const rowsTotal = round29(chargeRows.reduce((s7, x) => s7 + x.amount, 0));
     const principal = round29(pick.reduce((s7, p) => s7 + n17(p.amount), 0));
@@ -16082,7 +16467,7 @@ async function undoLcPartRepayment(lcId) {
     const repId = Math.max(...parts.map((p) => n17(p.repayment_id)));
     const mine = parts.filter((p) => n17(p.repayment_id) === repId);
     for (const p of mine) {
-      const row = toPlain14(await c.execute({ sql: "SELECT rebate_journal_entry_id, rebate_payout_journal_entry_id FROM lc_parts WHERE id = ?", args: [n17(p.id)] }))[0] || {};
+      const row = toPlain16(await c.execute({ sql: "SELECT rebate_journal_entry_id, rebate_payout_journal_entry_id FROM lc_parts WHERE id = ?", args: [n17(p.id)] }))[0] || {};
       if (n17(row.rebate_payout_journal_entry_id)) await dropTreasuryEntry(n17(row.rebate_payout_journal_entry_id));
       if (n17(row.rebate_journal_entry_id)) await dropTreasuryEntry(n17(row.rebate_journal_entry_id));
       await c.execute({
@@ -16092,11 +16477,11 @@ async function undoLcPartRepayment(lcId) {
       });
     }
     await (await Promise.resolve().then(() => (init_fixedDeposits(), fixedDeposits_exports))).unsettleLcFds(repId);
-    const rep = toPlain14(await c.execute({ sql: "SELECT journal_entry_id, fee_journal_entry_id FROM lc_repayments WHERE id = ?", args: [repId] }))[0] || {};
+    const rep = toPlain16(await c.execute({ sql: "SELECT journal_entry_id, fee_journal_entry_id FROM lc_repayments WHERE id = ?", args: [repId] }))[0] || {};
     if (n17(rep.journal_entry_id)) await dropTreasuryEntry(n17(rep.journal_entry_id));
     if (n17(rep.fee_journal_entry_id)) await dropTreasuryEntry(n17(rep.fee_journal_entry_id));
     await c.execute({ sql: "DELETE FROM lc_repayments WHERE id = ?", args: [repId] });
-    const lc = toPlain14(await c.execute({ sql: "SELECT preclose_parts_repayment_id, preclose_journal_entry_id FROM letters_of_credit WHERE id = ?", args: [n17(lcId)] }))[0] || {};
+    const lc = toPlain16(await c.execute({ sql: "SELECT preclose_parts_repayment_id, preclose_journal_entry_id FROM letters_of_credit WHERE id = ?", args: [n17(lcId)] }))[0] || {};
     if (n17(lc.preclose_parts_repayment_id) === repId) {
       if (n17(lc.preclose_journal_entry_id)) await dropTreasuryEntry(n17(lc.preclose_journal_entry_id));
       await c.execute({
@@ -16158,7 +16543,7 @@ async function payLcParty(lcId, v) {
     const c = getClient();
     const res = await c.execute({ sql: "SELECT * FROM letters_of_credit WHERE id = ?", args: [n17(lcId)] });
     if (!res.rows.length) throw new Error("LC not found");
-    const lc = toPlain14(res)[0];
+    const lc = toPlain16(res)[0];
     if (String(lc.stage || "") !== "payment_received") {
       throw new Error("Mark Payment received first \u2014 that records the first part the bank paid");
     }
@@ -16169,7 +16554,7 @@ async function payLcParty(lcId, v) {
     if (date > todayISO5()) throw new Error("The payment date cannot be in the future");
     const paidFrom = String(lc.payment_received_date || "").slice(0, 10);
     if (paidFrom && date < paidFrom) throw new Error(`An installment cannot be dated before the first payment on ${dmy(paidFrom)}`);
-    const bills = toPlain14(
+    const bills = toPlain16(
       await c.execute({
         sql: "SELECT amount, installment_no, settled_date FROM lc_issuances WHERE lc_id = ?",
         args: [n17(lcId)]
@@ -16225,7 +16610,7 @@ async function deleteLastLcInstallment(lcId) {
     if (instNo === 1) throw new Error("The first installment is the Payment received itself \u2014 it cannot be removed here");
     const part = (await lcParts(n17(lcId))).find((p) => n17(p.part_no) === instNo);
     if (part?.repaid_date) throw new Error(`Part ${instNo} has already been repaid to the bank \u2014 undo that repayment first`);
-    const rows2 = toPlain14(
+    const rows2 = toPlain16(
       await c.execute({
         sql: "SELECT id, journal_entry_id FROM lc_issuances WHERE lc_id = ? AND installment_no = ?",
         args: [n17(lcId), instNo]
@@ -16244,7 +16629,7 @@ async function editLcPart(lcId, partNo, v) {
     const c = getClient();
     const res = await c.execute({ sql: "SELECT * FROM letters_of_credit WHERE id = ?", args: [n17(lcId)] });
     if (!res.rows.length) throw new Error("LC not found");
-    const lc = toPlain14(res)[0];
+    const lc = toPlain16(res)[0];
     const parts = await lcParts(n17(lcId));
     const no = n17(partNo);
     const part = parts.find((p) => n17(p.part_no) === no);
@@ -16264,7 +16649,7 @@ async function editLcPart(lcId, partNo, v) {
     if (prev && date < String(prev.pay_date).slice(0, 10)) throw new Error(`Part ${no} cannot be paid before part ${n17(prev.part_no)} (${dmy(String(prev.pay_date))})`);
     if (nxt && date > String(nxt.pay_date).slice(0, 10)) throw new Error(`Part ${no} cannot be paid after part ${n17(nxt.part_no)} (${dmy(String(nxt.pay_date))})`);
     const maturity = String(v.maturity || part.maturity_date || "").slice(0, 10);
-    const bills = toPlain14(
+    const bills = toPlain16(
       await c.execute({ sql: "SELECT * FROM lc_issuances WHERE lc_id = ? AND installment_no = ? ORDER BY id", args: [n17(lcId), no] })
     );
     const entryId = bills.map((b) => n17(b.journal_entry_id)).find((x) => x > 0) || 0;
@@ -16376,7 +16761,7 @@ async function lcSettlementsOffDebtorLedgers() {
   const { partyAccountName: partyAccountName2 } = await Promise.resolve().then(() => (init_partyLedgers(), partyLedgers_exports));
   const { resolveAccountName: resolveAccountName2 } = await Promise.resolve().then(() => (init_ledgerMap(), ledgerMap_exports));
   const { getOrCreateAccount: getOrCreateAccount2 } = await Promise.resolve().then(() => (init_journal(), journal_exports));
-  const rows2 = toPlain14(
+  const rows2 = toPlain16(
     await c.execute(`SELECT DISTINCT i.lc_id, i.journal_entry_id AS e, l.company_id, s.name AS supplier
                        FROM lc_issuances i JOIN letters_of_credit l ON l.id = i.lc_id
                        JOIN suppliers s ON l.party_type = 'supplier' AND s.id = l.party_id
@@ -16384,7 +16769,7 @@ async function lcSettlementsOffDebtorLedgers() {
   );
   const out = [];
   for (const r of rows2) {
-    const lines = toPlain14(
+    const lines = toPlain16(
       await c.execute({
         sql: `SELECT jl.id, jl.dr, a.id AS acc, a.name, a.acc_group FROM journal_lines jl JOIN ledger_accounts a ON a.id = jl.account_id
                WHERE jl.entry_id = ? AND jl.dr > 0`,
@@ -16558,7 +16943,7 @@ function bdPayable(bd) {
   const nb = String(bd.nbfc_name || "").trim().replace(/\s+/g, " ").toUpperCase();
   return nb ? `BILLS DISCOUNTED - ${nb}` : "BILLS DISCOUNTED A/C";
 }
-function toPlain15(res) {
+function toPlain17(res) {
   return res.rows.map((r) => {
     const o = {};
     for (const col of res.columns) o[col] = r[col];
@@ -16686,7 +17071,7 @@ function receiptRef(bd, partNo) {
   return `${String(bd.bd_no || `BD${n18(bd.id)}`).trim()}/R${partNo}`;
 }
 async function receiptParts(bdId) {
-  return toPlain15(
+  return toPlain17(
     await getClient().execute({ sql: "SELECT * FROM bd_receipt_parts WHERE bd_id = ? ORDER BY part_no", args: [bdId] }).catch(() => ({ rows: [], columns: [] }))
   );
 }
@@ -16728,7 +17113,7 @@ async function loadBd(id) {
     args: [id]
   });
   if (!res.rows.length) throw new Error("Bill Discounting entry not found");
-  const bd = toPlain15(res)[0];
+  const bd = toPlain17(res)[0];
   bd.receipt_parts = await receiptParts(id);
   return bd;
 }
@@ -16942,7 +17327,7 @@ async function postBdOpening(bdId) {
   });
 }
 async function supplierShares(bdId) {
-  const rows2 = toPlain15(
+  const rows2 = toPlain17(
     await getClient().execute({
       sql: `SELECT s.name, COALESCE(bp.amount, 0) AS amount FROM bd_parties bp JOIN suppliers s ON s.id = bp.party_id
              WHERE bp.bd_id = ? AND bp.party_type = 'supplier' ORDER BY bp.id`,
@@ -17179,7 +17564,7 @@ async function listBdParties(bdId) {
           WHERE bp.bd_id = ? ORDER BY bp.id`,
     args: [bdId]
   });
-  return toPlain15(res);
+  return toPlain17(res);
 }
 async function syncBdLinkedOrders(bdId, orderIds) {
   const c = getClient();
@@ -17217,7 +17602,7 @@ async function listBdLinkedOrders(bdId) {
           WHERE bo.bd_id = ? ORDER BY o.order_date, o.id`,
     args: [bdId]
   });
-  return toPlain15(res);
+  return toPlain17(res);
 }
 async function listBdSalesInvoices(bdId) {
   const c = getClient();
@@ -17233,7 +17618,7 @@ async function listBdSalesInvoices(bdId) {
            GROUP BY s.invoice_no, s.customer_id ORDER BY MIN(s.sale_date), s.invoice_no`,
     args: [n18(bd.company_id), ...nos]
   });
-  return toPlain15(res);
+  return toPlain17(res);
 }
 async function validateBd(v, cur) {
   await ensureBdPostingFields();
@@ -17425,7 +17810,7 @@ async function listBd(filter) {
           ORDER BY COALESCE(bd.payment_received_date, bd.created_at) DESC, bd.id DESC`,
     args
   });
-  const legRows = toPlain15(
+  const legRows = toPlain17(
     await getClient().execute({
       sql: `SELECT rp.* FROM bd_receipt_parts rp JOIN bill_discountings b ON b.id = rp.bd_id WHERE ${coWhere("b.company_id")} ORDER BY rp.bd_id, rp.part_no`,
       args: coArgs
@@ -17437,14 +17822,14 @@ async function listBd(filter) {
     if (!legsOf.has(k)) legsOf.set(k, []);
     legsOf.get(k).push(r);
   }
-  const repRows = toPlain15(
+  const repRows = toPlain17(
     await getClient().execute({
       sql: `SELECT r.bd_id, r.repay_date, r.amount FROM bd_repayments r JOIN bill_discountings b ON b.id = r.bd_id WHERE ${coWhere("b.company_id")} ORDER BY r.bd_id, r.repay_date, r.id`,
       args: coArgs
     }).catch(() => ({ rows: [], columns: [] }))
   );
   await ensureBdRefunds();
-  const gotRows = toPlain15(
+  const gotRows = toPlain17(
     await getClient().execute({
       sql: `SELECT f.bd_id, ROUND(SUM(f.amount), 2) AS got FROM bd_interest_refunds f
                JOIN bill_discountings b ON b.id = f.bd_id JOIN journal_entries je ON je.id = f.journal_entry_id
@@ -17453,7 +17838,7 @@ async function listBd(filter) {
     }).catch(() => ({ rows: [], columns: [] }))
   );
   const gotOf = new Map(gotRows.map((r) => [n18(r.bd_id), n18(r.got)]));
-  const closedRows = toPlain15(
+  const closedRows = toPlain17(
     await getClient().execute({
       sql: `SELECT c.* FROM bd_refund_closures c JOIN bill_discountings b ON b.id = c.bd_id WHERE ${coWhere("b.company_id")}`,
       args: coArgs
@@ -17467,7 +17852,7 @@ async function listBd(filter) {
     repsOf.get(k).push(r);
   }
   const series = (no) => /^[A-Z]*/.exec(String(no || "").trim().toUpperCase())?.[0] || "";
-  const plainRows2 = toPlain15(res);
+  const plainRows2 = toPlain17(res);
   const seriesOf = /* @__PURE__ */ new Map();
   for (const kind of ["supplier", "customer"]) {
     const ids = [...new Set(plainRows2.filter((r) => String(r.party_type || "supplier") === kind && n18(r.party_id)).map((r) => n18(r.party_id)))];
@@ -17625,14 +18010,14 @@ async function convertOpenAdjToCharge() {
         AND NOT EXISTS (SELECT 1 FROM bd_interest_payments p WHERE p.bd_id = bill_discountings.id)`
   );
   const done = [];
-  for (const r of toPlain15(res)) {
+  for (const r of toPlain17(res)) {
     const id = n18(r.id);
     await withDbTransaction(async () => {
       const tx = getClient();
       const je = n18(r.journal_entry_id);
       if (je) {
-        const entry = toPlain15(await tx.execute({ sql: "SELECT * FROM journal_entries WHERE id = ?", args: [je] }))[0] || null;
-        const lines = toPlain15(
+        const entry = toPlain17(await tx.execute({ sql: "SELECT * FROM journal_entries WHERE id = ?", args: [je] }))[0] || null;
+        const lines = toPlain17(
           await tx.execute({
             sql: `SELECT jl.*, la.name AS account FROM journal_lines jl JOIN ledger_accounts la ON la.id = jl.account_id WHERE jl.entry_id = ?`,
             args: [je]
@@ -18007,7 +18392,7 @@ async function bdInterestSchedule(bdId) {
   const steps = n18(bd.first_receipt_part) > 5e-3 ? [] : (await principalRepaidByDate(bdId)).filter((x) => x.date < to);
   const reducing = steps.length > 0;
   const stretches = await bdPaidStretches(n18(bdId), bd);
-  const repInt = toPlain15(
+  const repInt = toPlain17(
     await getClient().execute({
       sql: "SELECT id, repay_date, interest, tds_amount FROM bd_repayments WHERE bd_id = ? AND COALESCE(interest, 0) > 0.004",
       args: [n18(bdId)]
@@ -18117,7 +18502,7 @@ async function bdInterestWithRepayments(bd, from, to, rate, daysYear) {
   });
   const days = r.rows.map((x) => ({ ...x }));
   await ensureBdAdjust();
-  const adj = toPlain15(
+  const adj = toPlain17(
     await getClient().execute({
       sql: `SELECT substr(a.on_date, 1, 10) AS d, SUM(CASE WHEN a.to_bd_id = ? THEN a.net ELSE -a.net END) AS net,
                    SUM(CASE WHEN a.to_bd_id = ? THEN a.tds ELSE -a.tds END) AS tds
@@ -18181,14 +18566,14 @@ async function listBdInterestPayments(bdId) {
           WHERE p.bd_id = ? ORDER BY p.to_date, p.id`,
     args: [n18(bdId)]
   });
-  return toPlain15(res);
+  return toPlain17(res);
 }
 async function bdPaidStretches(bdId, bd) {
   const c = getClient();
-  const paid = toPlain15(
+  const paid = toPlain17(
     await c.execute({ sql: "SELECT from_date, to_date, gross, tds, net, paid_date FROM bd_interest_payments WHERE bd_id = ? ORDER BY from_date", args: [n18(bdId)] })
   );
-  const reps = toPlain15(
+  const reps = toPlain17(
     await c.execute({
       sql: "SELECT id, repay_date, interest, tds_amount FROM bd_repayments WHERE bd_id = ? AND COALESCE(interest, 0) > 0.004 ORDER BY repay_date, id",
       args: [n18(bdId)]
@@ -18240,7 +18625,7 @@ async function ensureBdAdjust() {
 }
 async function bdAdjustmentsInto(bdId) {
   await ensureBdAdjust();
-  return toPlain15(
+  return toPlain17(
     await getClient().execute({
       sql: `SELECT a.*, b.bd_no AS from_bd_no FROM bd_interest_adjustments a JOIN bill_discountings b ON b.id = a.from_bd_id WHERE a.to_bd_id = ? ORDER BY a.id`,
       args: [n18(bdId)]
@@ -18249,7 +18634,7 @@ async function bdAdjustmentsInto(bdId) {
 }
 async function bdAdjustmentsOutOf(bdId) {
   await ensureBdAdjust();
-  return toPlain15(
+  return toPlain17(
     await getClient().execute({
       sql: `SELECT a.*, b.bd_no AS to_bd_no FROM bd_interest_adjustments a JOIN bill_discountings b ON b.id = a.to_bd_id WHERE a.from_bd_id = ? ORDER BY a.id`,
       args: [n18(bdId)]
@@ -18260,7 +18645,7 @@ async function bdExcessInterest(bdId) {
   const c = getClient();
   const bd = await loadBd(bdId);
   const stretches = await bdPaidStretches(n18(bdId), bd);
-  const reps = toPlain15(
+  const reps = toPlain17(
     await c.execute({
       sql: "SELECT id, repay_date, interest, tds_amount FROM bd_repayments WHERE bd_id = ? AND COALESCE(interest, 0) > 0.004 ORDER BY repay_date, id",
       args: [n18(bdId)]
@@ -18273,7 +18658,7 @@ async function bdExcessInterest(bdId) {
   const steps = n18(bd.first_receipt_part) > 5e-3 ? [] : await principalRepaidByDate(n18(bdId));
   const worked = (f, t) => f > t ? 0 : steps.length ? bdInterestParts(calc.interestBase, steps, f, t, n18(bd.interest_pct), daysYear).gross : round210(calc.interestBase * n18(bd.interest_pct) * (daysBetween4(f, t) + 1) / (100 * daysYear));
   const shared = new Set(
-    toPlain15(
+    toPlain17(
       await c.execute({
         sql: `SELECT r.id FROM bd_repayments r WHERE r.bd_id = ? AND EXISTS (SELECT 1 FROM bd_repayments o WHERE o.journal_entry_id = r.journal_entry_id AND o.bd_id <> r.bd_id)`,
         args: [n18(bdId)]
@@ -18288,7 +18673,7 @@ async function bdExcessInterest(bdId) {
     const own = stretches.find((s7) => s7.via_repayment && n18(s7.rep_id) === n18(r.id));
     const left = own ? round210(gross - movedHere - worked(String(own.from_date).slice(0, 10), on)) : round210(gross - movedHere);
     if (left <= 0.5) continue;
-    const sibs = toPlain15(
+    const sibs = toPlain17(
       await c.execute({
         sql: "SELECT id, bd_no FROM bill_discountings WHERE company_id = ? AND nbfc_id = ? AND id <> ? ORDER BY id",
         args: [n18(bd.company_id), n18(bd.nbfc_id), n18(bdId)]
@@ -18340,8 +18725,8 @@ async function ownDaysInterest(bdId, on, excludeRepId) {
   if (!rec || rec > on) return { from: on, gross: 0 };
   const A = accrualStart(bd, rec);
   const spans = [
-    ...toPlain15(await c.execute({ sql: "SELECT from_date, to_date FROM bd_interest_payments WHERE bd_id = ?", args: [bdId] })),
-    ...toPlain15(
+    ...toPlain17(await c.execute({ sql: "SELECT from_date, to_date FROM bd_interest_payments WHERE bd_id = ?", args: [bdId] })),
+    ...toPlain17(
       await c.execute({
         sql: `SELECT ? AS from_date, repay_date AS to_date FROM bd_repayments
                WHERE bd_id = ? AND id <> ? AND COALESCE(interest, 0) > 0.004 AND substr(repay_date, 1, 10) < ?`,
@@ -18357,16 +18742,16 @@ async function ownDaysInterest(bdId, on, excludeRepId) {
 async function previewRepayInterest(repId) {
   await ensureBdAdjust();
   const c = getClient();
-  const rep = toPlain15(await c.execute({ sql: "SELECT * FROM bd_repayments WHERE id = ?", args: [n18(repId)] }))[0];
+  const rep = toPlain17(await c.execute({ sql: "SELECT * FROM bd_repayments WHERE id = ?", args: [n18(repId)] }))[0];
   if (!rep || n18(rep.interest) <= 4e-3) return { rep_id: n18(repId), remaining: 0, candidates: [] };
   const bd = await loadBd(n18(rep.bd_id));
   const on = String(rep.repay_date).slice(0, 10);
   const gross = round210(n18(rep.interest) + n18(rep.tds_amount));
   const own = await ownDaysInterest(n18(rep.bd_id), on, n18(repId));
-  const current2 = toPlain15(await c.execute({ sql: "SELECT to_bd_id, gross FROM bd_interest_adjustments WHERE repayment_id = ?", args: [n18(repId)] }));
+  const current2 = toPlain17(await c.execute({ sql: "SELECT to_bd_id, gross FROM bd_interest_adjustments WHERE repayment_id = ?", args: [n18(repId)] }));
   const curOf = (id) => round210(current2.filter((x) => n18(x.to_bd_id) === id).reduce((t, x) => t + n18(x.gross), 0));
-  const inDebit = rep.journal_entry_id ? toPlain15(await c.execute({ sql: "SELECT DISTINCT bd_id FROM bd_repayments WHERE journal_entry_id = ? AND bd_id <> ?", args: [n18(rep.journal_entry_id), n18(rep.bd_id)] })).map((x) => n18(x.bd_id)) : [];
-  const others = toPlain15(
+  const inDebit = rep.journal_entry_id ? toPlain17(await c.execute({ sql: "SELECT DISTINCT bd_id FROM bd_repayments WHERE journal_entry_id = ? AND bd_id <> ?", args: [n18(rep.journal_entry_id), n18(rep.bd_id)] })).map((x) => n18(x.bd_id)) : [];
+  const others = toPlain17(
     await c.execute({
       sql: `SELECT id, bd_no, status, payment_received_date FROM bill_discountings
              WHERE company_id = ? AND nbfc_id = ? AND id <> ? AND payment_received_date IS NOT NULL AND substr(payment_received_date, 1, 10) <= ?
@@ -18429,9 +18814,9 @@ async function applyRepayInterest(repId, alloc) {
 async function splitDebitInterest(repId) {
   await ensureBdAdjust();
   const c = getClient();
-  const rep = toPlain15(await c.execute({ sql: "SELECT * FROM bd_repayments WHERE id = ?", args: [n18(repId)] }))[0];
+  const rep = toPlain17(await c.execute({ sql: "SELECT * FROM bd_repayments WHERE id = ?", args: [n18(repId)] }))[0];
   if (!rep || n18(rep.interest) <= 4e-3 || !rep.journal_entry_id) return { moved: 0, shares: [] };
-  const sis = toPlain15(
+  const sis = toPlain17(
     await c.execute({
       sql: "SELECT DISTINCT bd_id FROM bd_repayments WHERE journal_entry_id = ? AND bd_id <> ? ORDER BY bd_id",
       args: [n18(rep.journal_entry_id), n18(rep.bd_id)]
@@ -18471,7 +18856,7 @@ async function removeBdInterestAdjustment(id) {
   await getClient().execute({ sql: "DELETE FROM bd_interest_adjustments WHERE id = ?", args: [n18(id)] });
 }
 async function adjustAllBdExcessInterest(nbfcLike) {
-  const ids = toPlain15(
+  const ids = toPlain17(
     await getClient().execute({
       sql: `SELECT DISTINCT r.bd_id FROM bd_repayments r JOIN bill_discountings b ON b.id = r.bd_id LEFT JOIN nbfcs nb ON nb.id = b.nbfc_id
              WHERE COALESCE(r.interest, 0) > 0.004 AND (? IS NULL OR UPPER(nb.name) LIKE ?) ORDER BY r.bd_id`,
@@ -18585,7 +18970,7 @@ async function editBdCumulativePayment(v) {
   return withDbTransaction(async () => {
     const c = getClient();
     const eid = n18(v.entry_id);
-    const rows2 = toPlain15(
+    const rows2 = toPlain17(
       await c.execute({
         sql: `SELECT p.*, b.bd_no, b.tds_pct, b.company_id, b.nbfc_id FROM bd_interest_payments p JOIN bill_discountings b ON b.id = p.bd_id
                WHERE p.journal_entry_id = ? ORDER BY p.id`,
@@ -18598,7 +18983,7 @@ async function editBdCumulativePayment(v) {
     if (date > todayISO6()) throw new Error("The payment cannot be dated in the future");
     const note = String(v.note ?? "").trim();
     if (v.note !== void 0 && !note) throw new Error("Write a note \u2014 it goes into the voucher narration");
-    const linesOf = async (id) => toPlain15(
+    const linesOf = async (id) => toPlain17(
       await c.execute({
         sql: `SELECT a.name, a.acc_group, jl.dr, jl.cr FROM journal_lines jl JOIN ledger_accounts a ON a.id = jl.account_id WHERE jl.entry_id = ? ORDER BY jl.id`,
         args: [id]
@@ -18682,7 +19067,7 @@ async function convertBdInterestPayments(entryIds, viaNbfc) {
   return { converted, skipped, failed };
 }
 async function listBdCumulativePayments(nbfcId) {
-  const rows2 = toPlain15(
+  const rows2 = toPlain17(
     await getClient().execute({
       sql: `SELECT p.*, b.bd_no, b.nbfc_id, nb.name AS nbfc_name, je.vch_no, je.narration,
                    (SELECT nn.prefix || '/' || nn.serial FROM voucher_numbers nn WHERE nn.entry_id = p.journal_entry_id) AS pay_code,
@@ -18704,7 +19089,7 @@ async function listBdCumulativePayments(nbfcId) {
     const calc = bdCalc(bd);
     const daysYear = n18(bd.days_year) || 360;
     const steps = n18(bd.first_receipt_part) > 5e-3 ? [] : await principalRepaidByDate(id);
-    const paid = toPlain15(
+    const paid = toPlain17(
       await getClient().execute({
         sql: `SELECT p.id, p.from_date, p.to_date, p.gross, p.paid_date, je.vch_no FROM bd_interest_payments p
                LEFT JOIN journal_entries je ON je.id = p.journal_entry_id WHERE p.bd_id = ?`,
@@ -18788,7 +19173,7 @@ async function listBdCumulativePayments(nbfcId) {
     g.expected = round210(n18(g.expected) + expected);
     g.diff = round210(n18(g.diff) + diff);
   }
-  const reps = toPlain15(
+  const reps = toPlain17(
     await getClient().execute({
       sql: `SELECT r.id, r.bd_id, r.repay_date, r.interest, r.tds_amount, r.bank_account, r.journal_entry_id, b.bd_no, b.nbfc_id, nb.name AS nbfc_name,
                    (SELECT nn.prefix || '/' || nn.serial FROM voucher_numbers nn WHERE nn.entry_id = r.journal_entry_id) AS pay_code,
@@ -19036,7 +19421,7 @@ async function postBdInterestPayment(payId) {
     const c = getClient();
     const res = await c.execute({ sql: "SELECT * FROM bd_interest_payments WHERE id = ?", args: [n18(payId)] });
     if (!res.rows.length) throw new Error("That interest payment no longer exists");
-    const row = toPlain15(res)[0];
+    const row = toPlain17(res)[0];
     if (row.journal_entry_id) throw new Error("This payment is already posted");
     const bd = await loadBd(n18(row.bd_id));
     const gross = n18(row.gross);
@@ -19066,7 +19451,7 @@ async function deleteBdInterestPayment(payId) {
     const c = getClient();
     const res = await c.execute({ sql: "SELECT * FROM bd_interest_payments WHERE id = ?", args: [n18(payId)] });
     if (!res.rows.length) throw new Error("That interest payment no longer exists");
-    const row = toPlain15(res)[0];
+    const row = toPlain17(res)[0];
     if (n18(row.journal_entry_id)) {
       await c.execute({ sql: "DELETE FROM bd_interest_payments WHERE journal_entry_id = ? AND id <> ?", args: [n18(row.journal_entry_id), n18(payId)] });
     }
@@ -19091,7 +19476,7 @@ async function listBdRepayments(bdId) {
     args: [bdId]
   });
   let left = principalDrawn(bd);
-  return toPlain15(res).map((r) => {
+  return toPlain17(res).map((r) => {
     left = round210(left - n18(r.amount));
     let group = [];
     try {
@@ -19116,7 +19501,7 @@ async function listAllBdRepayments() {
           ORDER BY bd.bd_no, r.repay_date, r.id`,
     args: [getActiveCompanyId()]
   });
-  return toPlain15(res).map((r) => ({ ...r, party_name: partyName(r) }));
+  return toPlain17(res).map((r) => ({ ...r, party_name: partyName(r) }));
 }
 async function listAllBdParties() {
   const res = await getClient().execute({
@@ -19130,26 +19515,26 @@ async function listAllBdParties() {
           ORDER BY bd.bd_no, bp.id`,
     args: [getActiveCompanyId()]
   });
-  return toPlain15(res);
+  return toPlain17(res);
 }
 async function deleteBdRepayment(repaymentId) {
   return withDbTransaction(async () => {
     const c = getClient();
     const res = await c.execute({ sql: "SELECT * FROM bd_repayments WHERE id = ?", args: [repaymentId] });
     if (!res.rows.length) throw new Error("That repayment no longer exists");
-    const part = toPlain15(res)[0];
+    const part = toPlain17(res)[0];
     const bdId = Number(part.bd_id);
     const je = n18(part.journal_entry_id) || 0;
-    const siblings = je ? toPlain15(
+    const siblings = je ? toPlain17(
       await c.execute({
         sql: "SELECT id, bd_id FROM bd_repayments WHERE journal_entry_id = ?",
         args: [je]
       })
     ) : [{ id: repaymentId, bd_id: bdId }];
     const touched = Array.from(new Set(siblings.map((x) => n18(x.bd_id)).filter((x) => x > 0)));
-    const interestJes = je ? toPlain15(await c.execute({ sql: "SELECT interest_entry_id FROM bd_repayments WHERE journal_entry_id = ? AND interest_entry_id IS NOT NULL", args: [je] })) : n18(part.interest_entry_id) ? [{ interest_entry_id: part.interest_entry_id }] : [];
+    const interestJes = je ? toPlain17(await c.execute({ sql: "SELECT interest_entry_id FROM bd_repayments WHERE journal_entry_id = ? AND interest_entry_id IS NOT NULL", args: [je] })) : n18(part.interest_entry_id) ? [{ interest_entry_id: part.interest_entry_id }] : [];
     for (const x of interestJes) await dropEntry2(n18(x.interest_entry_id) || null);
-    const chargeJes = je ? toPlain15(await c.execute({ sql: "SELECT charges_entry_id FROM bd_repayments WHERE journal_entry_id = ? AND charges_entry_id IS NOT NULL", args: [je] })) : n18(part.charges_entry_id) ? [{ charges_entry_id: part.charges_entry_id }] : [];
+    const chargeJes = je ? toPlain17(await c.execute({ sql: "SELECT charges_entry_id FROM bd_repayments WHERE journal_entry_id = ? AND charges_entry_id IS NOT NULL", args: [je] })) : n18(part.charges_entry_id) ? [{ charges_entry_id: part.charges_entry_id }] : [];
     for (const x of chargeJes) await dropEntry2(n18(x.charges_entry_id) || null);
     await dropEntry2(je || null);
     await ensureBdAdjust();
@@ -19186,23 +19571,23 @@ async function deleteBdRepayment(repaymentId) {
 async function editBdRepayment(repaymentId, v) {
   return withDbTransaction(async () => {
     const c = getClient();
-    const row = toPlain15(await c.execute({ sql: "SELECT * FROM bd_repayments WHERE id = ?", args: [repaymentId] }))[0];
+    const row = toPlain17(await c.execute({ sql: "SELECT * FROM bd_repayments WHERE id = ?", args: [repaymentId] }))[0];
     if (!row) throw new Error("That repayment no longer exists");
     if (String(row.settle_via) === "party") {
       throw new Error("A repayment settled against a party is changed by removing it and entering it again");
     }
     const bdId = n18(row.bd_id);
     const oldJe = n18(row.journal_entry_id);
-    const siblings = oldJe ? toPlain15(await c.execute({ sql: "SELECT * FROM bd_repayments WHERE journal_entry_id = ? ORDER BY id", args: [oldJe] })) : [row];
+    const siblings = oldJe ? toPlain17(await c.execute({ sql: "SELECT * FROM bd_repayments WHERE journal_entry_id = ? ORDER BY id", args: [oldJe] })) : [row];
     const primary = siblings.find((x) => n18(x.comm_charges) > 0 || n18(x.bank_charges) > 0 || n18(x.interest) > 0 || n18(x.penalty) > 0 || !!x.charges) || row;
     const primaryId = n18(primary.bd_id);
-    const oldHead = oldJe ? toPlain15(await c.execute({ sql: "SELECT vch_type FROM journal_entries WHERE id = ?", args: [oldJe] }))[0] : null;
+    const oldHead = oldJe ? toPlain17(await c.execute({ sql: "SELECT vch_type FROM journal_entries WHERE id = ?", args: [oldJe] }))[0] : null;
     const oldIntJe = n18(primary.interest_entry_id);
     const oldChJe = n18(primary.charges_entry_id);
     const mergeRows = [];
     const seenJe = /* @__PURE__ */ new Set([oldJe]);
     for (const mid of (v.merge_ids || []).map((x) => n18(x)).filter(Boolean)) {
-      const m = toPlain15(await c.execute({ sql: "SELECT * FROM bd_repayments WHERE id = ?", args: [mid] }))[0];
+      const m = toPlain17(await c.execute({ sql: "SELECT * FROM bd_repayments WHERE id = ?", args: [mid] }))[0];
       if (!m) throw new Error("A repayment picked to combine no longer exists \u2014 refresh and try again");
       if (String(m.settle_via) === "party") throw new Error("A repayment settled against a party cannot be combined into a bank debit");
       const mb = await loadBd(n18(m.bd_id));
@@ -19211,7 +19596,7 @@ async function editBdRepayment(repaymentId, v) {
       const mje = n18(m.journal_entry_id);
       if (mje && seenJe.has(mje)) continue;
       if (mje) seenJe.add(mje);
-      const group = mje ? toPlain15(await c.execute({ sql: "SELECT * FROM bd_repayments WHERE journal_entry_id = ?", args: [mje] })) : [m];
+      const group = mje ? toPlain17(await c.execute({ sql: "SELECT * FROM bd_repayments WHERE journal_entry_id = ?", args: [mje] })) : [m];
       mergeRows.push(m, ...group.filter((g) => n18(g.id) !== n18(m.id)));
     }
     const touched = Array.from(new Set([...siblings, ...mergeRows].map((x) => n18(x.bd_id))));
@@ -19273,7 +19658,7 @@ async function editBdRepayment(repaymentId, v) {
     });
     const moveEntry = async (from, to, typeWas) => {
       if (!from || !to || from === to) return from;
-      const head = toPlain15(await c.execute({ sql: "SELECT vch_type FROM journal_entries WHERE id = ?", args: [from] }))[0];
+      const head = toPlain17(await c.execute({ sql: "SELECT vch_type FROM journal_entries WHERE id = ?", args: [from] }))[0];
       if (!head || typeWas && String(head.vch_type) !== typeWas) {
         await c.execute({ sql: "DELETE FROM voucher_numbers WHERE entry_id = ?", args: [to] }).catch(() => {
         });
@@ -19294,16 +19679,16 @@ async function editBdRepayment(repaymentId, v) {
       await c.execute({ sql: "DELETE FROM journal_entries WHERE id = ?", args: [from] });
       return to;
     };
-    const fresh = toPlain15(
+    const fresh = toPlain17(
       await c.execute({ sql: "SELECT journal_entry_id FROM bd_repayments WHERE bd_id = ? ORDER BY id DESC LIMIT 1", args: [primaryId] })
     )[0];
     const entry = await moveEntry(n18(fresh?.journal_entry_id), oldJe, oldHead ? String(oldHead.vch_type) : null);
     if (oldIntJe) {
-      const ni = toPlain15(await c.execute({ sql: "SELECT interest_entry_id FROM bd_repayments WHERE journal_entry_id = ? AND interest_entry_id IS NOT NULL LIMIT 1", args: [entry] }))[0];
+      const ni = toPlain17(await c.execute({ sql: "SELECT interest_entry_id FROM bd_repayments WHERE journal_entry_id = ? AND interest_entry_id IS NOT NULL LIMIT 1", args: [entry] }))[0];
       if (n18(ni?.interest_entry_id)) await moveEntry(n18(ni.interest_entry_id), oldIntJe, "JOURNAL");
     }
     if (oldChJe) {
-      const nc = toPlain15(await c.execute({ sql: "SELECT charges_entry_id FROM bd_repayments WHERE journal_entry_id = ? AND charges_entry_id IS NOT NULL LIMIT 1", args: [entry] }))[0];
+      const nc = toPlain17(await c.execute({ sql: "SELECT charges_entry_id FROM bd_repayments WHERE journal_entry_id = ? AND charges_entry_id IS NOT NULL LIMIT 1", args: [entry] }))[0];
       if (n18(nc?.charges_entry_id)) await moveEntry(n18(nc.charges_entry_id), oldChJe, "JOURNAL");
     }
     for (const [id, oldM] of oldMargins) {
@@ -19313,7 +19698,7 @@ async function editBdRepayment(repaymentId, v) {
         await moveEntry(now, oldM, null);
       }
     }
-    const mine = toPlain15(
+    const mine = toPlain17(
       await c.execute({ sql: "SELECT id FROM bd_repayments WHERE bd_id = ? AND journal_entry_id = ? ORDER BY id DESC LIMIT 1", args: [bdId, entry] })
     )[0];
     return { id: n18(mine?.id) || repaymentId, bd_id: bdId, entry_id: entry };
@@ -19474,7 +19859,7 @@ async function migrateBdPerNbfcLedgers() {
   );
   if (!shared.rows.length) return { moved: 0, ledgers: 0 };
   const sharedId = n18(shared.rows[0].id);
-  const rows2 = toPlain15(
+  const rows2 = toPlain17(
     await c.execute({
       sql: `SELECT l.id AS line_id,
                    COALESCE(
@@ -19533,7 +19918,7 @@ async function listBdLimitReductions(nbfcId) {
           ORDER BY lr.reduce_date DESC, lr.id DESC`,
     args
   });
-  return toPlain15(res);
+  return toPlain17(res);
 }
 async function addBdLimitReduction(v) {
   const c = getClient();
@@ -19550,10 +19935,10 @@ async function addBdLimitReduction(v) {
     args: [nbfcId, cid]
   });
   if (!nb.rows.length) throw new Error("That NBFC is not in this company");
-  const sanctioned = round210(n18(toPlain15(nb)[0].sanctioned));
+  const sanctioned = round210(n18(toPlain17(nb)[0].sanctioned));
   if (sanctioned <= 0) {
     throw new Error(
-      `No sanctioned limit is recorded for ${String(toPlain15(nb)[0].name || "this NBFC")} \u2014 set it first, or there is nothing to reduce`
+      `No sanctioned limit is recorded for ${String(toPlain17(nb)[0].name || "this NBFC")} \u2014 set it first, or there is nothing to reduce`
     );
   }
   const amount2 = round210(n18(v.amount));
@@ -19614,7 +19999,7 @@ async function bdLimits() {
           ORDER BY nb.active DESC, nb.name COLLATE NOCASE`,
     args: [cid, cid, cid, cid, cid]
   });
-  const perNbfc = toPlain15(res).map((r) => {
+  const perNbfc = toPlain17(res).map((r) => {
     const original = round210(n18(r.sanctioned_original));
     const repaid = round210(n18(r.principal_repaid));
     const sanctioned = round210(Math.max(0, original - repaid));
@@ -19706,7 +20091,7 @@ async function bdPartyState(bd) {
   const c = getClient();
   const calc = bdCalc(bd);
   const net = round210(calc.receiptAmount);
-  const parts = toPlain15(
+  const parts = toPlain17(
     await c.execute({ sql: "SELECT * FROM bd_party_payments WHERE bd_id = ? ORDER BY part_no", args: [n18(bd.id)] })
   );
   const first = n18(bd.first_party_part);
@@ -20138,7 +20523,7 @@ async function bdRefundCandidates(v) {
     range: { from: v.from, to: v.to }
   });
   await ensureBdRefunds();
-  const used = toPlain15(await getClient().execute("SELECT journal_entry_id, ROUND(SUM(amount), 2) AS used FROM bd_interest_refunds GROUP BY journal_entry_id"));
+  const used = toPlain17(await getClient().execute("SELECT journal_entry_id, ROUND(SUM(amount), 2) AS used FROM bd_interest_refunds GROUP BY journal_entry_id"));
   const usedOf = new Map(used.map((r) => [n18(r.journal_entry_id), n18(r.used)]));
   return list2.map((r) => ({ ...r, used: usedOf.get(n18(r.id)) || 0 }));
 }
@@ -20171,7 +20556,7 @@ async function bookBdRefundIncome(receiptId, incomeLedger) {
   const rid = n18(receiptId);
   const je = (await c.execute({ sql: "SELECT id, company_id, entry_date FROM journal_entries WHERE id = ?", args: [rid] })).rows[0];
   if (!je) throw new Error("That bank receipt no longer exists");
-  const parts = toPlain15(await c.execute({ sql: "SELECT bd_id, amount FROM bd_interest_refunds WHERE journal_entry_id = ?", args: [rid] }));
+  const parts = toPlain17(await c.execute({ sql: "SELECT bd_id, amount FROM bd_interest_refunds WHERE journal_entry_id = ?", args: [rid] }));
   const amount2 = round210(parts.reduce((t, p) => t + n18(p.amount), 0));
   if (!parts.length || !(amount2 > 4e-3)) return { journal_id: null, adopted: false, amount: 0 };
   const first = await loadBd(n18(parts[0].bd_id));
@@ -20304,7 +20689,7 @@ async function unlinkBdRefund(entryId) {
 }
 async function listBdRefunds() {
   await ensureBdRefunds();
-  const rows2 = toPlain15(
+  const rows2 = toPlain17(
     await getClient().execute({
       sql: `SELECT f.*, b.bd_no, nb.name AS nbfc_name, je.entry_date, je.vch_no, je.narration,
                    (SELECT nn.prefix || '/' || nn.serial FROM voucher_numbers nn WHERE nn.entry_id = je.id) AS code
@@ -20537,7 +20922,7 @@ __export(accounting_exports, {
   updateVoucher: () => updateVoucher,
   voucherSummary: () => voucherSummary
 });
-function toPlain16(res) {
+function toPlain18(res) {
   return res.rows.map((r) => {
     const o = {};
     for (const col of res.columns) o[col] = r[col];
@@ -20561,7 +20946,7 @@ async function listGroups(companyId) {
                 WHERE jl.account_id = a.id AND je.company_id = ?), 0) AS balance
     FROM ledger_accounts a ORDER BY a.acc_group, a.name`
   });
-  return toPlain16(res);
+  return toPlain18(res);
 }
 function assertSplitsAddUp(lines) {
   for (const l of lines) {
@@ -20769,7 +21154,7 @@ async function setLineAllocs(lineId, allocs) {
       }
       if (a.method !== "on_account" && !a.ref_name) throw new Error(`${a.method === "agst_ref" ? "Agst Ref" : a.method === "advance" ? "Advance" : "New Ref"} needs a reference name`);
     }
-    const before = toPlain16(await c.execute({ sql: "SELECT * FROM journal_bill_allocs WHERE line_id = ?", args: [n20(lineId)] }));
+    const before = toPlain18(await c.execute({ sql: "SELECT * FROM journal_bill_allocs WHERE line_id = ?", args: [n20(lineId)] }));
     await c.execute(`CREATE TABLE IF NOT EXISTS accounting_repair_log (
         repair_key TEXT PRIMARY KEY, entry_id INTEGER NOT NULL, before_json TEXT NOT NULL,
         created_at TEXT NOT NULL DEFAULT (datetime('now')))`);
@@ -20920,27 +21305,27 @@ async function getVoucher(id) {
           WHERE jl.entry_id = ? ORDER BY CASE WHEN jl.dr > 0 THEN 0 ELSE 1 END, jl.id`,
     args: [id]
   });
-  const entry = toPlain16(e)[0];
+  const entry = toPlain18(e)[0];
   const noteRef = await c.execute({
     sql: "SELECT id FROM notes WHERE journal_entry_id = ? LIMIT 1",
     args: [id]
   });
   entry.note_id = noteRef.rows.length ? Number(noteRef.rows[0].id) : null;
-  entry.lines = toPlain16(lines);
+  entry.lines = toPlain18(lines);
   for (const l of entry.lines) {
     const al = await c.execute({
       sql: "SELECT method, ref_name, order_id, sale_invoice_group, amount FROM journal_bill_allocs WHERE line_id = ? ORDER BY id",
       args: [Number(l.id)]
     });
-    l.allocs = toPlain16(al);
+    l.allocs = toPlain18(al);
     const sp = await c.execute({
       sql: "SELECT name, amount, note, branch, color, remark FROM journal_line_splits WHERE line_id = ? ORDER BY sort_order, id",
       args: [Number(l.id)]
     });
-    l.splits = toPlain16(sp);
+    l.splits = toPlain18(sp);
   }
   {
-    const parts = toPlain16(
+    const parts = toPlain18(
       await c.execute({
         sql: `SELECT b.bd_no, r.amount FROM bd_repayments r JOIN bill_discountings b ON b.id = r.bd_id
                  WHERE r.journal_entry_id = ? ORDER BY r.amount DESC, r.id`,
@@ -21071,7 +21456,7 @@ async function listVouchers(from, to, vchType, companyId) {
           ORDER BY je.entry_date DESC, je.id DESC`,
     args
   });
-  const rows2 = toPlain16(res);
+  const rows2 = toPlain18(res);
   const owned = await ownedVoucherIds();
   const codes = await voucherCodeMap(cid).catch(() => /* @__PURE__ */ new Map());
   const links = await docLinks();
@@ -21097,7 +21482,7 @@ async function docLinks() {
   };
   const safe = async (sql) => {
     try {
-      return toPlain16(await c.execute({ sql, args: [] }));
+      return toPlain18(await c.execute({ sql, args: [] }));
     } catch {
       return [];
     }
@@ -21147,7 +21532,7 @@ async function voucherSummary(from, to, companyId) {
     conds.push("je.entry_date <= ?");
     args.push(to);
   }
-  const rows2 = toPlain16(
+  const rows2 = toPlain18(
     await getClient().execute({
       sql: `SELECT UPPER(je.vch_type) AS vch_type, COUNT(*) AS n, COALESCE(SUM(t.amt), 0) AS amount
               FROM journal_entries je
@@ -21197,7 +21582,7 @@ async function trialBalance(from, to, companyId) {
     for (const r of res.rows) m.set(Number(r.aid), { dr: n20(r.dr), cr: n20(r.cr) });
     return m;
   };
-  const accounts = toPlain16(await c.execute("SELECT id, name, acc_group FROM ledger_accounts ORDER BY acc_group, name"));
+  const accounts = toPlain18(await c.execute("SELECT id, name, acc_group FROM ledger_accounts ORDER BY acc_group, name"));
   const natures = await groupNatureMap();
   const [inPeriod, before] = await Promise.all([
     period(from, to),
@@ -21249,7 +21634,7 @@ async function listPendingRefs(accountName, companyId, side, all = false) {
     args: [name, cid]
   }).catch(() => null);
   const names = Array.from(
-    new Set([name, ...aliasRes ? toPlain16(aliasRes).map((r) => String(r.posts_as || "").trim().toUpperCase()) : []].filter(Boolean))
+    new Set([name, ...aliasRes ? toPlain18(aliasRes).map((r) => String(r.posts_as || "").trim().toUpperCase()) : []].filter(Boolean))
   );
   const nameIn = `(${names.map(() => "?").join(",")})`;
   const acc = await c.execute({ sql: "SELECT id, acc_group FROM ledger_accounts WHERE TRIM(UPPER(name)) = ?", args: [name] });
@@ -21267,7 +21652,7 @@ async function listPendingRefs(accountName, companyId, side, all = false) {
               AND o.invoice_no IS NOT NULL AND o.invoice_no != ''`,
       args: [cid, ...names]
     });
-    for (const b of toPlain16(r)) {
+    for (const b of toPlain18(r)) {
       bills.push({ ref: String(b.ref), bill_date: String(b.bill_date || ""), amount: n20(b.amount), order_id: n20(b.order_id), sale_invoice_group: null, origin_id: n20(b.origin_id) || null });
     }
     const tb = await c.execute({
@@ -21276,7 +21661,7 @@ async function listPendingRefs(accountName, companyId, side, all = false) {
               WHERE tb.company_id = ? AND TRIM(UPPER(t.name)) IN ${nameIn} AND tb.bill_no IS NOT NULL AND TRIM(tb.bill_no) != ''`,
       args: [cid, ...names]
     }).catch(() => null);
-    for (const b of tb ? toPlain16(tb) : []) {
+    for (const b of tb ? toPlain18(tb) : []) {
       bills.push({ ref: String(b.ref).trim(), bill_date: String(b.bill_date || ""), amount: n20(b.amount), order_id: null, sale_invoice_group: null, origin_id: n20(b.origin_id) || null });
     }
     const pr = await c.execute({
@@ -21289,7 +21674,7 @@ async function listPendingRefs(accountName, companyId, side, all = false) {
                GROUP BY grp`,
       args: [cid, ...names]
     }).catch(() => null);
-    for (const b of pr ? toPlain16(pr) : []) {
+    for (const b of pr ? toPlain18(pr) : []) {
       bills.push({ ref: String(b.ref), bill_date: String(b.bill_date || ""), amount: n20(b.amount), order_id: null, sale_invoice_group: String(b.grp), origin_id: n20(b.origin_id) || null });
     }
   } else if (group === "Sundry Debtors") {
@@ -21324,14 +21709,14 @@ async function listPendingRefs(accountName, companyId, side, all = false) {
             GROUP BY grp`,
       args: [cid, ...names]
     });
-    for (const b of toPlain16(r)) {
+    for (const b of toPlain18(r)) {
       bills.push({ ref: String(b.ref), bill_date: String(b.bill_date || ""), amount: n20(b.amount), order_id: null, sale_invoice_group: String(b.grp), origin_id: n20(b.origin_id) || null });
     }
   }
   const elsewhereOf = /* @__PURE__ */ new Map();
   const originAllocIds = bills.map((b) => n20(b.origin_id)).filter((x) => x > 0);
   if (originAllocIds.length && accountId) {
-    const oa = toPlain16(
+    const oa = toPlain18(
       await c.execute({
         sql: `SELECT jl.entry_id, ba.method, ba.ref_name, ba.order_id, ba.sale_invoice_group, ba.amount
                 FROM journal_bill_allocs ba JOIN journal_lines jl ON jl.id = ba.line_id
@@ -21356,7 +21741,7 @@ async function listPendingRefs(accountName, companyId, side, all = false) {
     args: [accountId, cid]
   });
   const madeRows = [];
-  for (const m of toPlain16(made)) {
+  for (const m of toPlain18(made)) {
     if (realRefs.has(String(m.ref))) {
       madeRows.push({ ref: `${m.ref} (duplicate ref \u2014 check this)`, bill_date: String(m.bill_date || ""), amount: n20(m.amount), order_id: null, sale_invoice_group: null, origin_id: n20(m.origin_id) || null, made: true });
       continue;
@@ -21385,7 +21770,7 @@ async function listPendingRefs(accountName, companyId, side, all = false) {
       }),
       () => c.execute({ sql: `SELECT je.id, je.entry_date, je.vch_type, je.vch_no, je.order_id, je.sale_id, ${sideSql} FROM journal_entries je WHERE je.id IN (${list2})`, args: [accountId] })
     );
-    for (const r of toPlain16(res)) {
+    for (const r of toPlain18(res)) {
       origins.set(n20(r.id), {
         entry_id: n20(r.id),
         entry_date: r.entry_date,
@@ -21412,7 +21797,7 @@ async function listPendingRefs(accountName, companyId, side, all = false) {
     () => c.execute({ sql: settledSql(true), args: [accountId, cid] }),
     () => c.execute({ sql: settledSql(false), args: [accountId, cid] })
   );
-  const settledRows = toPlain16(settled);
+  const settledRows = toPlain18(settled);
   const sameRef = (a, b) => String(a || "").trim().toUpperCase() === String(b || "").trim().toUpperCase();
   const matches = (s22, b) => {
     const hasIds = !!s22.order_id || !!s22.sale_invoice_group;
@@ -21554,7 +21939,7 @@ async function billsOutstanding(accountName, companyId, opts = {}) {
               FROM orders o WHERE o.id IN (${orderIds.map(() => "?").join(", ")})`,
       args: orderIds
     });
-    for (const o of toPlain16(er)) {
+    for (const o of toPlain18(er)) {
       const tk = n20(o.tk);
       const on = tk > 0 ? n20(o.tk_empty) >= tk ? String(o.last_empty || "").slice(0, 10) : "" : String(o.status) === "received" ? String(o.received_date || "").slice(0, 10) : "";
       emptyOf.set(`o${n20(o.id)}`, on ? { on, state: "empty" } : { on: null, state: "awaiting" });
@@ -21571,7 +21956,7 @@ async function billsOutstanding(accountName, companyId, opts = {}) {
              GROUP BY grp`,
       args: [cid, ...groups]
     });
-    for (const s7 of toPlain16(sr)) {
+    for (const s7 of toPlain18(sr)) {
       const on = n20(s7.done) >= n20(s7.k) && n20(s7.k) > 0 ? String(s7.last_unloaded || "").slice(0, 10) : "";
       emptyOf.set(`s${String(s7.grp)}`, on ? { on, state: "empty" } : { on: null, state: "awaiting" });
     }
@@ -21609,7 +21994,7 @@ async function billsOutstanding(accountName, companyId, opts = {}) {
     const pendingNow = round211(rows2.reduce((t, r) => t + n20(r.pending), 0));
     let spare = round211(balance + pendingNow);
     if (spare > 5e-3) {
-      const pays = toPlain16(
+      const pays = toPlain18(
         await c.execute({
           sql: `SELECT je.id AS entry_id, je.entry_date, je.vch_type, je.vch_no, je.narration, jl.dr,
                        COALESCE((SELECT SUM(ba.amount) FROM journal_bill_allocs ba WHERE ba.line_id = jl.id AND ba.method = 'agst_ref'), 0) AS named
@@ -21676,7 +22061,7 @@ async function billsOutstanding(accountName, companyId, opts = {}) {
         } else add(x.entry_id, x.entry_date, n20(x.amount) * (String(x.side) === "dr" ? 1 : -1));
       }
     }
-    const lines = toPlain16(
+    const lines = toPlain18(
       await c.execute({
         sql: `SELECT je.id AS entry_id, je.entry_date, je.vch_type, je.vch_no, je.narration,
                      ROUND(SUM(jl.dr) - SUM(jl.cr), 2) AS net
@@ -21739,7 +22124,7 @@ async function tradingAccount(from, to, companyId) {
     args: [cid, f, t]
   });
   const m = /* @__PURE__ */ new Map();
-  for (const r of toPlain16(purchases)) {
+  for (const r of toPlain18(purchases)) {
     m.set(String(r.code), {
       code: r.code,
       name: r.name,
@@ -21749,7 +22134,7 @@ async function tradingAccount(from, to, companyId) {
       sale_value: 0
     });
   }
-  for (const r of toPlain16(sales)) {
+  for (const r of toPlain18(sales)) {
     const key3 = String(r.code);
     const g = m.get(key3) || { code: key3, name: r.name, purchase_qty: 0, purchase_value: 0, sale_qty: 0, sale_value: 0 };
     g.sale_qty = n20(r.qty);
@@ -22786,7 +23171,7 @@ __export(gate_exports, {
   waiveGateOut: () => waiveGateOut,
   waiveGateOuts: () => waiveGateOuts
 });
-function toPlain17(res) {
+function toPlain19(res) {
   return res.rows.map((r) => {
     const o = {};
     for (const col of res.columns) o[col] = r[col];
@@ -22834,7 +23219,7 @@ async function listGateEntries() {
     ORDER BY g.id DESC
   `
   });
-  return toPlain17(res);
+  return toPlain19(res);
 }
 async function gateEntriesFor(args) {
   const orderId = n23(args?.orderId);
@@ -22893,7 +23278,7 @@ async function gateEntriesFor(args) {
     ORDER BY g.entry_date DESC, g.id DESC
   `
   });
-  const all = toPlain17(res);
+  const all = toPlain19(res);
   const from = await visibleFrom("gateEntry");
   if (!from) return { rows: all, hidden: 0, window_from: "" };
   const rows2 = all.filter(
@@ -22941,7 +23326,7 @@ async function listDispatchableSales() {
     ORDER BY MAX(s.sale_date) DESC, MAX(s.id) DESC
     LIMIT 300
   `);
-  return toPlain17(res);
+  return toPlain19(res);
 }
 async function waiveGateOut(group, reason) {
   const g = String(group || "").trim();
@@ -23020,7 +23405,7 @@ async function listWaivedGateOuts() {
      ORDER BY MAX(s.gate_out_waived_at) DESC
      LIMIT 300
   `);
-  return toPlain17(res);
+  return toPlain19(res);
 }
 async function tankerGateReceived(tankerId) {
   const res = await getClient().execute({
@@ -23049,7 +23434,7 @@ async function partyCategories() {
     SELECT DISTINCT UPPER(COALESCE(p.material_type, '')), 'customer', sb.customer_id
       FROM sales_bargains sb JOIN products p ON p.id = sb.product_id WHERE sb.customer_id IS NOT NULL
   `);
-  return toPlain17(res).filter((r) => String(r.cat || "").trim() !== "" && Number(r.id) > 0);
+  return toPlain19(res).filter((r) => String(r.cat || "").trim() !== "" && Number(r.id) > 0);
 }
 function parseDispatch(v) {
   if (v == null || v === "") return null;
@@ -23244,7 +23629,7 @@ async function gateEntrySales(entryId) {
           ORDER BY gs.id`,
     args: [entryId]
   });
-  return toPlain17(res);
+  return toPlain19(res);
 }
 async function skipGateWeighment(id) {
   const c = getClient();
@@ -23421,203 +23806,8 @@ var init_tankerShortage = __esm({
   }
 });
 
-// src/main/access.ts
-function toPlain18(res) {
-  return res.rows.map((r) => {
-    const o = {};
-    for (const col of res.columns) o[col] = r[col];
-    return o;
-  });
-}
-function machineIp() {
-  const ifaces = import_os.default.networkInterfaces();
-  for (const name of Object.keys(ifaces)) {
-    for (const ni of ifaces[name] || []) {
-      if (ni.family === "IPv4" && !ni.internal) return ni.address;
-    }
-  }
-  return "127.0.0.1";
-}
-async function isIpAllowed(ip) {
-  const c = getClient();
-  const res = await c.execute({ sql: "SELECT active FROM ip_access WHERE ip = ?", args: [ip] });
-  if (!res.rows.length) {
-    await c.execute({
-      sql: "INSERT INTO ip_access (ip, active, first_seen, last_seen) VALUES (?, 1, datetime('now'), datetime('now'))",
-      args: [ip]
-    });
-    return true;
-  }
-  await c.execute({ sql: "UPDATE ip_access SET last_seen = datetime('now') WHERE ip = ?", args: [ip] });
-  return !!res.rows[0].active;
-}
-async function recordSession(userId, username, ip) {
-  await getClient().execute({
-    sql: `INSERT INTO sessions (user_id, username, ip, last_seen) VALUES (?, ?, ?, datetime('now'))
-          ON CONFLICT(user_id, ip) DO UPDATE SET username = excluded.username, last_seen = datetime('now')`,
-    args: [userId, username, ip]
-  });
-}
-async function heartbeat(userId, username) {
-  const ip = machineIp();
-  const allowed = await isIpAllowed(ip);
-  if (!allowed) return { blocked: true };
-  await recordSession(userId, username, ip);
-  clearAccessCache();
-  const res = await getClient().execute({
-    sql: "SELECT role, full_name, permissions, active FROM users WHERE id = ? LIMIT 1",
-    args: [userId]
-  });
-  if (!res.rows.length) return { blocked: false, revoked: true };
-  const r = res.rows[0];
-  if (Number(r.active) === 0) return { blocked: false, revoked: true };
-  let permissions = {};
-  try {
-    permissions = r.permissions ? JSON.parse(String(r.permissions)) : {};
-  } catch {
-    permissions = {};
-  }
-  return {
-    blocked: false,
-    role: String(r.role || ""),
-    full_name: String(r.full_name || ""),
-    permissions
-  };
-}
-async function liveUsers() {
-  const res = await getClient().execute(
-    "SELECT * FROM sessions WHERE last_seen >= datetime('now', '-90 seconds') ORDER BY last_seen DESC"
-  );
-  return toPlain18(res);
-}
-async function listIps() {
-  return toPlain18(await getClient().execute("SELECT * FROM ip_access ORDER BY last_seen DESC"));
-}
-async function setIpActive(id, active) {
-  await getClient().execute({
-    sql: "UPDATE ip_access SET active = ? WHERE id = ?",
-    args: [active ? 1 : 0, id]
-  });
-  return { id };
-}
-async function logEvent(userId, username, ip, action, detail, companyId, entity, entityId, entityKey) {
-  await getClient().execute({
-    sql: `INSERT INTO user_logs (user_id, username, ip, action, detail, company_id, entity, entity_id, entity_key)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    args: [
-      userId,
-      username,
-      ip,
-      action,
-      detail || null,
-      companyId ?? null,
-      entity || null,
-      entityId ?? null,
-      entityKey || null
-    ]
-  });
-}
-async function entityHistory(entity, opts = {}) {
-  const names = (Array.isArray(entity) ? entity : [entity]).filter(Boolean);
-  const id = Number(opts.id) || null;
-  const key3 = opts.key ? String(opts.key) : null;
-  const detail = opts.detail ? String(opts.detail) : null;
-  if (!names.length || !id && !key3 && !detail) return [];
-  const match = [];
-  const args = [...names];
-  if (id) {
-    match.push("entity_id = ?");
-    args.push(id);
-  }
-  if (key3) {
-    match.push("entity_key = ?");
-    args.push(key3);
-  }
-  if (detail) {
-    match.push("(entity_id IS NULL AND entity_key IS NULL AND detail = ?)");
-    args.push(detail);
-  }
-  args.push(Math.min(Math.max(Number(opts.limit) || 200, 1), 500));
-  const res = await getClient().execute({
-    sql: `SELECT id, created_at, username, ip, action, detail
-          FROM user_logs
-          WHERE entity IN (${names.map(() => "?").join(",")})
-            AND (${match.join(" OR ")})
-          ORDER BY id ASC
-          LIMIT ?`,
-    args
-  });
-  return toPlain18(res);
-}
-async function listLogs(filter = {}) {
-  const where = [];
-  const args = [];
-  if (filter.username) {
-    const usernames = (Array.isArray(filter.username) ? filter.username : [filter.username]).filter(Boolean);
-    if (usernames.length) {
-      where.push(`username IN (${usernames.map(() => "?").join(",")})`);
-      args.push(...usernames);
-    }
-  }
-  if (filter.entity) {
-    const entities = (Array.isArray(filter.entity) ? filter.entity : [filter.entity]).filter(Boolean);
-    if (entities.length) {
-      where.push(`entity IN (${entities.map(() => "?").join(",")})`);
-      args.push(...entities);
-    }
-  }
-  if (filter.action) {
-    where.push("action = ?");
-    args.push(filter.action);
-  }
-  if (filter.from) {
-    where.push("created_at >= ?");
-    args.push(filter.from);
-  }
-  if (filter.to) {
-    where.push("created_at <= ?");
-    args.push(`${filter.to} 23:59:59`);
-  }
-  if (filter.q) {
-    where.push("(detail LIKE ? OR entity LIKE ? OR action LIKE ? OR username LIKE ?)");
-    const like = `%${filter.q}%`;
-    args.push(like, like, like, like);
-  }
-  const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
-  args.push(Math.min(Math.max(Number(filter.limit) || 500, 1), 2e3));
-  const rows2 = toPlain18(
-    await getClient().execute({
-      sql: `SELECT * FROM user_logs ${whereSql} ORDER BY id DESC LIMIT ?`,
-      args
-    })
-  );
-  const u = toPlain18(await getClient().execute("SELECT DISTINCT username FROM user_logs WHERE username IS NOT NULL ORDER BY username"));
-  const en = toPlain18(await getClient().execute("SELECT DISTINCT entity FROM user_logs WHERE entity IS NOT NULL AND entity != '' ORDER BY entity"));
-  return {
-    rows: rows2,
-    users: u.map((r) => String(r.username)),
-    entities: en.map((r) => String(r.entity))
-  };
-}
-async function cleanupLogs() {
-  const days = Number(await getSetting("log_retention_days") ?? "30") || 30;
-  await getClient().execute({
-    sql: `DELETE FROM user_logs WHERE created_at < datetime('now', '-' || ? || ' days')`,
-    args: [days]
-  });
-}
-var import_os;
-var init_access = __esm({
-  "src/main/access.ts"() {
-    import_os = __toESM(require("os"));
-    init_db();
-    init_repos();
-    init_access_gate();
-  }
-});
-
 // src/main/bargains.ts
-function toPlain19(res) {
+function toPlain20(res) {
   return res.rows.map((r) => {
     const o = {};
     for (const col of res.columns) o[col] = r[col];
@@ -23701,7 +23891,7 @@ async function listBargains(from, to, companyIds, forModule) {
   `,
     args: vis ? [f, f, f, f, t, f, t, f, t, f, f, t, t, vis] : [f, f, f, f, t, f, t, f, t, f, f, t, t]
   });
-  return toPlain19(res);
+  return toPlain20(res);
 }
 async function oilCodeFor(oilTypeId) {
   const res = await getClient().execute({ sql: "SELECT code, name FROM products WHERE id = ?", args: [oilTypeId] });
@@ -23805,7 +23995,7 @@ async function updateBargain(id, v) {
     args: [id]
   });
   if (!cur.rows.length) throw new Error("Bargain not found");
-  const beforeRow = await getClient().execute({ sql: "SELECT * FROM bargains WHERE id = ? LIMIT 1", args: [id] }).then((r) => r.rows.length ? toPlain19(r)[0] : null).catch(() => null);
+  const beforeRow = await getClient().execute({ sql: "SELECT * FROM bargains WHERE id = ? LIMIT 1", args: [id] }).then((r) => r.rows.length ? toPlain20(r)[0] : null).catch(() => null);
   const consumed = await bargainConsumed(id);
   const supplierChanged = Number(v.supplier_id) !== Number(cur.rows[0].supplier_id);
   const oilChanged = Number(v.oil_type_id) !== Number(cur.rows[0].oil_type_id);
@@ -23871,7 +24061,7 @@ async function updateBargain(id, v) {
       bargain_no
     ).catch((e) => console.error("[bargains] rate-change log failed:", e.message));
   }
-  const afterRow = await getClient().execute({ sql: "SELECT * FROM bargains WHERE id = ? LIMIT 1", args: [id] }).then((r) => r.rows.length ? toPlain19(r)[0] : null).catch(() => null);
+  const afterRow = await getClient().execute({ sql: "SELECT * FROM bargains WHERE id = ? LIMIT 1", args: [id] }).then((r) => r.rows.length ? toPlain20(r)[0] : null).catch(() => null);
   await recordChanges("bargains", id, bargain_no, beforeRow, afterRow, BARGAIN_FIELDS);
   return { id, bargain_no, rate_changed_from: Math.abs(oldRate - rate) > 5e-3 ? oldRate : null, rate };
 }
@@ -23898,7 +24088,7 @@ async function bargainLinkedInvoices(id) {
           ORDER BY o.order_date, o.id`,
     args: [id, id, id, id, id, id, id, id, id]
   });
-  return toPlain19(res);
+  return toPlain20(res);
 }
 async function setInvoiceBargainRate(orderId, bargainId, rate) {
   const r = Number(rate);
@@ -23918,7 +24108,7 @@ async function adjustBargainQty(id, delta, note, date) {
   const c = getClient();
   const res = await c.execute({ sql: "SELECT * FROM bargains WHERE id = ?", args: [id] });
   if (!res.rows.length) throw new Error("Bargain not found");
-  const b = toPlain19(res)[0];
+  const b = toPlain20(res)[0];
   const d = Number(delta) || 0;
   if (d === 0) throw new Error("Enter a quantity to add or remove");
   const consumed = Math.round(await bargainConsumed(id) * 1e3) / 1e3;
@@ -23945,7 +24135,7 @@ async function moveBargainBalance(id, v) {
     const c = getClient();
     const res = await c.execute({ sql: "SELECT * FROM bargains WHERE id = ?", args: [Number(id)] });
     if (!res.rows.length) throw new Error("Bargain not found");
-    const b = toPlain19(res)[0];
+    const b = toPlain20(res)[0];
     const toOil = Number(v.oil_type_id) || 0;
     if (!toOil) throw new Error("Pick the product to move the balance to");
     if (toOil === Number(b.oil_type_id)) throw new Error("That is this bargain's own product \u2014 pick another");
@@ -24003,7 +24193,7 @@ async function bargainAdjustments(id) {
           ORDER BY adj_date DESC, id DESC`,
     args: [Number(id)]
   });
-  return toPlain19(res);
+  return toPlain20(res);
 }
 async function deleteBargain(id) {
   const c = getClient();
@@ -24068,7 +24258,7 @@ __export(tags_exports, {
   tagContents: () => tagContents,
   tagsFor: () => tagsFor
 });
-function toPlain20(res) {
+function toPlain21(res) {
   return res.rows.map((r) => {
     const o = {};
     for (const col of res.columns) o[col] = r[col];
@@ -24121,7 +24311,7 @@ async function listTags(companyId) {
            WHERE t.company_id = ?
            ORDER BY TRIM(UPPER(t.name))`
   });
-  return toPlain20(res);
+  return toPlain21(res);
 }
 async function createTag(a) {
   await ensureTagTables();
@@ -24133,7 +24323,7 @@ async function createTag(a) {
     sql: "SELECT id, name FROM tags WHERE company_id = ? AND TRIM(UPPER(name)) = TRIM(UPPER(?))",
     args: [cid, name]
   });
-  if (dup.rows.length) return toPlain20(dup)[0];
+  if (dup.rows.length) return toPlain21(dup)[0];
   const res = await c.execute({
     sql: "INSERT INTO tags (company_id, name, colour, created_by) VALUES (?, ?, ?, ?)",
     args: [cid, name, a.colour ? String(a.colour).slice(0, 16) : null, getCurrentUser().username || null]
@@ -24182,7 +24372,7 @@ async function tagsFor(entity, refs, companyId) {
     args: [e, cid, ...list2]
   });
   const out = {};
-  for (const r of toPlain20(res)) {
+  for (const r of toPlain21(res)) {
     const k = String(r.ref);
     if (!out[k]) out[k] = [];
     out[k].push({ id: n25(r.id), name: String(r.name), colour: r.colour ?? null });
@@ -24213,7 +24403,7 @@ async function tagContents(tagId) {
            WHERE tag_id = ? ORDER BY entity, created_at DESC`,
     args: [n25(tagId)]
   });
-  return toPlain20(res);
+  return toPlain21(res);
 }
 var n25, ENTITIES, clean3, refOf;
 var init_tags = __esm({
@@ -24428,7 +24618,7 @@ __export(orders_exports, {
   updateTankerInvoice: () => updateTankerInvoice,
   waiveOrderQuality: () => waiveOrderQuality
 });
-function toPlain21(res) {
+function toPlain22(res) {
   return res.rows.map((r) => {
     const o = {};
     for (const col of res.columns) o[col] = r[col];
@@ -24578,7 +24768,7 @@ async function getSupplier(id) {
     sql: "SELECT * FROM suppliers WHERE id = ? LIMIT 1",
     args: [id]
   });
-  return res.rows.length ? toPlain21(res)[0] : null;
+  return res.rows.length ? toPlain22(res)[0] : null;
 }
 async function setSupplierPayable(orderId, supplierId, amount2, date) {
   const c = getClient();
@@ -24708,7 +24898,7 @@ async function listOrders(forModule, companyId, companyIds) {
     ORDER BY o.id DESC
   `
   });
-  return toPlain21(res);
+  return toPlain22(res);
 }
 async function purchaseBargainNotes(orderId) {
   const c = getClient();
@@ -24722,7 +24912,7 @@ async function purchaseBargainNotes(orderId) {
           ORDER BY b.bargain_date, b.id`,
     args: [orderId]
   });
-  const bargains = toPlain21(bg);
+  const bargains = toPlain22(bg);
   if (!bargains.length) return [];
   const ids = bargains.map((b) => n27(b.id));
   const adj = await c.execute({
@@ -24733,7 +24923,7 @@ async function purchaseBargainNotes(orderId) {
     args: ids
   });
   const byBargain = /* @__PURE__ */ new Map();
-  for (const a of toPlain21(adj)) {
+  for (const a of toPlain22(adj)) {
     const k = n27(a.bargain_id);
     const list2 = byBargain.get(k) || [];
     list2.push(a);
@@ -24769,7 +24959,7 @@ async function bargainLinesForTankers(tankerIds, opts = {}) {
     cur.qty += qty;
     m.set(k, cur);
   };
-  for (const r of toPlain21(res)) {
+  for (const r of toPlain22(res)) {
     const loaded = n27(r.loaded_qty);
     const extra = r.extra_bargain_id ? n27(r.extra_qty) : 0;
     const sh = share.get(n27(r.id));
@@ -24794,29 +24984,29 @@ async function tankerShares(ids, opts) {
       sql: `SELECT tanker_id, qty, extra_part FROM ${ALLOC} a WHERE a.order_id = ? AND a.tanker_id IN (${rest.map(() => "?").join(",")})`,
       args: [n27(opts.orderId), ...rest]
     });
-    for (const x of toPlain21(r)) out.set(n27(x.tanker_id), { qty: n27(x.qty), extra: x.extra_part == null ? null : n27(x.extra_part) });
+    for (const x of toPlain22(r)) out.set(n27(x.tanker_id), { qty: n27(x.qty), extra: x.extra_part == null ? null : n27(x.extra_part) });
   }
   return out;
 }
 async function splitForInvoice(tankerId, share, mine) {
   const c = getClient();
-  const t = toPlain21(await c.execute({ sql: "SELECT loaded_qty, extra_qty, extra_bargain_id FROM purchase_tankers WHERE id = ?", args: [tankerId] }))[0] || {};
-  const others = toPlain21(await c.execute({ sql: `SELECT order_id, qty, extra_part FROM ${ALLOC} a WHERE a.tanker_id = ?`, args: [tankerId] })).filter((a) => !mine.includes(n27(a.order_id))).map((a) => ({ qty: n27(a.qty), extra_part: a.extra_part == null ? null : n27(a.extra_part) }));
+  const t = toPlain22(await c.execute({ sql: "SELECT loaded_qty, extra_qty, extra_bargain_id FROM purchase_tankers WHERE id = ?", args: [tankerId] }))[0] || {};
+  const others = toPlain22(await c.execute({ sql: `SELECT order_id, qty, extra_part FROM ${ALLOC} a WHERE a.tanker_id = ?`, args: [tankerId] })).filter((a) => !mine.includes(n27(a.order_id))).map((a) => ({ qty: n27(a.qty), extra_part: a.extra_part == null ? null : n27(a.extra_part) }));
   return splitShare(n27(t.loaded_qty), t.extra_bargain_id ? n27(t.extra_qty) : 0, round32(share), others);
 }
 async function unlinkOrderTankers(orderId) {
   await ensureTankerInvoices();
   const c = getClient();
   const touched = /* @__PURE__ */ new Set([
-    ...toPlain21(await c.execute({ sql: "SELECT id FROM purchase_tankers WHERE order_id = ?", args: [orderId] })).map((r) => n27(r.id)),
-    ...toPlain21(await c.execute({ sql: "SELECT tanker_id FROM tanker_invoices WHERE order_id = ?", args: [orderId] })).map((r) => n27(r.tanker_id))
+    ...toPlain22(await c.execute({ sql: "SELECT id FROM purchase_tankers WHERE order_id = ?", args: [orderId] })).map((r) => n27(r.id)),
+    ...toPlain22(await c.execute({ sql: "SELECT tanker_id FROM tanker_invoices WHERE order_id = ?", args: [orderId] })).map((r) => n27(r.tanker_id))
   ]);
   await c.execute({ sql: "DELETE FROM tanker_invoices WHERE order_id = ?", args: [orderId] });
   const freed = [];
   for (const tid of touched) {
-    const t = toPlain21(await c.execute({ sql: "SELECT order_id, loaded_qty FROM purchase_tankers WHERE id = ?", args: [tid] }))[0];
+    const t = toPlain22(await c.execute({ sql: "SELECT order_id, loaded_qty FROM purchase_tankers WHERE id = ?", args: [tid] }))[0];
     if (!t) continue;
-    const rows2 = toPlain21(await c.execute({ sql: "SELECT order_id, qty FROM tanker_invoices WHERE tanker_id = ? ORDER BY id", args: [tid] }));
+    const rows2 = toPlain22(await c.execute({ sql: "SELECT order_id, qty FROM tanker_invoices WHERE tanker_id = ? ORDER BY id", args: [tid] }));
     if (!rows2.length) {
       if (n27(t.order_id) === orderId) {
         await c.execute({ sql: "UPDATE purchase_tankers SET order_id = NULL WHERE id = ?", args: [tid] });
@@ -24862,7 +25052,7 @@ async function listOrderBargainInterest(orderId) {
     sql: "SELECT bargain_id, additional_interest, interest_days FROM order_bargain_interest WHERE order_id = ?",
     args: [orderId]
   });
-  return toPlain21(res);
+  return toPlain22(res);
 }
 function toBargainLines(v) {
   const m = /* @__PURE__ */ new Map();
@@ -24891,7 +25081,7 @@ async function priceBargainLines(lines, supplierId, productId, orderedQty, uom) 
       args: [l.bargain_id]
     });
     if (!r.rows.length) throw new Error("One of the chosen bargains no longer exists");
-    const b = toPlain21(r)[0];
+    const b = toPlain22(r)[0];
     if (!await sameSupplierFamily(n27(b.supplier_id), supplierId)) throw new Error(`Bargain ${b.bargain_no} belongs to a different supplier`);
     if (n27(b.oil_type_id) !== productId) throw new Error(`Bargain ${b.bargain_no} is for a different product`);
     out.push({ rate: n27(b.rate_per_uom), qty: l.qty, bargainId: l.bargain_id });
@@ -24915,7 +25105,7 @@ async function listOrderBargains(orderId) {
           WHERE ob.order_id = ? ORDER BY ob.id`,
     args: [orderId]
   });
-  return toPlain21(res);
+  return toPlain22(res);
 }
 async function listConsignmentDraws(companyIds) {
   const cos = (companyIds || []).map((x) => Number(x)).filter((x) => Number.isFinite(x) && x > 0);
@@ -24935,7 +25125,7 @@ async function listConsignmentDraws(companyIds) {
           ORDER BY o.order_date, o.id`,
     args: []
   });
-  return toPlain21(res);
+  return toPlain22(res);
 }
 async function createOrder(v) {
   return withDbTransaction(async () => {
@@ -25202,7 +25392,7 @@ async function updateTankerInvoice(group, v) {
     const items = toBillItems(v);
     const g = String(group || "").trim();
     if (!g) throw new Error("This invoice has no bill reference to edit");
-    const existing = toPlain21(
+    const existing = toPlain22(
       await getClient().execute({
         sql: "SELECT id, oil_type_id, invoice_no FROM orders WHERE bill_group = ? ORDER BY id",
         args: [g]
@@ -25240,7 +25430,7 @@ async function updateOrder(id, v) {
       args: [id]
     });
     const wasConsignment = !!cur.rows[0]?.is_consignment;
-    const beforeRow = await getClient().execute({ sql: "SELECT * FROM orders WHERE id = ? LIMIT 1", args: [id] }).then((r) => r.rows.length ? toPlain21(r)[0] : null).catch(() => null);
+    const beforeRow = await getClient().execute({ sql: "SELECT * FROM orders WHERE id = ? LIMIT 1", args: [id] }).then((r) => r.rows.length ? toPlain22(r)[0] : null).catch(() => null);
     await assertPurchaseInvoiceNoFree(v, n27(cur.rows[0]?.company_id) || getActiveCompanyId(), id);
     const lotCompany = n27(cur.rows[0]?.company_id) || getActiveCompanyId();
     const picks = toLotPicks(v.consignment_lot_ids);
@@ -25393,7 +25583,7 @@ async function updateOrder(id, v) {
     }
     await setSupplierPayable(id, n27(v.supplier_id), m.net_amount, String(v.order_date));
     await postOrderJournal(id, v, m, supplier, roundOff);
-    const afterRow = await getClient().execute({ sql: "SELECT * FROM orders WHERE id = ? LIMIT 1", args: [id] }).then((r) => r.rows.length ? toPlain21(r)[0] : null).catch(() => null);
+    const afterRow = await getClient().execute({ sql: "SELECT * FROM orders WHERE id = ? LIMIT 1", args: [id] }).then((r) => r.rows.length ? toPlain22(r)[0] : null).catch(() => null);
     await recordChanges("orders", id, String(v.invoice_no || beforeRow?.invoice_no || ""), beforeRow, afterRow, ORDER_FIELDS);
     await repriceOpenShortage(id);
     return { id };
@@ -25448,7 +25638,7 @@ async function rerateInvoicesForBargain(bargainId, rate, orderIds) {
         failed.push({ id, invoice_no: "", reason: "That invoice no longer exists" });
         continue;
       }
-      const o = toPlain21(cur)[0];
+      const o = toPlain22(cur)[0];
       const before = { net: n27(o.net_amount), taxable: n27(o.taxable_value) };
       await c.execute({
         sql: "UPDATE purchase_tankers SET bargain_rate = ? WHERE order_id = ? AND bargain_id = ?",
@@ -25459,7 +25649,7 @@ async function rerateInvoicesForBargain(bargainId, rate, orderIds) {
         args: [newRate, id, bid]
       });
       await ensureTankerInvoices();
-      const tankerIds = toPlain21(
+      const tankerIds = toPlain22(
         await c.execute({ sql: `SELECT tanker_id AS id FROM ${ALLOC} a WHERE a.order_id = ?`, args: [id] })
       ).map((t) => n27(t.id));
       if (!tankerIds.length) {
@@ -25548,7 +25738,7 @@ async function repriceSplitTankerInvoices(apply = false, onlyIds) {
   const c = getClient();
   const round235 = (v) => Math.round(v * 100) / 100;
   const pick = onlyIds ? new Set(onlyIds.map((x) => n27(x))) : null;
-  const cand = toPlain21(
+  const cand = toPlain22(
     await c.execute(`SELECT o.* FROM orders o
                       WHERE EXISTS (SELECT 1 FROM ${ALLOC} a JOIN purchase_tankers pt ON pt.id = a.tanker_id
                                      WHERE a.order_id = o.id AND COALESCE(pt.extra_bargain_id, 0) > 0 AND COALESCE(pt.extra_qty, 0) > 0)
@@ -25561,7 +25751,7 @@ async function repriceSplitTankerInvoices(apply = false, onlyIds) {
     const id = n27(o.id);
     if (pick && !pick.has(id)) continue;
     await ensureTankerInvoices();
-    const tankerIds = toPlain21(await c.execute({ sql: `SELECT tanker_id AS id FROM ${ALLOC} a WHERE a.order_id = ?`, args: [id] })).map((t) => n27(t.id));
+    const tankerIds = toPlain22(await c.execute({ sql: `SELECT tanker_id AS id FROM ${ALLOC} a WHERE a.order_id = ?`, args: [id] })).map((t) => n27(t.id));
     const lines = applyBargainInterestOverrides(await bargainLinesForTankers(tankerIds, { orderId: id }), await listOrderBargainInterest(id));
     const qty = lines.reduce((t, l) => t + l.qty, 0);
     if (!(qty > 0) || new Set(lines.map((l) => round235(l.rate))).size < 2) continue;
@@ -25673,7 +25863,7 @@ async function refreshStalePurchaseTds(apply = false, onlyIds, scope2) {
     const below = Math.max(0, Math.min(threshold - prior, taxable));
     return below * basePct / 100 + (taxable - below) * abovePct / 100;
   };
-  const cand = toPlain21(
+  const cand = toPlain22(
     // Trading purchases too — their TDS is tiered on the same slab at save
     // (GT/1061, Legacy, sat ₹5,000.30 short of Tally until this included them).
     await getClient().execute(`SELECT o.* FROM orders o ORDER BY o.order_date ASC, o.id ASC`)
@@ -25730,7 +25920,7 @@ async function refreshStalePurchaseTds(apply = false, onlyIds, scope2) {
       await setSupplierPayable(id, n27(o.supplier_id), net, String(o.order_date));
       const entry = je.rows.length ? n27(je.rows[0]?.id) : 0;
       const creditorGroups = await groupsUnder("Sundry Creditors");
-      const vLines = entry ? toPlain21(
+      const vLines = entry ? toPlain22(
         await c.execute({
           sql: `SELECT jl.id, jl.account_id, jl.dr, jl.cr, a.name, a.acc_group FROM journal_lines jl
                       JOIN ledger_accounts a ON a.id = jl.account_id WHERE jl.entry_id = ? ORDER BY jl.id`,
@@ -25749,7 +25939,7 @@ async function refreshStalePurchaseTds(apply = false, onlyIds, scope2) {
           await c.execute({ sql: "INSERT INTO journal_lines (entry_id, account_id, dr, cr) VALUES (?, ?, 0, ?)", args: [entry, tdsAcct, tds] });
         }
         await c.execute({ sql: "UPDATE journal_lines SET cr = ? WHERE id = ?", args: [round235(n27(partyLine.cr) - delta), n27(partyLine.id)] });
-        const bal = toPlain21(await c.execute({ sql: "SELECT ROUND(SUM(dr), 2) AS dr, ROUND(SUM(cr), 2) AS cr FROM journal_lines WHERE entry_id = ?", args: [entry] }))[0];
+        const bal = toPlain22(await c.execute({ sql: "SELECT ROUND(SUM(dr), 2) AS dr, ROUND(SUM(cr), 2) AS cr FROM journal_lines WHERE entry_id = ?", args: [entry] }))[0];
         if (Math.abs(n27(bal?.dr) - n27(bal?.cr)) > 5e-3) throw new Error(`${String(o.invoice_no)}: the voucher would not balance after the TDS change \u2014 left as it was`);
         await recordChanges("orders", id, String(o.invoice_no || ""), o, { ...o, tds_amount: tds, net_amount: net }, ORDER_FIELDS);
         return;
@@ -25782,7 +25972,7 @@ async function deleteOrder(id) {
     await assertOrderNotInUse(id);
     await deleteJournalByRef("order_id", id);
     await c.execute({ sql: "DELETE FROM supplier_ledger WHERE order_id = ?", args: [id] });
-    const own = toPlain21(await c.execute({ sql: "SELECT id, tanker_no FROM purchase_tankers WHERE order_id = ?", args: [id] }));
+    const own = toPlain22(await c.execute({ sql: "SELECT id, tanker_no FROM purchase_tankers WHERE order_id = ?", args: [id] }));
     const freed = await unlinkOrderTankers(id);
     for (const t of own) {
       if (freed.includes(n27(t.id))) continue;
@@ -25830,7 +26020,7 @@ async function assignTankers(orderId, tankerIds, bargainId, transporterId, compa
       throw new Error("All tankers on one purchase must belong to the selected bargain");
     }
     const loaded = round32(n27(row.loaded_qty));
-    const others = toPlain21(
+    const others = toPlain22(
       await c.execute({ sql: `SELECT order_id, qty FROM ${ALLOC} a WHERE a.tanker_id = ?`, args: [tankerId] })
     ).filter((a) => !mine.has(n27(a.order_id)));
     const otherQty = round32(others.reduce((t, a) => t + n27(a.qty), 0));
@@ -25881,7 +26071,7 @@ async function assignTankers(orderId, tankerIds, bargainId, transporterId, compa
       args: [primary, companyId, companyId, transporterId, transporterId, tankerId]
     });
   }
-  const shared = toPlain21(
+  const shared = toPlain22(
     await c.execute({
       sql: `SELECT DISTINCT tanker_id FROM tanker_invoices WHERE tanker_id IN (${ids.map(() => "?").join(",")})`,
       args: ids
@@ -25947,7 +26137,7 @@ async function listPurchaseTankers(allCompanies = false, forModule) {
       WHEN 'outside_factory' THEN 4 WHEN 'inside_factory' THEN 5 ELSE 6 END, pt.id DESC
   `
   });
-  const rows2 = toPlain21(res);
+  const rows2 = toPlain22(res);
   const planned = Array.from(new Set(rows2.flatMap((r) => {
     try {
       return r.planned_parts && String(r.status) === "supplier_factory" ? JSON.parse(String(r.planned_parts)).map(n27).filter(Boolean) : [];
@@ -25956,7 +26146,7 @@ async function listPurchaseTankers(allCompanies = false, forModule) {
     }
   })));
   if (planned.length) {
-    const bs = toPlain21(
+    const bs = toPlain22(
       await getClient().execute(`SELECT b.id, b.bargain_no, s.name AS supplier_name FROM bargains b LEFT JOIN suppliers s ON s.id = b.supplier_id WHERE b.id IN (${planned.join(",")})`)
     );
     for (const r of rows2) {
@@ -26000,7 +26190,7 @@ async function updateTankerDetails(id, v) {
   const c = getClient();
   const res = await c.execute({ sql: "SELECT * FROM purchase_tankers WHERE id = ?", args: [id] });
   if (!res.rows.length) throw new Error("Tanker not found");
-  const t = toPlain21(res)[0];
+  const t = toPlain22(res)[0];
   const pick = (key3) => v[key3] !== void 0 ? v[key3] : t[key3];
   const pickNum = (key3, fallback) => v[key3] !== void 0 && v[key3] !== "" ? n27(v[key3]) : fallback;
   const bargainId = v.bargain_id ? n27(v.bargain_id) : n27(t.bargain_id);
@@ -26150,9 +26340,9 @@ async function updateTankerDetails(id, v) {
     const shared = ["tanker_no", "lr_no", "loaded_date", "transit_date", "source_id", "outside_factory_date", "inside_factory_date", "krfl_weighment_doc_no", "outside_weighment_doc_no"];
     const sent = shared.filter((k) => v[k] !== void 0);
     if (sent.length) {
-      const fresh = toPlain21(await c.execute({ sql: `SELECT ${shared.join(", ")}, expected_delivery_date FROM purchase_tankers WHERE id = ?`, args: [id] }))[0];
+      const fresh = toPlain22(await c.execute({ sql: `SELECT ${shared.join(", ")}, expected_delivery_date FROM purchase_tankers WHERE id = ?`, args: [id] }))[0];
       const cols = [...sent, "expected_delivery_date"];
-      const sibs = toPlain21(await c.execute({ sql: "SELECT id, order_id FROM purchase_tankers WHERE split_group = ? AND id <> ?", args: [n27(t.split_group), id] }));
+      const sibs = toPlain22(await c.execute({ sql: "SELECT id, order_id FROM purchase_tankers WHERE split_group = ? AND id <> ?", args: [n27(t.split_group), id] }));
       for (const sb of sibs) {
         await c.execute({
           sql: `UPDATE purchase_tankers SET ${cols.map((k) => `${k} = ?`).join(", ")} WHERE id = ?`,
@@ -26207,7 +26397,7 @@ async function syncPurchaseFromTankers(orderId) {
 async function syncTankerOrders(tankerId, primary) {
   await ensureTankerInvoices();
   const ids = new Set(
-    toPlain21(await getClient().execute({ sql: `SELECT DISTINCT order_id FROM ${ALLOC} a WHERE a.tanker_id = ?`, args: [n27(tankerId)] })).map((r) => n27(r.order_id))
+    toPlain22(await getClient().execute({ sql: `SELECT DISTINCT order_id FROM ${ALLOC} a WHERE a.tanker_id = ?`, args: [n27(tankerId)] })).map((r) => n27(r.order_id))
   );
   if (n27(primary)) ids.add(n27(primary));
   for (const id of ids) if (id) await syncPurchaseFromTankers(id);
@@ -26220,7 +26410,7 @@ async function backfillPurchaseRoundOff() {
     "SELECT id, name, tds_threshold, tds_above_only, opening_purchase_amount, opening_purchase_date FROM suppliers"
   );
   const suppliers = /* @__PURE__ */ new Map();
-  for (const r of toPlain21(sup)) suppliers.set(n27(r.id), r);
+  for (const r of toPlain22(sup)) suppliers.set(n27(r.id), r);
   const res = await c.execute(`
     SELECT o.id, o.company_id, o.supplier_id, o.invoice_no, o.order_date, o.ordered_qty, o.bargain_rate,
            o.gst_pct, o.gst_type, o.interest_pct, o.interest_days, o.taxable_value, o.gst_amount, o.tds_pct, o.tds_amount,
@@ -26232,7 +26422,7 @@ async function backfillPurchaseRoundOff() {
   const same2 = (a, b) => Math.abs(a - b) < 5e-3;
   const prior = /* @__PURE__ */ new Map();
   let applied = 0;
-  for (const r of toPlain21(res)) {
+  for (const r of toPlain22(res)) {
     const s7 = suppliers.get(n27(r.supplier_id));
     const { start, end } = fyRange2(String(r.order_date));
     const key3 = `${n27(r.company_id)}|${n27(r.supplier_id)}|${start}`;
@@ -26291,7 +26481,7 @@ async function repairPurchaseTdsOnTaxable() {
   const c = getClient();
   const round235 = (v) => Math.round(v * 100) / 100;
   const roots = /* @__PURE__ */ new Map();
-  for (const r of toPlain21(await c.execute("SELECT id, linked_party_id FROM suppliers")))
+  for (const r of toPlain22(await c.execute("SELECT id, linked_party_id FROM suppliers")))
     roots.set(n27(r.id), n27(r.linked_party_id) || n27(r.id));
   const rootOf = (id) => roots.get(id) || id;
   const res = await c.execute(`
@@ -26316,7 +26506,7 @@ async function repairPurchaseTdsOnTaxable() {
   let fixed = 0;
   let tdsDelta = 0;
   let netDelta = 0;
-  for (const raw of toPlain21(res)) {
+  for (const raw of toPlain22(res)) {
     const T = n27(raw.taxable_value);
     const G = n27(raw.gst_amount);
     const RO = n27(raw.round_off);
@@ -26390,7 +26580,7 @@ async function replaceTanker(id, v) {
   const c = getClient();
   const res = await c.execute({ sql: "SELECT * FROM purchase_tankers WHERE id = ?", args: [id] });
   if (!res.rows.length) throw new Error("Tanker not found");
-  const tanker = toPlain21(res)[0];
+  const tanker = toPlain22(res)[0];
   if (String(tanker.status) !== "transit") {
     throw new Error("A tanker can only be replaced while In Transit \u2014 it is already billed once past that stage");
   }
@@ -26418,13 +26608,13 @@ async function revertPurchaseTanker(id) {
   const c = getClient();
   const res = await c.execute({ sql: "SELECT * FROM purchase_tankers WHERE id = ?", args: [id] });
   if (!res.rows.length) throw new Error("Tanker not found");
-  const tanker = toPlain21(res)[0];
+  const tanker = toPlain22(res)[0];
   const current2 = TANKER_STAGES.indexOf(String(tanker.status));
   if (current2 <= 0) throw new Error("Already at the supplier factory \u2014 nothing to undo");
   const prev = TANKER_STAGES[current2 - 1];
   if (n27(tanker.split_group)) {
     const g = n27(tanker.split_group);
-    const parts = toPlain21(await c.execute({ sql: "SELECT id, order_id FROM purchase_tankers WHERE split_group = ? ORDER BY id", args: [g] }));
+    const parts = toPlain22(await c.execute({ sql: "SELECT id, order_id FROM purchase_tankers WHERE split_group = ? ORDER BY id", args: [g] }));
     if (String(tanker.status) === "loaded") {
       if (parts.some((p) => n27(p.id) !== g && p.order_id)) throw new Error("A part of this tanker is already on a purchase invoice \u2014 remove it from the invoice first");
       await c.execute({ sql: "DELETE FROM purchase_tankers WHERE split_group = ? AND id <> ?", args: [g, g] });
@@ -26437,7 +26627,7 @@ async function revertPurchaseTanker(id) {
 }
 async function revertPurchaseTanker0(id) {
   const c = getClient();
-  const tanker = toPlain21(await c.execute({ sql: "SELECT * FROM purchase_tankers WHERE id = ?", args: [id] }))[0];
+  const tanker = toPlain22(await c.execute({ sql: "SELECT * FROM purchase_tankers WHERE id = ?", args: [id] }))[0];
   if (!tanker) throw new Error("Tanker not found");
   const current2 = TANKER_STAGES.indexOf(String(tanker.status));
   if (current2 <= 0) throw new Error("Already at the supplier factory \u2014 nothing to undo");
@@ -26517,7 +26707,7 @@ async function waiveOrderQuality(orderId, waived, note) {
   return { id, waived: on };
 }
 async function listOrderQuality(orderId) {
-  return toPlain21(
+  return toPlain22(
     await getClient().execute({
       sql: "SELECT id, name, value, sort_order, unit, part_no, part_qty FROM order_quality WHERE order_id = ? ORDER BY sort_order, part_no, id",
       args: [n27(orderId)]
@@ -26529,7 +26719,7 @@ async function listTankerQuality(tankerId) {
     sql: "SELECT id, name, value, sort_order, unit, part_no, part_qty FROM tanker_quality WHERE tanker_id = ? ORDER BY sort_order, part_no, id",
     args: [n27(tankerId)]
   });
-  return toPlain21(res);
+  return toPlain22(res);
 }
 async function listTankerQualityMany(ids) {
   const list2 = [...new Set((Array.isArray(ids) ? ids : []).map((x) => n27(x)).filter((x) => x > 0))];
@@ -26542,7 +26732,7 @@ async function listTankerQualityMany(ids) {
              ORDER BY tanker_id, part_no, sort_order, id`,
       args: chunk
     });
-    out.push(...toPlain21(res));
+    out.push(...toPlain22(res));
   }
   return out;
 }
@@ -26594,7 +26784,7 @@ async function listFfaHistory(productId = 0, limit = 60) {
     LIMIT ?`,
     args: [...cids, ...cids, pid, pid, lim]
   });
-  const read = toPlain21(res).map((r) => {
+  const read = toPlain22(res).map((r) => {
     const m = String(r.ffa ?? "").match(/-?\d+(\.\d+)?/);
     return { ...r, ffa_num: m ? Number(m[0]) : null };
   }).filter((r) => r.ffa_num != null && Number.isFinite(r.ffa_num));
@@ -26623,9 +26813,9 @@ async function advancePurchaseTanker(id, toStatus, data) {
   const c = getClient();
   const res = await c.execute({ sql: "SELECT * FROM purchase_tankers WHERE id = ?", args: [id] });
   if (!res.rows.length) throw new Error("Tanker not found");
-  const tanker = toPlain21(res)[0];
+  const tanker = toPlain22(res)[0];
   if (n27(tanker.split_group) && !data._part) {
-    const parts = toPlain21(
+    const parts = toPlain22(
       await c.execute({ sql: "SELECT id, loaded_qty FROM purchase_tankers WHERE split_group = ? ORDER BY id", args: [n27(tanker.split_group)] })
     );
     let shares = parts.map(() => n27(data.received_qty));
@@ -26662,7 +26852,7 @@ async function advancePurchaseTanker(id, toStatus, data) {
     if (toStatus === "empty") {
       for (let i = 0; i < parts.length; i++) {
         const tid = n27(parts[i].id);
-        const tis = toPlain21(await c.execute({ sql: "SELECT order_id, qty FROM tanker_invoices WHERE tanker_id = ?", args: [tid] }));
+        const tis = toPlain22(await c.execute({ sql: "SELECT order_id, qty FROM tanker_invoices WHERE tanker_id = ?", args: [tid] }));
         const got = perInv[String(tid)];
         const typed = tis.length > 1 && got && tis.every((t) => got[String(t.order_id)] != null && String(got[String(t.order_id)]) !== "");
         if (typed) {
@@ -26698,7 +26888,7 @@ async function advancePurchaseTanker(id, toStatus, data) {
     if (qty <= 0) throw new Error(splitParts.length ? "The parts on other bargains take the whole load \u2014 leave some on this bargain" : "Enter the actual loaded quantity");
     const partBargains = /* @__PURE__ */ new Map();
     for (const p of splitParts) {
-      const b = toPlain21(
+      const b = toPlain22(
         await c.execute({
           sql: `SELECT b.id, b.supplier_id, b.oil_type_id, b.uom, b.bargain_no,
                   b.qty
@@ -26736,7 +26926,7 @@ async function advancePurchaseTanker(id, toStatus, data) {
       extraQty = Math.round((qty - Math.max(bal, 0)) * 1e3) / 1e3;
       const oRes = await c.execute({ sql: "SELECT * FROM bargains WHERE id = ?", args: [bargainId] });
       if (!oRes.rows.length) throw new Error("Bargain not found");
-      const orig = toPlain21(oRes)[0];
+      const orig = toPlain22(oRes)[0];
       if (data.expand_bargain) {
         await adjustBargainQty(
           bargainId,
@@ -26959,7 +27149,7 @@ async function advanceOrder(id, toStatus, data) {
   const c = getClient();
   const ordRes = await c.execute({ sql: "SELECT * FROM orders WHERE id = ?", args: [id] });
   if (!ordRes.rows.length) throw new Error("Order not found");
-  const order = toPlain21(ordRes)[0];
+  const order = toPlain22(ordRes)[0];
   const ci = STAGES.indexOf(String(order.status));
   const ti = STAGES.indexOf(toStatus);
   if (ti < 0 || ti !== ci + 1) throw new Error("That step is not the next stage for this order");
@@ -27122,7 +27312,7 @@ async function listSupplierLedger() {
     ORDER BY l.id DESC
   `
   });
-  return toPlain21(res);
+  return toPlain22(res);
 }
 async function listTransporterLedger() {
   const res = await getClient().execute({
@@ -27136,7 +27326,7 @@ async function listTransporterLedger() {
     ORDER BY l.id DESC
   `
   });
-  return toPlain21(res);
+  return toPlain22(res);
 }
 async function addLedgerEntry(d) {
   const partyType = d.party_type === "transporter" ? "transporter" : d.party_type === "customer" ? "customer" : "supplier";
@@ -27179,7 +27369,7 @@ async function orderInterestAmounts(orderIds) {
   if (!ids.length) return out;
   const c = getClient();
   const ph = ids.map(() => "?").join(",");
-  const orders = toPlain21(
+  const orders = toPlain22(
     await c.execute({
       sql: `SELECT o.id, o.bargain_id, o.bargain_rate, o.ordered_qty, o.gst_pct, o.interest_pct, o.interest_days,
                    o.additional_interest, o.credit_interest_amount, COALESCE(s.adds_interest, 0) AS adds_interest
@@ -27188,12 +27378,12 @@ async function orderInterestAmounts(orderIds) {
       args: ids
     })
   );
-  const overrides = toPlain21(
+  const overrides = toPlain22(
     await c.execute({ sql: `SELECT order_id, bargain_id, additional_interest, interest_days FROM order_bargain_interest WHERE order_id IN (${ph})`, args: ids })
   );
   await ensureTankerInvoices();
-  const tankers = toPlain21(await c.execute({ sql: `SELECT a.tanker_id AS id, a.order_id FROM ${ALLOC} a WHERE a.order_id IN (${ph})`, args: ids }));
-  const split2 = toPlain21(
+  const tankers = toPlain22(await c.execute({ sql: `SELECT a.tanker_id AS id, a.order_id FROM ${ALLOC} a WHERE a.order_id IN (${ph})`, args: ids }));
+  const split2 = toPlain22(
     await c.execute({
       sql: `SELECT ob.order_id, ob.bargain_id, ob.qty, b.rate_per_uom AS rate
               FROM order_bargains ob LEFT JOIN bargains b ON b.id = ob.bargain_id WHERE ob.order_id IN (${ph})`,
@@ -28296,7 +28486,7 @@ __export(journal_exports, {
   splitNames: () => splitNames,
   voucherCodeMap: () => voucherCodeMap
 });
-function toPlain22(res) {
+function toPlain23(res) {
   return res.rows.map((r) => {
     const o = {};
     for (const col of res.columns) o[col] = r[col];
@@ -28431,7 +28621,7 @@ async function listAccounts(companyId) {
     ORDER BY a.name
   `
   });
-  return toPlain22(res).map((r) => ({ ...r, is_hidden: Number(r.hidden_here) ? 1 : 0 }));
+  return toPlain23(res).map((r) => ({ ...r, is_hidden: Number(r.hidden_here) ? 1 : 0 }));
 }
 async function createAccount(name, group = "General", companyId) {
   const id = await getOrCreateAccount(name, group);
@@ -28777,7 +28967,7 @@ async function accountStatement(accountId, companyId) {
           ORDER BY je.entry_date ASC, je.id ASC, jl.id ASC`,
     args: booksFrom ? [booksFrom, accountId, cid, booksFrom, booksFrom] : [accountId, cid]
   });
-  const lines = toPlain22(res);
+  const lines = toPlain23(res);
   if (!lines.length) return lines;
   {
     const entryIds = [...new Set(lines.map((l) => Number(l.entry_id)).filter((x) => x > 0))];
@@ -28821,7 +29011,7 @@ async function accountStatement(accountId, companyId) {
       args: ids
     }).catch(() => null) : null;
     const byJe = /* @__PURE__ */ new Map();
-    for (const x of split2 ? toPlain22(split2) : []) {
+    for (const x of split2 ? toPlain23(split2) : []) {
       const k = Number(x.je);
       byJe.set(k, [...byJe.get(k) || [], { bd_no: String(x.bd_no || ""), amount: Number(x.amount) || 0 }]);
     }
@@ -28839,7 +29029,7 @@ async function accountStatement(accountId, companyId) {
     args: [accountId, accountId]
   });
   const byEntry = /* @__PURE__ */ new Map();
-  for (const r of toPlain22(others)) {
+  for (const r of toPlain23(others)) {
     const k = Number(r.entry_id);
     if (!byEntry.has(k)) byEntry.set(k, []);
     byEntry.get(k).push(r);
@@ -28851,7 +29041,7 @@ async function accountStatement(accountId, companyId) {
     args: lines.map((l) => Number(l.id))
   });
   const allocsByLine = /* @__PURE__ */ new Map();
-  for (const a of toPlain22(allocRes)) {
+  for (const a of toPlain23(allocRes)) {
     const k = Number(a.line_id);
     if (!allocsByLine.has(k)) allocsByLine.set(k, []);
     allocsByLine.get(k).push(a);
@@ -29175,7 +29365,7 @@ __export(ledgerGroups_exports, {
   setAccountsGroup: () => setAccountsGroup,
   setAccountsHidden: () => setAccountsHidden
 });
-function toPlain23(res) {
+function toPlain24(res) {
   return res.rows.map((r) => {
     const o = {};
     for (const col of res.columns) o[col] = r[col];
@@ -29213,7 +29403,7 @@ async function seedDefaultGroups() {
       args: [g.under, g.name]
     });
   }
-  const strays = toPlain23(
+  const strays = toPlain24(
     await c.execute(
       `SELECT DISTINCT TRIM(acc_group) AS g FROM ledger_accounts
         WHERE TRIM(COALESCE(acc_group,'')) <> ''
@@ -29229,12 +29419,12 @@ async function seedDefaultGroups() {
 }
 async function rawGroups() {
   await ensureGroupTable();
-  const rows2 = toPlain23(
+  const rows2 = toPlain24(
     await getClient().execute("SELECT id, name, parent_id, nature, is_system FROM ledger_groups ORDER BY name")
   );
   if (!rows2.length) {
     await seedDefaultGroups();
-    return toPlain23(
+    return toPlain24(
       await getClient().execute("SELECT id, name, parent_id, nature, is_system FROM ledger_groups ORDER BY name")
     );
   }
@@ -29310,7 +29500,7 @@ async function groupNatureMap() {
 async function groupTree(companyId) {
   const cid = companyId || getActiveCompanyId();
   const rows2 = decorate(await rawGroups());
-  const direct = toPlain23(
+  const direct = toPlain24(
     await getClient().execute({
       args: [cid],
       sql: `SELECT TRIM(a.acc_group) AS g, COUNT(*) AS n,
@@ -29378,14 +29568,14 @@ async function groupByName(name) {
     sql: "SELECT id, name, parent_id, nature, is_system FROM ledger_groups WHERE TRIM(UPPER(name)) = TRIM(UPPER(?))",
     args: [name]
   });
-  return res.rows.length ? toPlain23(res)[0] : null;
+  return res.rows.length ? toPlain24(res)[0] : null;
 }
 async function groupById(id) {
   const res = await getClient().execute({
     sql: "SELECT id, name, parent_id, nature, is_system FROM ledger_groups WHERE id = ?",
     args: [id]
   });
-  return res.rows.length ? toPlain23(res)[0] : null;
+  return res.rows.length ? toPlain24(res)[0] : null;
 }
 async function createGroup(a) {
   await ensureGroupTable();
@@ -39904,7 +40094,7 @@ init_ledgerGroups();
 // src/main/gstBackfill.ts
 init_db();
 init_gstLedgers();
-function toPlain24(res) {
+function toPlain25(res) {
   return res.rows.map((r) => {
     const o = {};
     for (const col of res.columns) o[col] = r[col];
@@ -39935,7 +40125,7 @@ async function splitGstLedgersByRate() {
     for (const pct of [5, 18]) await idFor(gstLedgerName(side, "IGST", pct));
   }
   await idFor(gstLedgerName("INPUT", "IGST", 3));
-  const rows2 = toPlain24(
+  const rows2 = toPlain25(
     await c.execute(`
       SELECT jl.id, jl.dr, jl.cr, a.name AS led,
              COALESCE(o.gst_pct, s.gst_pct, nt.gst_pct, 0) AS pct,
@@ -40177,149 +40367,7 @@ async function dailyBackup(dirOverride) {
 init_billDiscounting();
 init_orders();
 init_sales();
-
-// src/main/auth.ts
-var import_crypto = require("crypto");
-init_db();
-init_access();
-init_currentUser();
-function toPlain25(res) {
-  return res.rows.map((r) => {
-    const o = {};
-    for (const col of res.columns) o[col] = r[col];
-    return o;
-  });
-}
-function hashPassword(pw) {
-  const salt = (0, import_crypto.randomBytes)(16).toString("hex");
-  const hash = (0, import_crypto.scryptSync)(pw, salt, 64).toString("hex");
-  return `${salt}:${hash}`;
-}
-function verifyPassword(pw, stored) {
-  const [salt, hash] = (stored || "").split(":");
-  if (!salt || !hash) return false;
-  const computed = (0, import_crypto.scryptSync)(pw, salt, 64);
-  const expected = Buffer.from(hash, "hex");
-  return expected.length === computed.length && (0, import_crypto.timingSafeEqual)(computed, expected);
-}
-async function seedDefaultAdmin() {
-  const c = getClient();
-  const res = await c.execute("SELECT COUNT(*) AS n FROM users");
-  if (Number(res.rows[0].n) > 0) return;
-  await c.execute({
-    sql: "INSERT INTO users (username, password_hash, full_name, role, active) VALUES (?, ?, ?, 'admin', 1)",
-    args: ["admin", hashPassword("admin123"), "Rishabh Aggarwal"]
-  });
-  console.log("[auth] seeded default admin (admin / admin123)");
-}
-async function login(username, password) {
-  const ip = machineIp();
-  if (!await isIpAllowed(ip)) {
-    throw new Error("This device has been blocked by the administrator");
-  }
-  const res = await getClient().execute({
-    sql: "SELECT * FROM users WHERE lower(username) = lower(?) AND active = 1 LIMIT 1",
-    args: [username]
-  });
-  if (!res.rows.length) throw new Error("Invalid username or password");
-  const u = toPlain25(res)[0];
-  if (!verifyPassword(password, String(u.password_hash))) {
-    throw new Error("Invalid username or password");
-  }
-  await recordSession(Number(u.id), String(u.username), ip);
-  setCurrentUser(Number(u.id), String(u.username));
-  await logEvent(Number(u.id), String(u.username), ip, "login", null, null, "Session", null);
-  return {
-    id: u.id,
-    username: u.username,
-    full_name: u.full_name,
-    role: u.role,
-    permissions: parsePermissions(u.permissions)
-  };
-}
-function parsePermissions(value) {
-  if (!value) return {};
-  try {
-    const p = JSON.parse(String(value));
-    if (Array.isArray(p)) {
-      const out = {};
-      for (const k of p) out[String(k)] = "write";
-      return out;
-    }
-    return p && typeof p === "object" ? p : {};
-  } catch {
-    return {};
-  }
-}
-async function listUsers() {
-  const res = await getClient().execute(
-    "SELECT id, username, full_name, role, active, permissions, created_at FROM users ORDER BY id ASC"
-  );
-  return toPlain25(res);
-}
-async function createUser(v) {
-  if (!v.username) throw new Error("Username is required");
-  if (!v.password) throw new Error("Password is required");
-  const args = [
-    v.username,
-    hashPassword(String(v.password)),
-    v.full_name || null,
-    v.role || "viewer",
-    v.active ? 1 : 0,
-    JSON.stringify(v.permissions && typeof v.permissions === "object" ? v.permissions : {})
-  ];
-  try {
-    const res = await getClient().execute({
-      sql: "INSERT INTO users (username, password_hash, full_name, role, active, permissions) VALUES (?, ?, ?, ?, ?, ?)",
-      args
-    });
-    return { id: Number(res.lastInsertRowid) };
-  } catch (e) {
-    if (String(e.message).includes("UNIQUE")) throw new Error("Username already exists");
-    throw e;
-  }
-}
-async function assertTdsDeskAllowed(id, perms) {
-  const sales = perms?.sales;
-  if (!sales || typeof sales !== "object" || sales.scope !== "tds") return;
-  if (id == null) return;
-  const cur = await getClient().execute({ sql: "SELECT role, permissions FROM users WHERE id = ?", args: [id] });
-  const row = cur.rows[0];
-  if (!row) return;
-  if (String(row.role) === "admin") throw new Error("An admin already has the whole Sales page \u2014 the customer-TDS desk cannot be given to an admin");
-  let old = null;
-  try {
-    old = JSON.parse(String(row.permissions || "{}"));
-  } catch {
-    old = null;
-  }
-  const s7 = old?.sales;
-  const full = s7 === "write" || !!s7 && typeof s7 === "object" && !s7.scope && !!s7.view && !!s7.create && !!s7.edit && !!s7.delete;
-  if (full) {
-    throw new Error("This user has full access to the Sales page, so the customer-TDS desk cannot be assigned. Take their Sales access down first and save, then give the desk.");
-  }
-}
-async function updateUser(id, v) {
-  await assertTdsDeskAllowed(id, v.permissions);
-  const sets = ["full_name = ?", "role = ?", "active = ?", "permissions = ?"];
-  const args = [
-    v.full_name || null,
-    v.role || "viewer",
-    v.active ? 1 : 0,
-    JSON.stringify(v.permissions && typeof v.permissions === "object" ? v.permissions : {})
-  ];
-  if (v.password) {
-    sets.push("password_hash = ?");
-    args.push(hashPassword(String(v.password)));
-  }
-  args.push(id);
-  await getClient().execute({ sql: `UPDATE users SET ${sets.join(", ")} WHERE id = ?`, args });
-  return { id };
-}
-async function deleteUser(id) {
-  await getClient().execute({ sql: "DELETE FROM users WHERE id = ?", args: [id] });
-  return { id };
-}
+init_auth();
 
 // src/main/seed.ts
 init_db();
@@ -43607,6 +43655,8 @@ var REQUIRED_COLUMNS = [
   { table: "notes", column: "manual_no", type: "TEXT" },
   // The transporter's GST number, kept on the master.
   { table: "transporters", column: "gstin", type: "TEXT" },
+  // Each user's own 4-digit PIN (hashed) for moving an FD to the other company.
+  { table: "users", column: "fd_pin", type: "TEXT" },
   // The bank's own date for a Reco voucher (cheque cleared / credited) — the
   // value date entered from the Day Book; nothing posts on it.
   { table: "journal_entries", column: "value_date", type: "TEXT" },
@@ -43961,6 +44011,7 @@ init_invoiceno();
 init_dbTransaction();
 init_db();
 init_config();
+init_auth();
 init_repos();
 init_bargains();
 init_orders();
@@ -44842,6 +44893,7 @@ async function saveSkuRates(salesBargainId, rows2) {
 // src/main/ipc.ts
 init_consignment();
 init_tags();
+init_auth();
 init_access();
 init_currentUser();
 init_history();
@@ -48795,7 +48847,7 @@ async function recordAudit(channel, args, result) {
   );
 }
 function registerIpc() {
-  const READONLY = /:list$|:get$|:items$|:issuances$|:sheet$|:outstanding$|:all$|:summary$|:transfers$|:fyTaxable$|:needs$|:breakdown$|:nextNo$|:liveUsers$|:ips$|:logs$|:dispatchableSales$|:mine$|:pendingCount$|:pending$|:lots$|:unmapped$|:unmappedCount$|:bargainLines$|:bargainNotes$|:bargainInterest$|:consignmentDraws$|^access:heartbeat$|^db:ping$|^db:snapshot$|^app:revision$|^auth:login$|^journal:booksFrom$|^tally:map$|^journal:openings$|^journal:opening$|^journal:accounts$|^journal:statement$|^journal:partyGsts$|^journal:splitNames$|^journal:mergePreview$|^bd:splits$|^notes:relinkCandidates$|^hostinger:status$|^hostinger:plans$|^hostinger:alert$|^journal:releasePreview$|^journal:provisional$|^journal:trialBalance$|^journal:groups$|^journal:groupNames$|^journal:groupTree$|^journal:ledgerMap$|^journal:pendingRefs$|^journal:billsOutstanding$|^journal:tradingAccount$|^dashboard:stats$|^vouchers:nextCode$|^vouchers:forDocument$|^vouchers:subtypes$|^vouchers:alterInfo$|^tfreight:kpis$|^dashboard:position$|^dashboard:layout$|^dashboard:saveLayout$|^productMerge:preview$|^skuRates:parties$|^skuRates:partyCounts$|^consignment:openingLog$|^tags:list$|^tags:for$|^tags:contents$|^consignment:openingLots$|^consignment:invoices$|^tankers:quality$|^tankers:qualityMany$|^tankers:ffaHistory$|^orders:quality$|^gate:partyCategories$|^gate:mncHoldings$|^consignment:outGateChoices$|^gate:waivedOuts$|^gate:forRecord$|^notify:rules$|^notify:list$|^notify:run$|^notify:preview$|^notify:people$|^notify:mutes$|^treasury:alerts$|^treasury:paymentTracker$|^facility:exposures$|^facility:headroom$|^company:setActive$|^company:getActive$|^factory:active$|^factory:companies$|^session:setUser$|^lc:repayments$|^lc:parts$|^lc:parts$|^lc:allRepayments$|^lc:getLimit$|^lc:bankLimits$|^lc:commission$|^lc:commissionCandidates$|^lc:refund$|^lc:refundCandidates$|^journal:accountNames$|^lc:paymentIns$|^lc:openTradingInvoices$|^files:pickDocument$|^files:openDocument$|^bankRecon:imports$|^bankRecon:list$|^bankRecon:suggest$|^bd:kpis$|^bd:limits$|^skuStock:adjustments$|^skuOpening:list$|^skuOpening:date$|^stockCount:previous$|^orders:intercompanySource$|^stockOpening:list$|^stockOpening:date$|^stockOpening:sets$|^stockOpening:setLines$|^stockOpening:ppStages$|^stockOpening:ppFreeTotals$|^production:ppDraws$|^bargains:linkedInvoices$|^bargains:linkedVouchers$|^bargains:voucherChoices$|^cashRegister:voucherChoices$|^cashRegister:parties$|^cashRegister:parts$|^salesBargains:linkedVouchers$|^salesBargains:voucherChoices$|^bargains:adjustments$|^history:list$|^stockOpening:ppVessels$|^stockOpening:ppReceivers$|^stockOpening:ppWriteoffs$|^work:board$|^work:cutoff$|^work:processes$|^formulationSubcategory:list$|^formulations:versions$|^facility:limitHistory$|^bd:limitReductions$|^bd:allRepayments$|^bd:interestSchedule$|^bd:interestWindow$|^bd:interestPayments$|^bd:linkedOrders$|^bd:salesInvoices$|^bd:parties$|^bd:allParties$|^bd:openTradingInvoices$|^bd:paymentIns$|^bd:partyPayments$|^bd:receiptParts$|^access:entryWindows$|^access:entityHistory$|^trading:list$|^sales:series$|^sales:invoiceGaps$|^salesBargains:returns$|^salesBargains:linkedInvoices$|^salesBargains:unattributedReturns$|^tbill:orphans$|^tbill:rcmRegister$|^production:report$|^production:mix$|^repairs:splitTanker:list$|^vouchers:cashflow$|^repairs:paisa:list$|^tallyNotes:(preview|salesCheck|salesPreview|registerCheck|registerPreview|health|batches|companyBanks|bankSuggest|bankCheck|bankPreview|drafts|bankBooks|bankBook|lineNotes)$|^sales:(tdsPreview|tdsMap|cancelledNos|shortageNotes|shortageNoteMap)$|^orders:(dnNotes|dnNoteMap)$|^suppliers:tdsRecalc$|^(bd|lc):refund(Dues|Totals)$/;
+  const READONLY = /:list$|:get$|:items$|:issuances$|:sheet$|:outstanding$|:all$|:summary$|:transfers$|:fyTaxable$|:needs$|:breakdown$|:nextNo$|:liveUsers$|:ips$|:logs$|:dispatchableSales$|:mine$|:pendingCount$|:pending$|:lots$|:unmapped$|:unmappedCount$|:bargainLines$|:bargainNotes$|:bargainInterest$|:consignmentDraws$|^access:heartbeat$|^db:ping$|^db:snapshot$|^app:revision$|^auth:login$|^journal:booksFrom$|^tally:map$|^journal:openings$|^journal:opening$|^journal:accounts$|^journal:statement$|^journal:partyGsts$|^journal:splitNames$|^journal:mergePreview$|^bd:splits$|^notes:relinkCandidates$|^hostinger:status$|^hostinger:plans$|^hostinger:alert$|^journal:releasePreview$|^journal:provisional$|^journal:trialBalance$|^journal:groups$|^journal:groupNames$|^journal:groupTree$|^journal:ledgerMap$|^journal:pendingRefs$|^journal:billsOutstanding$|^journal:tradingAccount$|^dashboard:stats$|^vouchers:nextCode$|^vouchers:forDocument$|^vouchers:subtypes$|^vouchers:alterInfo$|^tfreight:kpis$|^dashboard:position$|^dashboard:layout$|^dashboard:saveLayout$|^productMerge:preview$|^skuRates:parties$|^skuRates:partyCounts$|^consignment:openingLog$|^tags:list$|^tags:for$|^tags:contents$|^consignment:openingLots$|^consignment:invoices$|^tankers:quality$|^tankers:qualityMany$|^tankers:ffaHistory$|^orders:quality$|^gate:partyCategories$|^gate:mncHoldings$|^consignment:outGateChoices$|^gate:waivedOuts$|^gate:forRecord$|^notify:rules$|^notify:list$|^notify:run$|^notify:preview$|^notify:people$|^notify:mutes$|^treasury:alerts$|^treasury:paymentTracker$|^fd:pinStatus$|^facility:exposures$|^facility:headroom$|^company:setActive$|^company:getActive$|^factory:active$|^factory:companies$|^session:setUser$|^lc:repayments$|^lc:parts$|^lc:parts$|^lc:allRepayments$|^lc:getLimit$|^lc:bankLimits$|^lc:commission$|^lc:commissionCandidates$|^lc:refund$|^lc:refundCandidates$|^journal:accountNames$|^lc:paymentIns$|^lc:openTradingInvoices$|^files:pickDocument$|^files:openDocument$|^bankRecon:imports$|^bankRecon:list$|^bankRecon:suggest$|^bd:kpis$|^bd:limits$|^skuStock:adjustments$|^skuOpening:list$|^skuOpening:date$|^stockCount:previous$|^orders:intercompanySource$|^stockOpening:list$|^stockOpening:date$|^stockOpening:sets$|^stockOpening:setLines$|^stockOpening:ppStages$|^stockOpening:ppFreeTotals$|^production:ppDraws$|^bargains:linkedInvoices$|^bargains:linkedVouchers$|^bargains:voucherChoices$|^cashRegister:voucherChoices$|^cashRegister:parties$|^cashRegister:parts$|^salesBargains:linkedVouchers$|^salesBargains:voucherChoices$|^bargains:adjustments$|^history:list$|^stockOpening:ppVessels$|^stockOpening:ppReceivers$|^stockOpening:ppWriteoffs$|^work:board$|^work:cutoff$|^work:processes$|^formulationSubcategory:list$|^formulations:versions$|^facility:limitHistory$|^bd:limitReductions$|^bd:allRepayments$|^bd:interestSchedule$|^bd:interestWindow$|^bd:interestPayments$|^bd:linkedOrders$|^bd:salesInvoices$|^bd:parties$|^bd:allParties$|^bd:openTradingInvoices$|^bd:paymentIns$|^bd:partyPayments$|^bd:receiptParts$|^access:entryWindows$|^access:entityHistory$|^trading:list$|^sales:series$|^sales:invoiceGaps$|^salesBargains:returns$|^salesBargains:linkedInvoices$|^salesBargains:unattributedReturns$|^tbill:orphans$|^tbill:rcmRegister$|^production:report$|^production:mix$|^repairs:splitTanker:list$|^vouchers:cashflow$|^repairs:paisa:list$|^tallyNotes:(preview|salesCheck|salesPreview|registerCheck|registerPreview|health|batches|companyBanks|bankSuggest|bankCheck|bankPreview|drafts|bankBooks|bankBook|lineNotes)$|^sales:(tdsPreview|tdsMap|cancelledNos|shortageNotes|shortageNoteMap)$|^orders:(dnNotes|dnNoteMap)$|^suppliers:tdsRecalc$|^(bd|lc):refund(Dues|Totals)$/;
   const AUDIT_SKIP = /* @__PURE__ */ new Set(["config:get", "config:save", "session:setUser", "hostinger:setToken"]);
   const handle = (channel, fn) => {
     ipcMain.handle(channel, async (e, args) => {
@@ -50076,6 +50128,9 @@ function registerIpc() {
   handle("fd:close", async (_e, { id, values }) => (await Promise.resolve().then(() => (init_fixedDeposits(), fixedDeposits_exports))).closeFd(Number(id), values));
   handle("fd:reopen", async (_e, { id }) => (await Promise.resolve().then(() => (init_fixedDeposits(), fixedDeposits_exports))).reopenFd(Number(id)));
   handle("fd:delete", async (_e, { id }) => (await Promise.resolve().then(() => (init_fixedDeposits(), fixedDeposits_exports))).deleteFd(Number(id)));
+  handle("fd:move", async (_e, { values }) => (await Promise.resolve().then(() => (init_fixedDeposits(), fixedDeposits_exports))).moveFdCompany(values));
+  handle("fd:setPin", async (_e, { values }) => (await Promise.resolve().then(() => (init_fixedDeposits(), fixedDeposits_exports))).setFdPin(values));
+  handle("fd:pinStatus", async () => (await Promise.resolve().then(() => (init_fixedDeposits(), fixedDeposits_exports))).fdPinSet());
   handle("fd:addLien", async (_e, { values }) => (await Promise.resolve().then(() => (init_fixedDeposits(), fixedDeposits_exports))).addFdLien(values));
   handle("fd:releaseLien", async (_e, { id, date }) => (await Promise.resolve().then(() => (init_fixedDeposits(), fixedDeposits_exports))).releaseFdLien(Number(id), date));
   handle("fd:trimLien", async (_e, { id }) => (await Promise.resolve().then(() => (init_fixedDeposits(), fixedDeposits_exports))).trimFdLien(Number(id)));
