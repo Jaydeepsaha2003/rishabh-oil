@@ -40,6 +40,8 @@ import { StockMobile } from './StockMobile'
 import { errText, formatDate, formatDateShort, formatINR, formatNum, todayISO } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { lotTint } from '@/lib/lotTint'
+import { useSessionState } from '@/lib/viewstate'
+import { hasMncStock, ownBreakdown, ownRow } from '@/lib/ownStock'
 import { useLiveRefresh } from '@/lib/useLiveRefresh'
 import { useGlobalDateRange, globalRangeAppliesTo } from '@/lib/globalDateRange'
 import { downloadDayCloseExcel, parseDayCloseExcel } from '@/lib/dayCloseExcel'
@@ -123,7 +125,9 @@ function OpeningHover({ row: r, periodLabel, openingFrom }: { row: Row; periodLa
   const uom = String(r.uom || 'MT')
   const opening = Number(r.opening) || 0
   const brought = Number(r.opening_brought) || 0
-  const moved = Math.round((opening - brought) * 1000) / 1000
+  // The Our own view: the MNC's oil inside the count is taken off as its own line.
+  const mnc = r.tank_row ? Number(r.mnc_held_open) || 0 : 0
+  const moved = Math.round((opening - brought + mnc) * 1000) / 1000
   const note = String(r.opening_note || '').trim()
   const signed = (v: number): string => (Math.abs(v) < 1e-9 ? '0' : `${v > 0 ? '+' : '−'} ${formatNum(Math.abs(v))}`)
   const line = (label: string, sub: string, value: string, tone: string): React.JSX.Element => (
@@ -168,6 +172,7 @@ function OpeningHover({ row: r, periodLabel, openingFrom }: { row: Row; periodLa
             signed(moved),
             Math.abs(moved) < 1e-9 ? '#8CA396' : moved > 0 ? '#0B6B45' : '#B3261E'
           )}
+          {mnc !== 0 && line("MNC's oil left out", 'What the party still held in our tanks that morning', signed(-mnc), '#B3261E')}
         </div>
         <div className="flex items-center justify-between border-t border-[#DCE7DB] bg-[#EFF5EC] px-3.5 py-2">
           <span className="text-[10.5px] font-extrabold uppercase tracking-[.1em] text-[#0B3D2E]">Opens the period at</span>
@@ -920,6 +925,8 @@ function StockTable({ rows: allRows, breakdown, label = 'stock', range, onRange,
     // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   )
+  // Adjusting and tracing work on the tank's balance, whichever view is on.
+  const tankRow = (r: Row): Row => (r.tank_row as Row) || r
   const idleCount = useMemo(() => allRows.filter(isIdle).length, [allRows, isIdle])
   const rows = useMemo(() => (hideIdle ? allRows.filter((r) => !isIdle(r)) : allRows), [allRows, hideIdle, isIdle])
 
@@ -1641,8 +1648,8 @@ function StockTable({ rows: allRows, breakdown, label = 'stock', range, onRange,
                 </TableRow>
               </TableBody>
             </Table>
-            <StockAdjustDrawer product={adjusting ? (allRows.find((x) => Number(x.id) === Number(adjusting.id)) ?? adjusting) : null} companyIds={companyIds} openingFrom={openingFrom} onClose={() => setAdjusting(null)} />
-            <StockFifoMap product={mapping ? (allRows.find((x) => Number(x.id) === Number(mapping.id)) ?? mapping) : null} range={range} companyIds={companyIds} onClose={() => setMapping(null)} />
+            <StockAdjustDrawer product={adjusting ? tankRow(allRows.find((x) => Number(x.id) === Number(adjusting.id)) ?? adjusting) : null} companyIds={companyIds} openingFrom={openingFrom} onClose={() => setAdjusting(null)} />
+            <StockFifoMap product={mapping ? tankRow(allRows.find((x) => Number(x.id) === Number(mapping.id)) ?? mapping) : null} range={range} companyIds={companyIds} onClose={() => setMapping(null)} />
           </div>
         )
       })()
@@ -8951,8 +8958,10 @@ export function Stock({ onCompanyChange, onOpenRecord }: { onCompanyChange?: (id
       // no storage — nothing to resume
     }
   }, [])
-  const [rows, setRows] = useState<Row[]>([])
-  const [breakdown, setBreakdown] = useState<Record<number, { receipt: Row[]; dispatch: Row[]; packed: Row[]; produced: Row[]; consumed: Row[]; recirculated: Row[] }>>({})
+  const [tankRows, setRows] = useState<Row[]>([])
+  // Everything in the tanks, or only what is ours (an MNC's oil left out).
+  const [ownOnly, setOwnOnly] = useSessionState('stock:own-only', false)
+  const [tankBreakdown, setBreakdown] = useState<Record<number, { receipt: Row[]; dispatch: Row[]; packed: Row[]; produced: Row[]; consumed: Row[]; recirculated: Row[] }>>({})
   const [range, setRange] = useState(() => (stockIntent ? { from: String(stockIntent.from || ''), to: String(stockIntent.to || '') } : { from: '', to: '' }))
   const ranged = !!(range.from || range.to)
   // Alt+F2 broadcasts a period from anywhere.
@@ -9005,9 +9014,20 @@ export function Stock({ onCompanyChange, onOpenRecord }: { onCompanyChange?: (id
   const [cids, setCids] = useState<number[]>([])
   // Per-company rows under each product when more than one company is in view,
   // so the register (and its Excel) says whose stock is whose.
-  const [companySplit, setCompanySplit] = useState<Record<number, Row[]>>({})
+  const [tankSplit, setCompanySplit] = useState<Record<number, Row[]>>({})
+  const rows = useMemo(() => (ownOnly ? tankRows.map(ownRow) : tankRows), [tankRows, ownOnly])
+  const breakdown = useMemo(() => (ownOnly ? ownBreakdown(tankBreakdown) : tankBreakdown), [tankBreakdown, ownOnly])
+  const companySplit = useMemo(
+    () => (ownOnly ? Object.fromEntries(Object.entries(tankSplit).map(([k, l]) => [k, l.map(ownRow)])) : tankSplit),
+    [tankSplit, ownOnly]
+  )
 
+  // Only the latest request may paint: the page opens on the whole year and then
+  // on the opening count's date, and the bigger, slower first answer used to land
+  // last — the year's figures under the count's dates.
+  const loadSeq = useRef(0)
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current
     const sel = cids.length ? cids : undefined
     const [s, b, cs, active, fac] = await Promise.all([
       window.api.stock.list(range.from || range.to ? range : undefined, sel),
@@ -9016,6 +9036,7 @@ export function Stock({ onCompanyChange, onOpenRecord }: { onCompanyChange?: (id
       window.api.company.getActive(),
       window.api.factory.active().catch(() => null)
     ])
+    if (seq !== loadSeq.current) return
     setFactoryName(String(fac?.name || ''))
     setRows(s)
     setBreakdown(b)
@@ -9026,6 +9047,7 @@ export function Stock({ onCompanyChange, onOpenRecord }: { onCompanyChange?: (id
       const per = await Promise.all(
         sel.map((id) => window.api.stock.list(range.from || range.to ? range : undefined, [id]))
       )
+      if (seq !== loadSeq.current) return
       const split: Record<number, Row[]> = {}
       per.forEach((list, i) => {
         const cname = String(cs.find((x) => Number(x.id) === sel[i])?.name || `Company ${sel[i]}`)
@@ -9052,12 +9074,23 @@ export function Stock({ onCompanyChange, onOpenRecord }: { onCompanyChange?: (id
 
   const byCat = useMemo(() => (cat: string): Row[] => rows.filter((r) => r.category === cat), [rows])
   const companyPicker = (
-    <FactoryPicker
-      companies={companies}
-      value={cids}
-      onChange={setCids}
-      factoryName={factoryName}
-    />
+    <>
+      <FactoryPicker
+        companies={companies}
+        value={cids}
+        onChange={setCids}
+        factoryName={factoryName}
+      />
+      {(ownOnly || tankRows.some(hasMncStock)) && (
+        <div className="inline-flex h-9 shrink-0 gap-[3px] rounded-[4px] border border-[#DCE7DB] bg-[#EAF0E9] p-[3px]">
+          {([[false, 'All in tanks', "Everything standing in the tanks, an MNC's oil included. Buying that oil moves nothing, so it is not a receipt here."], [true, 'Our own', "Only our oil: the MNC's stock is left out, and what we bought from it is a Receipt."]] as const).map(([k, label, tip]) => (
+            <button key={label} type="button" title={tip} aria-pressed={ownOnly === k} onClick={() => setOwnOnly(k)} className={cn('whitespace-nowrap rounded-[2px] px-3 text-[12px] font-extrabold', ownOnly === k ? 'bg-[#0B3D2E] text-white' : 'text-[#5A6B62] hover:text-[#0B3D2E]')}>
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+    </>
   )
   // Book Stock's three stages, moved off their own tab strip and into the
   // filter row so the register starts higher up the screen.

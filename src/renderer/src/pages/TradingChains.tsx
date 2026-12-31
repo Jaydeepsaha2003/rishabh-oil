@@ -698,6 +698,10 @@ export function TradingChains({
   const legTaxable = (l: Row): number => Math.round(n(l.qty) * n(l.rate) * 100) / 100
   const legValue = (l: Row): number => Math.round(legTaxable(l) * (1 + n(l.gst_pct) / 100) * 100) / 100
   const chainValue = (ch: Row): number => (ch.legs as Row[]).reduce((t, l) => t + legValue(l), 0)
+  // What our companies sold and bought on the chain, with GST — a transfer
+  // between two of them is a sale of one and a purchase of the other, as in the opened chain.
+  const chainSold = (ch: Row): number => (ch.legs as Row[]).reduce((t, l) => t + (l.seller_kind === 'company' ? legValue(l) : 0), 0)
+  const chainBought = (ch: Row): number => (ch.legs as Row[]).reduce((t, l) => t + (l.buyer_kind === 'company' ? legValue(l) : 0), 0)
   const chainQty = (ch: Row): number => n(ch.qty) || n(((ch.legs as Row[])[0] || {}).qty)
   // A chain that comes back round leaves every company at 0; one that ends
   // with goods somewhere is marked so the eye can find it.
@@ -815,7 +819,7 @@ export function TradingChains({
 
       <div className="overflow-hidden rounded-[4px] border border-[#D6E2D6] bg-white">
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[1120px] text-[13px]">
+          <table className="w-full min-w-[1280px] text-[13px]">
             <thead className="bg-[#0B3D2E]">
               <tr>
                 <th className={cn(HEAD, 'text-left')}>Date</th>
@@ -823,7 +827,9 @@ export function TradingChains({
                 <th className={cn(HEAD, 'text-right')}>Qty</th>
                 <th className={cn(HEAD, 'text-left')}>Route</th>
                 <th className={cn(HEAD, 'text-left')}>Steps</th>
-                <th className={cn(HEAD, 'bg-[#1A4D2E] text-right !text-[#C7F03F]')}>Value</th>
+                <th className={cn(HEAD, 'text-right')} title="What our companies sold on the chain, with GST — transfers between them included">Total sale</th>
+                <th className={cn(HEAD, 'text-right')} title="What our companies bought on the chain, with GST — transfers between them included">Total purchase</th>
+                <th className={cn(HEAD, 'bg-[#1A4D2E] text-right !text-[#C7F03F]')} title="Every step of the chain added up, each once">Value</th>
                 <th className={cn(HEAD, 'text-left')}>Where it ends</th>
                 <th className={cn(HEAD, 'w-12 text-right')}>
                   <span className="sr-only">Actions</span>
@@ -833,13 +839,13 @@ export function TradingChains({
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={8} className="py-12 text-center">
+                  <td colSpan={10} className="py-12 text-center">
                     <Loader2 className="mx-auto h-5 w-5 animate-spin text-[#8CA396]" />
                   </td>
                 </tr>
               ) : shown.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-14 text-center">
+                  <td colSpan={10} className="py-14 text-center">
                     <Link2 className="mx-auto mb-2 h-7 w-7 text-[#C3D2C6]" />
                     <div className="text-[13px] font-bold text-[#0A1F17]">{chains.length ? 'No chain matches' : 'No chains yet'}</div>
                     <div className="mt-1 text-[12px] font-semibold text-[#5A6B62]">
@@ -915,6 +921,8 @@ export function TradingChains({
                           ))}
                         </div>
                       </td>
+                      <td className="whitespace-nowrap px-3 py-3 text-right text-[13.5px] font-bold tabular-nums text-[#0B6B45]">{formatINR(chainSold(ch))}</td>
+                      <td className="whitespace-nowrap px-3 py-3 text-right text-[13.5px] font-bold tabular-nums text-[#8C2F26]">{formatINR(chainBought(ch))}</td>
                       <td className="whitespace-nowrap bg-[#F7FBF3] px-3 py-3 text-right text-[13.5px] font-bold tabular-nums text-[#0A1F17]">{formatINR(chainValue(ch))}</td>
                       <td className="px-3 py-3">
                         <NetStrip net={(ch.net as Row[]).map((x) => [s(x.company), n(x.qty)])} />

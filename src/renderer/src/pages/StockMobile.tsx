@@ -40,6 +40,8 @@ import { MobileBar } from '@/components/MobileBar'
 import { SerialNo } from '@/components/SerialNo'
 import { PpBreakdown } from '@/components/PpBreakdown'
 import { cn } from '@/lib/utils'
+import { useSessionState } from '@/lib/viewstate'
+import { hasMncStock, ownRow } from '@/lib/ownStock'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Row = Record<string, any>
@@ -120,7 +122,9 @@ export function StockMobile(): React.JSX.Element {
 // entries made elsewhere — a purchase, a batch, a dispatch — and the way to
 // change one is to correct the entry it came from.
 function BookScreen(): React.JSX.Element {
-  const [rows, setRows] = useState<Row[]>([])
+  const [tankRows, setRows] = useState<Row[]>([])
+  const [ownOnly, setOwnOnly] = useSessionState('stock:own-only', false)
+  const rows = useMemo(() => (ownOnly ? tankRows.map(ownRow) : tankRows), [tankRows, ownOnly])
   const [loading, setLoading] = useState(true)
   const [failed, setFailed] = useState('')
   const [query, setQuery] = useState('')
@@ -178,6 +182,15 @@ function BookScreen(): React.JSX.Element {
       />
       <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-4 pb-8 pt-3">
         <SearchBox value={query} onChange={setQuery} placeholder="Product or code" />
+        {(ownOnly || tankRows.some(hasMncStock)) && (
+          <div className="grid flex-none grid-cols-2 gap-1 rounded-[6px] border border-[#D6E2D6] bg-[#EAF0E9] p-1">
+            {([[false, 'All in tanks'], [true, 'Our own']] as const).map(([k, label]) => (
+              <button key={label} type="button" aria-pressed={ownOnly === k} onClick={() => setOwnOnly(k)} className={cn('h-9 rounded-[4px] text-[12.5px] font-extrabold', ownOnly === k ? 'bg-[#0B3D2E] text-white' : 'text-[#5A6B62]')}>
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
         {loading ? (
           <Loading />
         ) : failed ? (

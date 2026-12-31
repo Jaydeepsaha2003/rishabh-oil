@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
-import { ArrowRightLeft, ArrowUpRight, CheckCircle2, ChevronDown, Landmark, Link2, Loader2, Lock, Pencil, PiggyBank, Plus, RotateCcw, Search, Trash2, Unlock, Wallet, X } from 'lucide-react'
+import { ArrowRightLeft, ArrowUpRight, CheckCircle2, ChevronDown, Landmark, Link2, Loader2, Lock, Pencil, PiggyBank, Plus, RefreshCw, RotateCcw, Search, Trash2, Unlock, Wallet, X } from 'lucide-react'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { DatePicker } from '@/components/ui/date-picker'
@@ -43,6 +43,16 @@ const pillOf = (f: Row): { label: string; cls: string } =>
 const lbl = 'mb-1 block text-[10px] font-extrabold uppercase tracking-[.1em] text-[#5A6B62]'
 const inp = 'h-9 w-full rounded-[4px] border border-[#C9DCCF] bg-white px-2.5 text-[13px] font-semibold outline-none focus:border-[#0B6B45] focus:ring-2 focus:ring-[#0B6B45]/15'
 
+const canRenew = (f: Row): boolean => f.status !== 'closed' && f.days_left != null && n(f.days_left) <= 0
+
+function AutoChip({ fd }: { fd: Row }): React.JSX.Element {
+  return (
+    <span className="mt-1 block whitespace-nowrap text-[10.5px] font-bold text-[#1B4E82]" title={`Renews itself on ${formatDate(String(fd.maturity_date))} for the same days and rate`}>
+      <RefreshCw className="mr-0.5 inline h-3 w-3" /> Auto renew{fd.auto_renew === 'principal' ? ' · FD amount only' : ''}
+    </span>
+  )
+}
+
 function DaysChip({ fd }: { fd: Row }): React.JSX.Element | null {
   if (fd.status === 'closed') return null
   const d = n(fd.days_left)
@@ -61,7 +71,11 @@ export function FixedDeposits({ lcs, onCount, onOpenLc }: { lcs: Row[]; onCount?
   const [open, setOpen] = useState<Set<number>>(new Set())
   const [form, setForm] = useState<Row | null>(null)
   const [lien, setLien] = useState<Row | null>(null)
-  const [closing, setClosing] = useState<Row | null>(null)
+  const [closing, setClosing] = useState<{ fd: Row; movement?: Row } | null>(null)
+  const [renewing, setRenewing] = useState<Row | null>(null)
+  const undoMove = (f: Row, m: Row): void => {
+    if (window.confirm(`Undo this ${m.kind === 'renew' ? 'renewal' : 'release'} of ${f.fd_no}?${n(m.auto) ? ' Its auto renewal is switched off too.' : ''}`)) void act(() => window.api.fd.undo(n(m.id)), `${f.fd_no} put back`)
+  }
   const [moving, setMoving] = useState<Row | null>(null)
 
   const load = useCallback(() => {
@@ -369,6 +383,19 @@ export function FixedDeposits({ lcs, onCount, onOpenLc }: { lcs: Row[]; onCount?
                       </td>
                       <td className="px-3 py-3.5">
                         <span className={cn('whitespace-nowrap rounded-[3px] border px-2 py-0.5 text-[10.5px] font-extrabold uppercase tracking-[.04em]', pillOf(f).cls)}>{pillOf(f).label}</span>
+                        {f.auto_renew && f.status !== 'closed' && <AutoChip fd={f} />}
+                        {canRenew(f) && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setRenewing(f)
+                            }}
+                            className="mt-1.5 flex items-center gap-1 rounded-[3px] bg-[#0B3D2E] px-2 py-1 text-[11px] font-extrabold text-[#C7F03F] hover:bg-[#0F4A38]"
+                          >
+                            <RefreshCw className="h-3 w-3" /> Renew
+                          </button>
+                        )}
                       </td>
                       <td className="px-3 py-3.5 text-right" onClick={(e) => e.stopPropagation()}>
                         {/* Every action in the one menu. */}
@@ -396,7 +423,14 @@ export function FixedDeposits({ lcs, onCount, onOpenLc }: { lcs: Row[]; onCount?
                               },
                               f.status === 'closed'
                                 ? { label: 'Reopen', icon: RotateCcw, onClick: () => void act(() => window.api.fd.reopen(id), `${f.fd_no} reopened`) }
-                                : { label: n(f.days_left) > 0 ? 'Preclose / encash' : 'Close — matured', icon: CheckCircle2, onClick: () => setClosing({ id, fd_no: f.fd_no, date: todayISO(), amount: String(n(f.maturity_value)) }) },
+                                : { label: 'Release part / close', icon: CheckCircle2, onClick: () => setClosing({ fd: f }) },
+                              {
+                                label: 'Renew',
+                                icon: RefreshCw,
+                                disabled: !canRenew(f),
+                                disabledReason: f.status === 'closed' ? 'Closed' : `From its maturity day, ${formatDate(String(f.maturity_date))}`,
+                                onClick: () => setRenewing(f)
+                              },
                               {
                                 label: 'Delete',
                                 icon: Trash2,
@@ -519,6 +553,7 @@ export function FixedDeposits({ lcs, onCount, onOpenLc }: { lcs: Row[]; onCount?
                                 </table>
                               )}
                             </div>
+                            <FdHistory fd={f} onTie={(m) => setClosing({ fd: f, movement: m })} onUndo={(m) => undoMove(f, m)} />
                           </div>
                         </td>
                       </tr>
@@ -533,16 +568,8 @@ export function FixedDeposits({ lcs, onCount, onOpenLc }: { lcs: Row[]; onCount?
       {form && <FdForm init={form} lcs={lcs} onClose={() => setForm(null)} onSaved={() => { setForm(null); load() }} />}
       {lien && <LienDialog init={lien} fds={all} lcs={lcs} onClose={() => setLien(null)} onSaved={() => { setLien(null); load() }} />}
       {moving && <MoveFdDialog fd={moving} onClose={() => setMoving(null)} onMoved={() => { setMoving(null); load() }} />}
-      {closing && (
-        <CloseFdDialog
-          init={closing}
-          onClose={() => setClosing(null)}
-          onDone={(c) => {
-            setClosing(null)
-            void act(() => window.api.fd.close(n(c.id), { date: c.date, amount: n(c.amount) }), `${c.fd_no} closed`)
-          }}
-        />
-      )}
+      {closing && <FdReleaseDialog fd={closing.fd} movement={closing.movement} onClose={() => setClosing(null)} onDone={() => { setClosing(null); load() }} />}
+      {renewing && <RenewFdDialog fd={renewing} onClose={() => setRenewing(null)} onDone={() => { setRenewing(null); load() }} />}
     </div>
   )
 }
@@ -658,37 +685,404 @@ function MoveFdDialog({ fd, onClose, onMoved }: { fd: Row; onClose: () => void; 
   )
 }
 
-/** Close (encash) an FD: the date and what came back. A record only. */
-function CloseFdDialog({ init, onClose, onDone }: { init: Row; onClose: () => void; onDone: (c: Row) => void }): React.JSX.Element {
-  const [c, setC] = useState<Row>(init)
+/** The bank vouchers an FD's money can be tied to: ticked ones are what the bank credited. */
+function CreditPicker({ fdId, liens, date, movementId, picked, onPick }: { fdId: number; liens: Row[]; date: string; movementId?: number; picked: Set<number>; onPick: (ids: Set<number>, all: Row[]) => void }): React.JSX.Element {
+  const [list, setList] = useState<Row[] | null>(null)
+  const [others, setOthers] = useState(false)
+  const [q, setQ] = useState('')
+  useEffect(() => {
+    let live = true
+    window.api.fd
+      .voucherChoices({ fd_id: fdId, date, movement_id: movementId })
+      .then((r) => live && setList(r))
+      .catch((e) => {
+        if (!live) return
+        setList([])
+        toast.error(errText(e))
+      })
+    return () => {
+      live = false
+    }
+  }, [fdId, date, movementId])
+  const t = q.trim().toUpperCase().replace(/,/g, '')
+  // An entry for exactly what one LC held of this FD is almost surely that part coming back.
+  const heldFor = (e: Row): Row | undefined => (e.same_bank && n(e.principal) > 0 ? liens.find((l) => Math.abs(n(l.amount) - n(e.principal)) < 1) : undefined)
+  const shown = (list || [])
+    .filter((e) => picked.has(n(e.entry_id)) || ((others || e.is_fd) && (!t || [e.vch_no, e.bank_amount, e.bank, ...(e.against as string[])].some((x) => String(x ?? '').toUpperCase().includes(t)))))
+    .sort((a, b) => Number(!!heldFor(b)) - Number(!!heldFor(a)))
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-w-[420px] p-0">
-        <div className="bg-[#0B3D2E] px-5 py-3.5 text-white">
-          <div className="text-[9.5px] font-extrabold uppercase tracking-[.14em] text-[#C7F03F]">Fixed deposit</div>
-          <DialogTitle className="text-[16px] font-extrabold text-white">Close {String(c.fd_no)}</DialogTitle>
-        </div>
-        <div className="space-y-3 px-5 py-4">
-          <div>
-            <span className={lbl}>Closed on</span>
-            <DatePicker value={String(c.date)} onChange={(v) => v && setC((p) => ({ ...p, date: v }))} />
+    <div className="overflow-hidden rounded-[5px] border border-[#C9DCCF]">
+      <div className="flex flex-wrap items-center gap-2 border-b border-[#E4ECE3] bg-[#F7FAF6] px-3 py-2">
+        <span className="text-[10px] font-extrabold uppercase tracking-[.1em] text-[#33473E]">Bank entries already in the books</span>
+        <label className="ml-auto flex items-center gap-1.5 text-[11px] font-bold text-[#5A6B62]">
+          <input type="checkbox" checked={others} onChange={(e) => setOthers(e.target.checked)} /> show other credits
+        </label>
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search amount or voucher no" aria-label="Search bank entries" className={cn(inp, 'h-8 text-[12px]')} />
+      </div>
+      <div className="max-h-[210px] overflow-y-auto">
+        {list == null ? (
+          <div className="flex justify-center py-5">
+            <Loader2 className="h-4 w-4 animate-spin text-[#8CA396]" />
           </div>
-          <div>
-            <span className={lbl}>Amount received</span>
-            <input inputMode="decimal" value={String(c.amount)} onChange={(e) => setC((p) => ({ ...p, amount: e.target.value.replace(/[^0-9.]/g, '') }))} className={cn(inp, 'text-right tabular-nums')} />
+        ) : !shown.length ? (
+          <div className="px-3 py-4 text-[12px] font-semibold text-[#7A8C82]">No FD entry near this date. Bring in the bank statement as usual — you can save now and tie the entry later.</div>
+        ) : (
+          shown.map((e) => {
+            const id = n(e.entry_id)
+            const on = picked.has(id)
+            return (
+              <label key={id} className={cn('flex cursor-pointer items-center gap-2.5 border-b border-[#F1F5F0] px-3 py-1.5 last:border-b-0', on ? 'bg-[#E9F5EE]' : 'hover:bg-[#FAFCF9]')}>
+                <input
+                  type="checkbox"
+                  checked={on}
+                  onChange={() => {
+                    const x = new Set(picked)
+                    if (on) x.delete(id)
+                    else x.add(id)
+                    onPick(x, list)
+                  }}
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[12px] font-bold text-[#0A1F17]">
+                    {formatDate(String(e.entry_date))} · <span className="capitalize">{String(e.vch_type).toLowerCase()}</span> {String(e.vch_no || '')}
+                  </span>
+                  <span className="block truncate text-[10.5px] font-semibold text-[#7A8C82]" title={`${(e.against as string[]).join(', ')} · ${String(e.bank || '')}`}>
+                    {(e.against as string[]).join(', ')} · {String(e.bank || '')}
+                  </span>
+                </span>
+                {heldFor(e) && <span className="whitespace-nowrap rounded-[3px] bg-[#E1F0E7] px-1.5 py-0.5 text-[10px] font-extrabold text-[#0B6B45]">Held for LC {String(heldFor(e)?.lc_no || '')}</span>}
+                <span className={cn('whitespace-nowrap text-[12.5px] font-extrabold tabular-nums', n(e.bank_amount) < 0 ? 'text-[#B3261E]' : 'text-[#0B6B45]')}>
+                  {n(e.bank_amount) < 0 ? '−' : '+'}
+                  {formatINR(Math.abs(n(e.bank_amount)))}
+                </span>
+              </label>
+            )
+          })
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** Whether what the bank credited is what the FD should have given. */
+function Squared({ expected, credited, any }: { expected: number; credited: number; any: boolean }): React.JSX.Element {
+  const diff = r2(credited - expected)
+  const ok = any && Math.abs(diff) < 0.5
+  return (
+    <span className={cn('inline-flex items-center gap-1 whitespace-nowrap rounded-[3px] border px-1.5 py-0.5 text-[10.5px] font-extrabold', ok ? STATUS.active.cls : any ? STATUS.matured.cls : STATUS.maturing.cls)}>
+      {ok ? 'Squared up with bank' : any ? `Bank ${diff > 0 ? 'more' : 'less'} by ${formatINR(Math.abs(diff))}` : 'Bank entry not tied'}
+    </span>
+  )
+}
+
+const dialogTop = (small: string, title: string): React.JSX.Element => (
+  <div className="flex-none bg-[#0B3D2E] px-5 py-3.5 text-white">
+    <div className="text-[9.5px] font-extrabold uppercase tracking-[.14em] text-[#C7F03F]">{small}</div>
+    <DialogTitle className="text-[16px] font-extrabold text-white">{title}</DialogTitle>
+  </div>
+)
+const dialogBox = 'flex max-h-[94dvh] w-[96vw] max-w-[600px] flex-col gap-0 overflow-hidden p-0 [&>button]:!text-white'
+
+/**
+ * Money back from an FD: part of it (the rest carries on) or the whole (closes
+ * it), tied to the bank entries already in the books. With `movement`, only
+ * ties the entries of a release recorded earlier. Nothing is posted.
+ */
+function FdReleaseDialog({ fd, movement, onClose, onDone }: { fd: Row; movement?: Row; onClose: () => void; onDone: () => void }): React.JSX.Element {
+  // One held against LCs usually comes back LC by LC, so it opens on Part.
+  const [part, setPart] = useState((fd.liens as Row[]).length > 0)
+  const [date, setDate] = useState(() => String(movement?.move_date || (n(fd.days_left) < 0 && fd.maturity_date) || todayISO()).slice(0, 10))
+  // The day the entries are looked up around; ticking one moves the release date, not the list.
+  const [near, setNear] = useState(date)
+  const [v, setV] = useState(() => (part ? { principal: '', interest: '', tds: '' } : { principal: String(n(fd.amount)), interest: String(r2(n(fd.maturity_value) - n(fd.amount)) || ''), tds: '' }))
+  const [picked, setPicked] = useState<Set<number>>(() => new Set(((movement?.entries as Row[]) || []).map((e) => n(e.entry_id))))
+  const [bank, setBank] = useState(n(movement?.credited))
+  const liens = (fd.liens as Row[]).filter((l) => l.active)
+  const [off, setOff] = useState<Set<number>>(new Set())
+  const [busy, setBusy] = useState(false)
+  const num = (s: string): string => s.replace(/[^0-9.]/g, '')
+  const expected = movement ? n(movement.expected) : r2(n(v.principal) + n(v.interest) - n(v.tds))
+  const left = r2(n(fd.amount) - n(v.principal))
+  function pick(ids: Set<number>, all: Row[]): void {
+    setPicked(ids)
+    const on = all.filter((e) => ids.has(n(e.entry_id)))
+    const sum = (k: string): number => r2(on.reduce((t, e) => t + n(e[k]), 0))
+    setBank(sum('bank_amount'))
+    if (movement || !on.length) return
+    // The entries say what it was: fill the figures from them.
+    const p = sum('principal')
+    setDate(String((on.find((e) => n(e.principal) > 0) || on[0]).entry_date))
+    setV((x) => ({ principal: p > 0 ? String(p) : x.principal, interest: String(Math.max(0, sum('interest')) || ''), tds: String(Math.max(0, sum('tds')) || '') }))
+    if (p > 0) setPart(p < n(fd.amount) - 0.004)
+    // The bank gave back exactly what one LC held: that is the lien that came off.
+    const same = liens.filter((l) => Math.abs(n(l.amount) - p) < 1)
+    if (p > n(fd.free_amount) + 0.004 && same.length === 1) setOff(new Set([n(same[0].id)]))
+  }
+  async function save(): Promise<void> {
+    setBusy(true)
+    try {
+      if (movement) await window.api.fd.linkEntries({ movement_id: n(movement.id), entry_ids: [...picked] })
+      else await window.api.fd.release({ id: n(fd.id), date, principal: n(v.principal), interest: n(v.interest), tds: n(v.tds), entry_ids: [...picked], lien_ids: [...off] })
+      toast.success(movement ? 'Bank entries saved' : left > 0.004 ? `${formatINR(n(v.principal))} of ${fd.fd_no} released — ${formatINR(left)} carries on` : `${fd.fd_no} closed`)
+      onDone()
+    } catch (e) {
+      toast.error(errText(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Dialog open onOpenChange={(o) => !o && !busy && onClose()}>
+      <DialogContent className={dialogBox}>
+        {dialogTop('Fixed deposit', movement ? `Bank entry for ${String(fd.fd_no)}` : `Release / close ${String(fd.fd_no)}`)}
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-4">
+          {!movement && (
+            <>
+              <div className="flex flex-wrap items-end gap-3">
+                <div className="flex h-9 rounded-[4px] border border-[#C9DCCF] p-0.5">
+                  {[true, false].map((k) => (
+                    <button
+                      key={String(k)}
+                      type="button"
+                      aria-pressed={part === k}
+                      onClick={() => {
+                        setPart(k)
+                        setV((x) => ({ ...x, principal: k ? '' : String(n(fd.amount)), interest: k ? '' : String(r2(n(fd.maturity_value) - n(fd.amount)) || '') }))
+                      }}
+                      className={cn('rounded-[3px] px-3 text-[12px] font-extrabold', part === k ? 'bg-[#0B3D2E] text-white' : 'text-[#33473E] hover:bg-[#F0F8F3]')}
+                    >
+                      {k ? 'Part released' : 'Whole FD'}
+                    </button>
+                  ))}
+                </div>
+                <div className="min-w-[170px] flex-1">
+                  <span className={lbl}>Released on</span>
+                  <DatePicker value={date} onChange={(d) => { if (d) { setDate(d); setNear(d) } }} />
+                </div>
+              </div>
+            </>
+          )}
+          <CreditPicker fdId={n(fd.id)} liens={fd.liens as Row[]} date={near} movementId={n(movement?.id) || undefined} picked={picked} onPick={pick} />
+          {!movement && liens.length > 0 && (
+            <div className="overflow-hidden rounded-[5px] border border-[#C9DCCF]">
+              <div className="border-b border-[#E4ECE3] bg-[#F7FAF6] px-3 py-2 text-[10px] font-extrabold uppercase tracking-[.1em] text-[#33473E]">Held against — tick the LC whose lien the bank released</div>
+              {liens.map((l) => {
+                const id = n(l.id)
+                return (
+                  <label key={id} className={cn('flex cursor-pointer items-center gap-2.5 border-b border-[#F1F5F0] px-3 py-1.5 text-[12px] last:border-b-0', off.has(id) ? 'bg-[#E9F5EE]' : 'hover:bg-[#FAFCF9]')}>
+                    <input
+                      type="checkbox"
+                      checked={off.has(id)}
+                      onChange={() => {
+                        const x = new Set(off)
+                        if (!x.delete(id)) x.add(id)
+                        setOff(x)
+                        // No bank entry said how much: what the ticked liens held is the part that came back.
+                        if (part && !picked.size) setV((p) => ({ ...p, principal: String(r2(liens.filter((y) => x.has(n(y.id))).reduce((t, y) => t + n(y.amount), 0)) || '') }))
+                      }}
+                    />
+                    <span className="min-w-0 flex-1 truncate font-bold text-[#0A1F17]">
+                      {String(l.lc_no || `LC #${l.lc_id}`)}
+                      {l.lc_maturity && <span className="font-semibold text-[#7A8C82]"> · due {formatDate(String(l.lc_maturity))}</span>}
+                    </span>
+                    <b className="tabular-nums text-[#0A1F17]">{formatINR(n(l.amount))}</b>
+                  </label>
+                )
+              })}
+            </div>
+          )}
+          {!movement && (
+            <div className="grid grid-cols-3 gap-3">
+              {(
+                [
+                  ['principal', 'FD amount back *'],
+                  ['interest', 'Interest'],
+                  ['tds', 'TDS cut']
+                ] as const
+              ).map(([k, label]) => (
+                <label key={k}>
+                  <span className={lbl}>{label}</span>
+                  <input inputMode="decimal" readOnly={k === 'principal' && !part} value={v[k]} onChange={(e) => setV((x) => ({ ...x, [k]: num(e.target.value) }))} placeholder="0.00" className={cn(inp, 'text-right tabular-nums read-only:bg-[#F1F5EF]')} />
+                </label>
+              ))}
+            </div>
+          )}
+          <div className="space-y-1 rounded-[5px] border border-[#DCE6DC] bg-[#F7FAF6] px-3 py-2 text-[12px] font-semibold text-[#5A6B62]">
+            <div className="flex justify-between">
+              <span>Should reach the bank</span>
+              <b className="tabular-nums text-[#0A1F17]">{formatINR(expected)}</b>
+            </div>
+            <div className="flex justify-between">
+              <span>Bank entries ticked ({picked.size})</span>
+              <b className="tabular-nums text-[#0A1F17]">{formatINR(bank)}</b>
+            </div>
+            <div className="flex items-center justify-between">
+              <span>{movement ? '' : `Left in the FD: ${formatINR(Math.max(0, left))}`}</span>
+              <Squared expected={expected} credited={bank} any={picked.size > 0} />
+            </div>
           </div>
-          <div className="text-[11px] font-semibold text-[#7A8C82]">A record only — the bank receipt is booked as usual.</div>
+          <div className="text-[11px] font-semibold text-[#7A8C82]">No voucher is posted — the money is already in the books through the bank statement. This ties it to the FD.</div>
         </div>
-        <div className="flex justify-end gap-2 border-t border-[#E4ECE3] bg-[#FBFCFA] px-5 py-3">
+        <div className="flex flex-none justify-end gap-2 border-t border-[#E4ECE3] bg-[#FBFCFA] px-5 py-3">
           <button type="button" onClick={onClose} className="h-9 rounded-[5px] border border-[#C9DCCF] bg-white px-4 text-[12px] font-extrabold text-[#33473E]">
             Cancel
           </button>
-          <button type="button" data-ctrl-a onClick={() => onDone(c)} className="h-9 rounded-[5px] bg-[#0B3D2E] px-5 text-[12px] font-extrabold text-[#C7F03F] hover:bg-[#0F4A38]">
-            Close FD
+          <button
+            type="button"
+            data-ctrl-a
+            disabled={busy || (!movement && !(n(v.principal) > 0))}
+            onClick={() => void save()}
+            className="flex h-9 items-center gap-1.5 rounded-[5px] bg-[#0B3D2E] px-5 text-[12px] font-extrabold text-[#C7F03F] hover:bg-[#0F4A38] disabled:opacity-50"
+          >
+            {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />} {movement ? 'Save' : left > 0.004 ? 'Release part' : 'Close FD'}
           </button>
         </div>
       </DialogContent>
     </Dialog>
+  )
+}
+
+const plusDays = (d: string, k: number): string => {
+  const x = new Date(`${d}T00:00:00`)
+  x.setDate(x.getDate() + k)
+  return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`
+}
+const dayGap = (a: string, b: string): number => Math.round((new Date(`${b}T00:00:00`).getTime() - new Date(`${a}T00:00:00`).getTime()) / 86400000)
+
+/** Renew an FD by hand on or after its maturity day: same FD, new term. */
+function RenewFdDialog({ fd, onClose, onDone }: { fd: Row; onClose: () => void; onDone: () => void }): React.JSX.Element {
+  const start0 = String(fd.maturity_date).slice(0, 10)
+  const cumulative = fd.interest_payout !== 'payout'
+  const [f, setF] = useState<Row>(() => ({
+    fd_no: fd.fd_no,
+    amount: String(cumulative ? n(fd.maturity_value) : n(fd.amount)),
+    start_date: start0,
+    maturity_date: plusDays(start0, dayGap(String(fd.start_date).slice(0, 10), start0)),
+    interest_pct: String(n(fd.interest_pct)),
+    maturity_amount: ''
+  }))
+  const [busy, setBusy] = useState(false)
+  const set = (p: Row): void => setF((x) => ({ ...x, ...p }))
+  const num = (s: string): string => s.replace(/[^0-9.]/g, '')
+  async function save(): Promise<void> {
+    setBusy(true)
+    try {
+      await window.api.fd.renew({ ...f, id: n(fd.id) })
+      toast.success(`${f.fd_no} renewed till ${formatDate(String(f.maturity_date))}`)
+      onDone()
+    } catch (e) {
+      toast.error(errText(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Dialog open onOpenChange={(o) => !o && !busy && onClose()}>
+      <DialogContent className={dialogBox}>
+        {dialogTop('Fixed deposit', `Renew ${String(fd.fd_no)}`)}
+        <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-5 py-4">
+          <div className="rounded-[5px] border border-[#DCE6DC] bg-[#F7FAF6] px-3 py-2 text-[12px] font-semibold text-[#5A6B62]">
+            Matured {formatDate(start0)} · {formatINR(n(fd.amount))} became <b className="text-[#0A1F17]">{formatINR(n(fd.maturity_value))}</b>
+            {n(fd.maturity_amount) > 0 ? ' (bank figure)' : ' (worked out)'}
+          </div>
+          <div className="flex w-fit rounded-[4px] border border-[#C9DCCF] p-0.5">
+            {(
+              [
+                ['With interest', n(fd.maturity_value)],
+                ['FD amount only', n(fd.amount)]
+              ] as const
+            ).map(([label, amt]) => (
+              <button key={label} type="button" aria-pressed={n(f.amount) === amt} onClick={() => set({ amount: String(amt) })} className={cn('h-8 rounded-[3px] px-3 text-[12px] font-extrabold', n(f.amount) === amt ? 'bg-[#0B3D2E] text-white' : 'text-[#33473E] hover:bg-[#F0F8F3]')}>
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label>
+              <span className={lbl}>FD No</span>
+              <input value={String(f.fd_no)} onChange={(e) => set({ fd_no: e.target.value })} className={inp} />
+            </label>
+            <label>
+              <span className={lbl}>Renewed amount *</span>
+              <input inputMode="decimal" value={String(f.amount)} onChange={(e) => set({ amount: num(e.target.value) })} className={cn(inp, 'text-right tabular-nums')} />
+            </label>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div>
+              <span className={lbl}>New start date</span>
+              <DatePicker value={String(f.start_date)} min={start0} onChange={(d) => d && set({ start_date: d, maturity_date: plusDays(d, Math.max(1, dayGap(String(f.start_date), String(f.maturity_date)))) })} />
+            </div>
+            <label>
+              <span className={lbl}>Days</span>
+              <input inputMode="numeric" value={String(dayGap(String(f.start_date), String(f.maturity_date)))} onChange={(e) => n(e.target.value.replace(/\D/g, '')) > 0 && set({ maturity_date: plusDays(String(f.start_date), n(e.target.value.replace(/\D/g, ''))) })} className={cn(inp, 'text-right tabular-nums')} />
+            </label>
+            <div>
+              <span className={lbl}>New maturity date</span>
+              <DatePicker value={String(f.maturity_date)} min={String(f.start_date)} onChange={(d) => d && set({ maturity_date: d })} />
+            </div>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label>
+              <span className={lbl}>Interest %</span>
+              <input inputMode="decimal" value={String(f.interest_pct)} onChange={(e) => set({ interest_pct: num(e.target.value) })} className={cn(inp, 'text-right tabular-nums')} />
+            </label>
+            <label>
+              <span className={lbl}>Maturity value (bank)</span>
+              <input inputMode="decimal" value={String(f.maturity_amount)} onChange={(e) => set({ maturity_amount: num(e.target.value) })} placeholder="worked out if blank" className={cn(inp, 'text-right tabular-nums')} />
+            </label>
+          </div>
+          <div className="text-[11px] font-semibold text-[#7A8C82]">If the bank cut TDS, type the amount on its new receipt. Liens stay on the FD. The old term is kept in its history.</div>
+        </div>
+        <div className="flex flex-none justify-end gap-2 border-t border-[#E4ECE3] bg-[#FBFCFA] px-5 py-3">
+          <button type="button" onClick={onClose} className="h-9 rounded-[5px] border border-[#C9DCCF] bg-white px-4 text-[12px] font-extrabold text-[#33473E]">
+            Cancel
+          </button>
+          <button type="button" data-ctrl-a disabled={busy} onClick={() => void save()} className="flex h-9 items-center gap-1.5 rounded-[5px] bg-[#0B3D2E] px-5 text-[12px] font-extrabold text-[#C7F03F] hover:bg-[#0F4A38] disabled:opacity-50">
+            {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />} Renew FD
+          </button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+/** An FD's releases and renewals, each with its bank entries; the latest can be undone. */
+function FdHistory({ fd, onTie, onUndo }: { fd: Row; onTie: (m: Row) => void; onUndo: (m: Row) => void }): React.JSX.Element | null {
+  const moves = (fd.movements as Row[]) || []
+  if (!moves.length) return null
+  return (
+    <div className="overflow-hidden rounded-[6px] border border-[#DCE6DC] bg-white text-[12px] lg:col-span-2">
+      <div className="border-b border-[#EEF3EE] px-4 py-2 text-[9.5px] font-extrabold uppercase tracking-[.12em] text-[#0B3D2E]">Releases and renewals</div>
+      {moves.map((m, i) => (
+        <div key={String(m.id)} className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-[#F1F5F0] px-4 py-2 first:border-t-0">
+          <span className="w-[82px] tabular-nums text-[#5A6B62]">{formatDate(String(m.move_date))}</span>
+          <span className="w-[520px] max-w-full">
+            <b className="text-[#0A1F17]">
+              {m.kind === 'part' ? `${formatINR(n(m.principal))} released` : m.kind === 'close' ? `Closed — ${formatINR(n(m.principal))} back` : `${n(m.auto) ? 'Auto renewed' : 'Renewed'} at ${formatINR(n(m.principal))}`}
+            </b>
+            <span className="block text-[11px] font-semibold text-[#7A8C82]">
+              {m.kind === 'renew'
+                ? `was ${formatINR(n(m.before?.amount))}, ${formatDate(String(m.before?.start_date))} → ${formatDate(String(m.before?.maturity_date))} · now till ${formatDate(String(m.after?.maturity_date))} at ${n(m.after?.interest_pct)}%${n(m.expected) > 0.5 ? ` · ${formatINR(n(m.expected))} not carried over (TDS or paid out)` : ''}`
+                : `interest ${formatINR(n(m.interest))} · TDS ${formatINR(n(m.tds))} · to bank ${formatINR(n(m.expected))}`}
+              {(m.entries as Row[]).length > 0 && ` · ${(m.entries as Row[]).map((e) => `${String(e.vch_type).toLowerCase()} ${e.vch_no || ''}`.trim()).join(', ')}`}
+            </span>
+          </span>
+          {n(m.expected) > 0.5 && (
+            <>
+              {(m.kind !== 'renew' || (m.entries as Row[]).length > 0) && <Squared expected={n(m.expected)} credited={n(m.credited)} any={(m.entries as Row[]).length > 0} />}
+              <button type="button" onClick={() => onTie(m)} className="rounded-[4px] border border-[#A9C4E6] bg-white px-2 py-0.5 text-[11px] font-extrabold text-[#1B4E82] hover:bg-[#EAF1FB]">
+                {(m.entries as Row[]).length ? 'Change bank entry' : 'Tie bank entry'}
+              </button>
+            </>
+          )}
+          {i === moves.length - 1 && (
+            <button type="button" onClick={() => onUndo(m)} className="rounded-[4px] border border-[#C9DCCF] bg-white px-2 py-0.5 text-[11px] font-bold text-[#33473E] hover:bg-[#F0F8F3]">
+              Undo
+            </button>
+          )}
+        </div>
+      ))}
+    </div>
   )
 }
 
@@ -705,7 +1099,11 @@ export function FdMobile({ lcs, onData }: { lcs: Row[]; onData?: (list: Row[]) =
   const [open, setOpen] = useState<number | null>(null)
   const [form, setForm] = useState<Row | null>(null)
   const [lien, setLien] = useState<Row | null>(null)
-  const [closing, setClosing] = useState<Row | null>(null)
+  const [closing, setClosing] = useState<{ fd: Row; movement?: Row } | null>(null)
+  const [renewing, setRenewing] = useState<Row | null>(null)
+  const undoMove = (f: Row, m: Row): void => {
+    if (window.confirm(`Undo this ${m.kind === 'renew' ? 'renewal' : 'release'} of ${f.fd_no}?${n(m.auto) ? ' Its auto renewal is switched off too.' : ''}`)) void act(() => window.api.fd.undo(n(m.id)), `${f.fd_no} put back`)
+  }
   const load = useCallback(() => {
     window.api.fd
       .list()
@@ -861,6 +1259,17 @@ export function FdMobile({ lcs, onData }: { lcs: Row[]; onData?: (list: Row[]) =
                         ))}
                       </div>
                     )}
+                    {(f.movements as Row[])?.length > 0 && (
+                      <div className="mt-2.5">
+                        <FdHistory fd={f} onTie={(m) => setClosing({ fd: f, movement: m })} onUndo={(m) => undoMove(f, m)} />
+                      </div>
+                    )}
+                    {f.auto_renew && f.status !== 'closed' && <AutoChip fd={f} />}
+                    {canRenew(f) && (
+                      <button type="button" onClick={() => setRenewing(f)} className="mt-3 flex h-10 w-full items-center justify-center gap-1.5 rounded-[6px] bg-[#0B3D2E] text-[12.5px] font-extrabold text-[#C7F03F]">
+                        <RefreshCw className="h-4 w-4" /> Renew
+                      </button>
+                    )}
                     <div className="mt-3 grid grid-cols-4 gap-1.5">
                       <button
                         type="button"
@@ -882,8 +1291,8 @@ export function FdMobile({ lcs, onData }: { lcs: Row[]; onData?: (list: Row[]) =
                           <RotateCcw className="h-4 w-4" /> Reopen
                         </button>
                       ) : (
-                        <button type="button" onClick={() => setClosing({ id, fd_no: f.fd_no, date: todayISO(), amount: String(n(f.maturity_value)) })} className="flex h-10 flex-col items-center justify-center rounded-[6px] border border-[#C9DCCF] bg-white text-[10.5px] font-extrabold text-[#33473E]">
-                          <CheckCircle2 className="h-4 w-4" /> Close
+                        <button type="button" onClick={() => setClosing({ fd: f })} className="flex h-10 flex-col items-center justify-center rounded-[6px] border border-[#C9DCCF] bg-white text-[10.5px] font-extrabold text-[#33473E]">
+                          <CheckCircle2 className="h-4 w-4" /> Release
                         </button>
                       )}
                       <button
@@ -935,16 +1344,8 @@ export function FdMobile({ lcs, onData }: { lcs: Row[]; onData?: (list: Row[]) =
           }}
         />
       )}
-      {closing && (
-        <CloseFdDialog
-          init={closing}
-          onClose={() => setClosing(null)}
-          onDone={(c) => {
-            setClosing(null)
-            void act(() => window.api.fd.close(n(c.id), { date: c.date, amount: n(c.amount) }), `${c.fd_no} closed`)
-          }}
-        />
-      )}
+      {closing && <FdReleaseDialog fd={closing.fd} movement={closing.movement} onClose={() => setClosing(null)} onDone={() => { setClosing(null); load() }} />}
+      {renewing && <RenewFdDialog fd={renewing} onClose={() => setRenewing(null)} onDone={() => { setRenewing(null); load() }} />}
     </div>
   )
 }
@@ -1088,6 +1489,25 @@ function FdForm({ init, lcs, onClose, onSaved }: { init: Row; lcs: Row[]; onClos
               <span className={lbl}>Maturity value (bank)</span>
               <input inputMode="decimal" value={String(f.maturity_amount ?? '')} onChange={(e) => set({ maturity_amount: e.target.value.replace(/[^0-9.]/g, '') })} placeholder="worked out if blank" className={cn(inp, 'text-right tabular-nums')} />
             </div>
+          </div>
+          <div>
+            <span className={lbl}>On the maturity day</span>
+            <Select value={String(f.auto_renew || 'none')} onValueChange={(v) => set({ auto_renew: v === 'none' ? null : v })}>
+              <SelectTrigger className="h-9">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="none">I will renew or close it by hand</SelectItem>
+                <SelectItem value="interest">Auto renew — FD amount + interest</SelectItem>
+                <SelectItem value="principal">Auto renew — FD amount only</SelectItem>
+              </SelectContent>
+            </Select>
+            {f.auto_renew && (
+              <div className="mt-1 text-[11px] font-semibold text-[#7A8C82]">
+                It starts again on its maturity day for the same number of days at the same rate. Check the new amount and rate against the bank&apos;s receipt and correct them with Edit.
+                {String(f.maturity_date || '9999').slice(0, 10) <= todayISO() && <b className="text-[#B3261E]"> This FD has already matured, so it renews as soon as you save.</b>}
+              </div>
+            )}
           </div>
           <div>
             <span className={lbl}>Note</span>

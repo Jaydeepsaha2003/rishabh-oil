@@ -4,6 +4,7 @@ import { getActiveCompanyId } from './company'
 import { withDbTransaction } from './dbTransaction'
 import { getCurrentUser } from './currentUser'
 import { hashPassword, verifyPassword } from './auth'
+import { groupsUnder } from './ledgerGroups'
 
 // ---------------------------------------------------------------------------
 // FIXED DEPOSITS, and the LCs they secure.
@@ -61,7 +62,8 @@ async function ensureFd(): Promise<void> {
     ['interest_payout', 'TEXT'], // 'cumulative' (default) or 'payout'
     ['maturity_amount', 'REAL'], // the bank's own figure, when keyed
     ['closed_date', 'TEXT'],
-    ['closed_amount', 'REAL']
+    ['closed_amount', 'REAL'],
+    ['auto_renew', 'TEXT'] // null, 'interest' (principal + interest) or 'principal'
   ]) {
     if (!have.has(col)) await c.execute(`ALTER TABLE fixed_deposits ADD COLUMN ${col} ${type}`)
   }
@@ -74,6 +76,26 @@ async function ensureFd(): Promise<void> {
     released_date TEXT,
     note TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`)
+  // What happened to an FD in its life: a part released, the whole encashed, a
+  // renewal — and the bank vouchers each one is tied to (fd_movement_entries).
+  await c.execute(`CREATE TABLE IF NOT EXISTS fd_movements (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    fd_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    move_date TEXT NOT NULL,
+    principal REAL NOT NULL DEFAULT 0,
+    interest REAL NOT NULL DEFAULT 0,
+    tds REAL NOT NULL DEFAULT 0,
+    auto INTEGER NOT NULL DEFAULT 0,
+    before_json TEXT,
+    after_json TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`)
+  await c.execute('CREATE INDEX IF NOT EXISTS idx_fd_movements_fd ON fd_movements(fd_id)')
+  await c.execute(`CREATE TABLE IF NOT EXISTS fd_movement_entries (
+    entry_id INTEGER PRIMARY KEY,
+    movement_id INTEGER NOT NULL
   )`)
   await c.execute('CREATE INDEX IF NOT EXISTS idx_fd_liens_fd ON fd_liens(fd_id)')
   await c.execute('CREATE INDEX IF NOT EXISTS idx_fd_liens_lc ON fd_liens(lc_id)')
@@ -120,11 +142,81 @@ const LIEN_SQL = `SELECT f.*, l.id AS lc_row_id, l.lc_no, l.bank AS lc_bank, l.a
                                       WHERE p.lc_id = l.id AND p.margin_pct IS NOT NULL), 0) ELSE l.amount END, 2) AS lc_margin
                     FROM fd_liens f LEFT JOIN letters_of_credit l ON l.id = f.lc_id`
 
+const addDays = (d: string, k: number): string => {
+  const x = new Date(`${d}T00:00:00`)
+  x.setDate(x.getDate() + k)
+  return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`
+}
+const snap = (fd: Row): string =>
+  JSON.stringify({ fd_no: fd.fd_no, amount: n(fd.amount), start_date: iso(fd.start_date), maturity_date: iso(fd.maturity_date), interest_pct: n(fd.interest_pct), maturity_amount: fd.maturity_amount ?? null })
+
+/** Put the FD on its new term and keep the old one in its history. False when it was already renewed. */
+async function writeRenewal(fd: Row, next: Row, auto: boolean): Promise<boolean> {
+  const c = getClient()
+  // The old maturity in the WHERE: two people opening the page at once renew it once.
+  const r = await c.execute({
+    sql: `UPDATE fixed_deposits SET fd_no = ?, amount = ?, start_date = ?, maturity_date = ?, interest_pct = ?, maturity_amount = ?
+           WHERE id = ? AND maturity_date = ? AND closed_date IS NULL`,
+    args: [next.fd_no, next.amount, next.start_date, next.maturity_date, next.interest_pct, next.maturity_amount ?? null, n(fd.id), fd.maturity_date]
+  })
+  if (!r.rowsAffected) return false
+  await c.execute({
+    sql: `INSERT INTO fd_movements (fd_id, kind, move_date, principal, interest, auto, before_json, after_json) VALUES (?, 'renew', ?, ?, ?, ?, ?, ?)`,
+    args: [n(fd.id), next.start_date, next.amount, round2(maturityValue(fd) - n(fd.amount)), auto ? 1 : 0, snap(fd), snap(next)]
+  })
+  return true
+}
+
+// AUTO RENEWAL, only for an FD it was switched on for: on its maturity day it
+// starts again for the same number of days at the same rate. Done when the FDs
+// are read, so it needs no scheduler; terms missed meanwhile are caught up.
+async function renewDue(cid: number): Promise<void> {
+  const due = async (): Promise<Row[]> =>
+    toPlain(
+      await getClient().execute({
+        sql: `SELECT * FROM fixed_deposits WHERE company_id = ? AND active = 1 AND closed_date IS NULL
+                 AND auto_renew IN ('interest', 'principal') AND maturity_date > start_date AND maturity_date <= ?`,
+        args: [cid, todayISO()]
+      })
+    )
+  if (!(await due()).length) return
+  await withDbTransaction(async () => {
+    for (const row of await due()) {
+      let fd = row
+      while (iso(fd.maturity_date) <= todayISO()) {
+        const start = iso(fd.maturity_date)
+        const next = {
+          ...fd,
+          amount: fd.auto_renew === 'interest' ? maturityValue(fd) : n(fd.amount),
+          start_date: start,
+          maturity_date: addDays(start, daysBetween(iso(fd.start_date), start)),
+          maturity_amount: null
+        }
+        if (!(await writeRenewal(fd, next, true))) break
+        fd = next
+      }
+    }
+  })
+}
+
 /** Every FD of the company, with its liens and where it stands today. */
 export async function listFds(): Promise<Row[]> {
   await ensureFd()
-  const c = getClient()
   const cid = getActiveCompanyId()
+  await renewDue(cid)
+  const c = getClient()
+  const moves = toPlain(
+    await c.execute({ sql: 'SELECT * FROM fd_movements WHERE fd_id IN (SELECT id FROM fixed_deposits WHERE company_id = ?) ORDER BY id', args: [cid] })
+  )
+  const linked = await creditsOf(
+    toPlain(
+      await c.execute({
+        sql: `SELECT e.entry_id, e.movement_id FROM fd_movement_entries e JOIN fd_movements m ON m.id = e.movement_id
+               WHERE m.fd_id IN (SELECT id FROM fixed_deposits WHERE company_id = ?)`,
+        args: [cid]
+      })
+    )
+  )
   const fds = toPlain(await c.execute({ sql: 'SELECT * FROM fixed_deposits WHERE company_id = ? AND active = 1 ORDER BY COALESCE(maturity_date, start_date), id', args: [cid] }))
   const liens = toPlain(await c.execute({ sql: `${LIEN_SQL} WHERE f.fd_id IN (SELECT id FROM fixed_deposits WHERE company_id = ?) ORDER BY f.marked_date, f.id`, args: [cid] }))
   const today = todayISO()
@@ -140,12 +232,23 @@ export async function listFds(): Promise<Row[]> {
         return { ...l, ...st, amount: n(l.amount), over }
       })
     const held = round2(mine.filter((l) => l.active).reduce((t, l) => t + l.amount, 0))
+    const movements = moves
+      .filter((x) => n(x.fd_id) === n(fd.id))
+      .map((x) => {
+        const entries = linked.filter((e) => n(e.movement_id) === n(x.id))
+        const before = x.before_json ? JSON.parse(String(x.before_json)) : null
+        // What the bank should have credited: the money that left the FD.
+        const expected =
+          x.kind === 'renew' ? round2(Math.max(0, n(before?.amount) + n(x.interest) - n(x.principal))) : round2(n(x.principal) + n(x.interest) - n(x.tds))
+        return { ...x, before, after: x.after_json ? JSON.parse(String(x.after_json)) : null, entries, expected, credited: round2(entries.reduce((t, e) => t + n(e.bank_amount), 0)) }
+      })
     const m = iso(fd.maturity_date)
     const left = m ? daysBetween(today, m) : null
     const status = fd.closed_date ? 'closed' : left != null && left < 0 ? 'matured' : left != null && left <= 30 ? 'maturing' : 'active'
     return {
       ...fd,
       liens: mine,
+      movements,
       lien_amount: held,
       free_amount: round2(Math.max(0, n(fd.amount) - held)),
       lien_lcs: mine.filter((l) => l.active).length,
@@ -192,19 +295,20 @@ export async function saveFd(v: Row): Promise<{ id: number }> {
     round2(n(v.interest_pct)),
     v.interest_payout === 'payout' ? 'payout' : 'cumulative',
     n(v.maturity_amount) > 0 ? round2(n(v.maturity_amount)) : null,
-    v.note ? String(v.note).trim() : null
+    v.note ? String(v.note).trim() : null,
+    v.auto_renew === 'interest' || v.auto_renew === 'principal' ? v.auto_renew : null
   ]
   if (id) {
     await c.execute({
       sql: `UPDATE fixed_deposits SET fd_no = ?, bank = ?, bank_kind = ?, amount = ?, start_date = ?, maturity_date = ?, interest_pct = ?,
-                   interest_payout = ?, maturity_amount = ?, note = ? WHERE id = ? AND company_id = ?`,
+                   interest_payout = ?, maturity_amount = ?, note = ?, auto_renew = ? WHERE id = ? AND company_id = ?`,
       args: [...args, id, cid]
     })
     return { id }
   }
   const res = await c.execute({
-    sql: `INSERT INTO fixed_deposits (fd_no, bank, bank_kind, amount, start_date, maturity_date, interest_pct, interest_payout, maturity_amount, note, company_id)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    sql: `INSERT INTO fixed_deposits (fd_no, bank, bank_kind, amount, start_date, maturity_date, interest_pct, interest_payout, maturity_amount, note, auto_renew, company_id)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     args: [...args, cid]
   })
   return { id: Number(res.lastInsertRowid) }
@@ -223,10 +327,198 @@ export async function closeFd(id: number, v: { date?: string; amount?: number | 
   return { id: n(id) }
 }
 
+/** The liens a release took off go back on when it is undone. */
+async function relien(beforeJson: unknown): Promise<void> {
+  for (const id of (beforeJson ? JSON.parse(String(beforeJson)).liens : null) || [])
+    await getClient().execute({ sql: 'UPDATE fd_liens SET released_date = NULL WHERE id = ?', args: [n(id)] })
+}
+
 export async function reopenFd(id: number): Promise<{ id: number }> {
   await ensureFd()
-  await getClient().execute({ sql: 'UPDATE fixed_deposits SET closed_date = NULL, closed_amount = NULL WHERE id = ?', args: [n(id)] })
-  return { id: n(id) }
+  return withDbTransaction(async () => {
+    const c = getClient()
+    for (const m of toPlain(await c.execute({ sql: "SELECT before_json FROM fd_movements WHERE fd_id = ? AND kind = 'close'", args: [n(id)] }))) await relien(m.before_json)
+    await c.execute({ sql: "DELETE FROM fd_movement_entries WHERE movement_id IN (SELECT id FROM fd_movements WHERE fd_id = ? AND kind = 'close')", args: [n(id)] })
+    await c.execute({ sql: "DELETE FROM fd_movements WHERE fd_id = ? AND kind = 'close'", args: [n(id)] })
+    await c.execute({ sql: 'UPDATE fixed_deposits SET closed_date = NULL, closed_amount = NULL WHERE id = ?', args: [n(id)] })
+    return { id: n(id) }
+  })
+}
+
+/* -------------------------------------------------------------------------- */
+/* Money back from an FD, squared up with the bank entries already in the books */
+/* -------------------------------------------------------------------------- */
+// The bank's credit is booked from its statement (principal to the FDR ledger,
+// interest and TDS as vouchers of their own). So a release POSTS NOTHING — it is
+// tied to those vouchers. A second posting would count the money twice.
+
+/** Each voucher read as an FD credit: what reached the bank, and how much of it was principal, interest, TDS. */
+async function creditsOf(rows: Row[]): Promise<Row[]> {
+  const ids = [...new Set(rows.map((r) => n(r.entry_id)).filter(Boolean))]
+  if (!ids.length) return []
+  const banks = new Set([...(await groupsUnder('Bank Accounts')), ...(await groupsUnder('Bank OD A/c'))])
+  const lines = toPlain(
+    await getClient().execute(
+      `SELECT je.id, je.entry_date, je.vch_type, je.vch_no, a.name, a.acc_group, jl.dr, jl.cr
+         FROM journal_entries je JOIN journal_lines jl ON jl.entry_id = je.id JOIN ledger_accounts a ON a.id = jl.account_id
+        WHERE je.id IN (${ids.join(',')})`
+    )
+  )
+  const by = new Map<number, Row>()
+  for (const l of lines) {
+    const e = by.get(n(l.id)) || { entry_id: n(l.id), entry_date: iso(l.entry_date), vch_type: l.vch_type, vch_no: l.vch_no, bank: null, bank_amount: 0, principal: 0, interest: 0, tds: 0, against: [] }
+    const name = String(l.name || '')
+    const out = round2(n(l.cr) - n(l.dr))
+    // Order matters: "TDS … ON FDR INTEREST" and "INTEREST RECEIVED ON FD" name the FD too,
+    // and an FDR ledger sits in the Bank Accounts group.
+    // Loan interest paid and TDS payable are other money: only TDS receivable and interest coming in count.
+    const ofFd = /\bFDR?S?\b|FIXED DEPOSIT/i.test(name)
+    const isTds = /\bTDS\b/i.test(name)
+    const isInt = !isTds && /\bINTEREST\b/i.test(name)
+    const kind = isTds ? (ofFd || /\bREC/i.test(name) ? 'tds' : '') : isInt ? (ofFd || out > 0 ? 'interest' : '') : ofFd ? 'principal' : banks.has(String(l.acc_group || '')) ? 'bank' : ''
+    if (kind === 'bank') {
+      e.bank = e.bank || name
+      e.bank_amount = round2(e.bank_amount - out)
+    } else {
+      if (kind) e[kind] = round2(e[kind] + (kind === 'tds' ? -out : out))
+      e.against.push(name)
+    }
+    by.set(n(l.id), e)
+  }
+  return rows.map((r) => ({ ...r, ...by.get(n(r.entry_id)) })).filter((r) => r.entry_date)
+}
+
+/** Bank vouchers a release can be tied to: near its date, not tied to another FD movement. */
+export async function fdCreditChoices(v: { fd_id: number; date?: string; movement_id?: number }): Promise<Row[]> {
+  await ensureFd()
+  const cid = getActiveCompanyId()
+  const date = iso(v.date) || todayISO()
+  const fd = (await getClient().execute({ sql: 'SELECT bank FROM fixed_deposits WHERE id = ? AND company_id = ?', args: [n(v.fd_id), cid] })).rows[0] as unknown as Row | undefined
+  if (!fd) throw new Error('That FD no longer exists')
+  const ids = toPlain(
+    await getClient().execute({
+      sql: `SELECT je.id AS entry_id FROM journal_entries je
+             WHERE je.company_id = ? AND je.entry_date BETWEEN ? AND ? AND UPPER(je.vch_type) IN ('RECEIPT', 'PAYMENT', 'CONTRA', 'JOURNAL')
+               AND NOT EXISTS (SELECT 1 FROM fd_movement_entries x WHERE x.entry_id = je.id AND x.movement_id <> ?)`,
+      args: [cid, addDays(date, -60), addDays(date, 45), n(v.movement_id)]
+    })
+  )
+  const bank = String(fd.bank || '').trim().toUpperCase()
+  return (await creditsOf(ids))
+    .filter((e) => Math.abs(n(e.bank_amount)) > 0.004 && n(e.principal) >= 0)
+    // An FD's own money (principal / interest / its TDS), or any other credit — kept apart on screen.
+    .map((e) => ({ ...e, is_fd: Math.abs(n(e.principal)) + Math.abs(n(e.interest)) + Math.abs(n(e.tds)) > 0.004, same_bank: String(e.bank || '').trim().toUpperCase() === bank }) as Row)
+    .filter((e) => e.is_fd || n(e.bank_amount) > 0)
+    .sort((a, b) => Number(b.is_fd) - Number(a.is_fd) || Number(b.same_bank) - Number(a.same_bank) || String(a.entry_date).localeCompare(String(b.entry_date)) || n(a.entry_id) - n(b.entry_id))
+}
+
+async function tieEntries(movementId: number, entryIds: unknown): Promise<void> {
+  const c = getClient()
+  await c.execute({ sql: 'DELETE FROM fd_movement_entries WHERE movement_id = ?', args: [movementId] })
+  for (const e of [...new Set((Array.isArray(entryIds) ? entryIds : []).map(n).filter(Boolean))]) {
+    const own = (await c.execute({ sql: 'SELECT company_id FROM journal_entries WHERE id = ?', args: [e] })).rows[0]
+    if (!own || n(own.company_id) !== getActiveCompanyId()) throw new Error('That bank entry is not in this company')
+    if ((await c.execute({ sql: 'SELECT 1 FROM fd_movement_entries WHERE entry_id = ?', args: [e] })).rows.length) throw new Error('That bank entry is already tied to another FD release')
+    await c.execute({ sql: 'INSERT INTO fd_movement_entries (entry_id, movement_id) VALUES (?, ?)', args: [e, movementId] })
+  }
+}
+
+/** Part of an FD comes back (the rest carries on), or the whole of it — which closes it. */
+export async function releaseFd(v: { id: number; date?: string; principal: number | string; interest?: number | string; tds?: number | string; entry_ids?: number[]; lien_ids?: number[] }): Promise<{ id: number; closed: boolean }> {
+  return withDbTransaction(async () => {
+    const fd = (await listFds()).find((x) => n(x.id) === n(v.id))
+    if (!fd) throw new Error('That FD no longer exists')
+    if (fd.closed_date) throw new Error(`${fd.fd_no} is already closed`)
+    const date = iso(v.date) || todayISO()
+    const principal = round2(n(v.principal))
+    const interest = round2(n(v.interest))
+    const tds = round2(n(v.tds))
+    if (!(principal > 0)) throw new Error('Enter how much of the FD came back')
+    if (interest < 0 || tds < 0) throw new Error('Interest and TDS cannot be negative')
+    if (date > todayISO()) throw new Error('The release date cannot be in the future')
+    if (date < iso(fd.start_date)) throw new Error(`${fd.fd_no}'s present term started on ${iso(fd.start_date)} — undo its renewal first to record an earlier release`)
+    if (principal > n(fd.amount) + 0.004) throw new Error(`${fd.fd_no} holds only Rs ${n(fd.amount).toFixed(2)}`)
+    // An FD held against an LC comes back when that LC falls due: its lien goes with the money.
+    const off = (fd.liens as Row[]).filter((l) => l.active && (v.lien_ids || []).map(n).includes(n(l.id)))
+    const free = round2(n(fd.amount) - n(fd.lien_amount) + off.reduce((t, l) => t + n(l.amount), 0))
+    if (principal > free + 0.004) throw new Error(`Only Rs ${Math.max(0, free).toFixed(2)} of ${fd.fd_no} is free — tick the LC whose lien the bank released`)
+    const whole = principal >= n(fd.amount) - 0.004
+    const c = getClient()
+    for (const l of off) await c.execute({ sql: 'UPDATE fd_liens SET released_date = ? WHERE id = ?', args: [date, n(l.id)] })
+    const res = await c.execute({
+      sql: 'INSERT INTO fd_movements (fd_id, kind, move_date, principal, interest, tds, before_json) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      args: [n(fd.id), whole ? 'close' : 'part', date, principal, interest, tds, JSON.stringify({ ...JSON.parse(snap(fd)), liens: off.map((l) => n(l.id)) })]
+    })
+    await tieEntries(Number(res.lastInsertRowid), v.entry_ids)
+    if (whole) await closeFd(n(fd.id), { date, amount: round2(principal + interest - tds) })
+    // The bank's maturity figure was for the whole of it, so it no longer holds.
+    else await c.execute({ sql: 'UPDATE fixed_deposits SET amount = ?, maturity_amount = NULL WHERE id = ?', args: [round2(n(fd.amount) - principal), n(fd.id)] })
+    return { id: n(fd.id), closed: whole }
+  })
+}
+
+/** Tie (or re-tie) bank vouchers to a release recorded earlier. */
+export async function linkFdMovement(v: { movement_id: number; entry_ids: number[] }): Promise<{ id: number }> {
+  return withDbTransaction(async () => {
+    if (!(await listFds()).some((f) => (f.movements as Row[]).some((m) => n(m.id) === n(v.movement_id)))) throw new Error('That FD entry no longer exists')
+    await tieEntries(n(v.movement_id), v.entry_ids)
+    return { id: n(v.movement_id) }
+  })
+}
+
+/** Renew by hand, on or after the maturity day. Its liens stay on it. */
+export async function renewFd(v: Row): Promise<{ id: number }> {
+  return withDbTransaction(async () => {
+    const fd = (await listFds()).find((x) => n(x.id) === n(v.id))
+    if (!fd) throw new Error('That FD no longer exists')
+    if (fd.closed_date) throw new Error(`${fd.fd_no} is closed`)
+    if (iso(fd.maturity_date) > todayISO()) throw new Error(`${fd.fd_no} matures on ${iso(fd.maturity_date)} — it can be renewed from that day`)
+    const next = {
+      fd_no: String(v.fd_no || fd.fd_no).trim(),
+      amount: round2(n(v.amount)),
+      start_date: iso(v.start_date) || iso(fd.maturity_date),
+      maturity_date: iso(v.maturity_date),
+      interest_pct: round2(n(v.interest_pct)),
+      maturity_amount: n(v.maturity_amount) > 0 ? round2(n(v.maturity_amount)) : null
+    }
+    if (!(next.amount > 0)) throw new Error('Enter the renewed amount')
+    if (next.start_date < iso(fd.maturity_date)) throw new Error('The new term cannot start before the old one matured')
+    if (next.start_date > todayISO()) throw new Error('The new term cannot start in the future')
+    if (!next.maturity_date || next.maturity_date <= next.start_date) throw new Error('The new maturity must be after the start date')
+    if (next.amount < n(fd.lien_amount) - 0.004) throw new Error(`${fd.fd_no} has Rs ${n(fd.lien_amount).toFixed(2)} under lien — it cannot be renewed for less`)
+    const dup = (await getClient().execute({ sql: 'SELECT id FROM fixed_deposits WHERE company_id = ? AND active = 1 AND UPPER(TRIM(fd_no)) = UPPER(?) AND id <> ?', args: [n(fd.company_id), next.fd_no, n(fd.id)] })).rows[0]
+    if (dup) throw new Error(`FD ${next.fd_no} is already recorded`)
+    if (!(await writeRenewal(fd, next, false))) throw new Error('It was renewed just now by someone else — refresh')
+    return { id: n(fd.id) }
+  })
+}
+
+/** Take back the latest release or renewal, putting the FD as it was. */
+export async function undoFdMovement(movementId: number): Promise<{ id: number }> {
+  return withDbTransaction(async () => {
+    const fd = (await listFds()).find((f) => (f.movements as Row[]).some((m) => n(m.id) === n(movementId)))
+    if (!fd) throw new Error('That FD entry no longer exists')
+    const last = (fd.movements as Row[])[(fd.movements as Row[]).length - 1]
+    if (n(last.id) !== n(movementId)) throw new Error('Undo the later entry of this FD first')
+    if (last.kind === 'close') return reopenFd(n(fd.id))
+    if (fd.closed_date) throw new Error(`${fd.fd_no} is closed — reopen it first`)
+    const c = getClient()
+    const b = last.before as Row
+    if (last.kind === 'part') {
+      await relien(last.before_json)
+      await c.execute({ sql: 'UPDATE fixed_deposits SET amount = ?, maturity_amount = ? WHERE id = ?', args: [round2(n(fd.amount) + n(last.principal)), b.maturity_amount ?? null, n(fd.id)] })
+    } else {
+      if (n(b.amount) < n(fd.lien_amount) - 0.004) throw new Error(`${fd.fd_no} has Rs ${n(fd.lien_amount).toFixed(2)} under lien, more than it held before — release the lien first`)
+      // Auto renewal goes off with it, or the FD would renew again at once.
+      await c.execute({
+        sql: 'UPDATE fixed_deposits SET fd_no = ?, amount = ?, start_date = ?, maturity_date = ?, interest_pct = ?, maturity_amount = ?, auto_renew = NULL WHERE id = ?',
+        args: [b.fd_no, b.amount, b.start_date, b.maturity_date, b.interest_pct, b.maturity_amount ?? null, n(fd.id)]
+      })
+    }
+    await c.execute({ sql: 'DELETE FROM fd_movement_entries WHERE movement_id = ?', args: [n(movementId)] })
+    await c.execute({ sql: 'DELETE FROM fd_movements WHERE id = ?', args: [n(movementId)] })
+    return { id: n(fd.id) }
+  })
 }
 
 /**
@@ -288,6 +580,8 @@ export async function deleteFd(id: number): Promise<{ id: number }> {
     const settled = (fd.liens as Row[]).find((l) => l.repayment_id != null)
     if (settled) throw new Error(`${fd.fd_no}'s lien on ${settled.lc_no || 'an LC'} was settled by that LC's repayment / preclosure — undo that first`)
     await getClient().execute({ sql: 'DELETE FROM fd_liens WHERE fd_id = ?', args: [n(id)] })
+    await getClient().execute({ sql: 'DELETE FROM fd_movement_entries WHERE movement_id IN (SELECT id FROM fd_movements WHERE fd_id = ?)', args: [n(id)] })
+    await getClient().execute({ sql: 'DELETE FROM fd_movements WHERE fd_id = ?', args: [n(id)] })
     await getClient().execute({ sql: 'DELETE FROM fixed_deposits WHERE id = ?', args: [n(id)] })
     return { id: n(id) }
   })

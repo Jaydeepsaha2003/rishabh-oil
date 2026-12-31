@@ -721,6 +721,11 @@ export interface Api {
     pinStatus: () => Promise<{ set: boolean }>
     releaseLien: (id: number, date?: string) => Promise<{ id: number }>
     deleteLien: (id: number) => Promise<{ id: number }>
+    release: (values: Row) => Promise<{ id: number; closed: boolean }>
+    renew: (values: Row) => Promise<{ id: number }>
+    undo: (id: number) => Promise<{ id: number }>
+    linkEntries: (values: { movement_id: number; entry_ids: number[] }) => Promise<{ id: number }>
+    voucherChoices: (values: { fd_id: number; date?: string; movement_id?: number }) => Promise<Row[]>
     trimLien: (id: number) => Promise<{ id: number; amount: number }>
   }
   billDiscounting: {

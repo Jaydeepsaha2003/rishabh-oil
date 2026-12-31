@@ -3,6 +3,7 @@ import { AlertTriangle, ArrowDownLeft, ArrowUpRight, ChevronDown, ChevronRight, 
 import { Input } from '@/components/ui/input'
 import { formatDate, formatINR, formatNum } from '@/lib/format'
 import { cn } from '@/lib/utils'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useSessionState } from '@/lib/viewstate'
 import { useLiveRefresh } from '@/lib/useLiveRefresh'
 import { ExcelButton } from '@/components/ExcelButton'
@@ -79,12 +80,77 @@ function SettleBar({ row }: { row: Row }): React.JSX.Element {
           by[k] > 0 ? (
             <div
               key={k}
-              title={`${CH[k].label} ${formatINR(by[k])}`}
               style={{ width: `${Math.min(100, (by[k] / amt) * 100)}%`, background: CH[k].bar }}
             />
           ) : null
         )}
     </div>
+  )
+}
+
+// Hover on a bill's paid / settled / pending cell: every payment against it, the
+// balance left after each, and what remains — as Bill-wise shows it in a ledger.
+function PayHover({ row, children }: { row: Row; children: React.ReactElement }): React.JSX.Element {
+  let left = n(row.amount)
+  const moves = [...((row.movements as Row[]) || [])]
+    .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')))
+    .map((m) => ({ m, left: (left = Math.round((left - n(m.amount)) * 100) / 100) }))
+  const over = n(row.excess) > 0.005
+  const line = 'grid grid-cols-[84px_minmax(0,1fr)_116px_116px] items-center gap-2 px-3'
+  return (
+    <Tooltip disableHoverableContent>
+      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      <TooltipContent
+        side="top"
+        collisionPadding={8}
+        className="!max-w-[min(600px,95vw)] !rounded-[8px] !border !border-[#DCE6DC] !bg-white !p-0 !text-[#0A1F17] !shadow-[0_10px_30px_rgba(10,31,23,.18)]"
+      >
+        <div className="flex items-baseline justify-between gap-6 border-b border-[#EEF3EE] bg-[#F7FAF6] px-3 py-2">
+          <span className="text-[12.5px] font-extrabold">
+            {row.invoice_no || '—'} <span className="font-semibold text-[#5A6B62]">· {formatDate(row.invoice_date)}</span>
+          </span>
+          <span className="text-[12.5px] font-extrabold tabular-nums">Bill {formatINR(row.amount)}</span>
+        </div>
+        {moves.length === 0 ? (
+          <div className="px-3 py-2 text-[12px] text-[#5A6B62]">Nothing set against this bill yet</div>
+        ) : (
+          <div className="py-1">
+            <div className={cn(line, 'py-1 text-[9.5px] font-extrabold uppercase tracking-[.08em] text-[#5A6B62]')}>
+              <span>Date</span>
+              <span>{row.side === 'purchase' ? 'Paid by' : 'Received by'}</span>
+              <span className="text-right">Amount</span>
+              <span className="text-right">Balance</span>
+            </div>
+            {/* shortcut: 12 lines fit a hover card, the opened row lists them all. */}
+            {moves.slice(0, 12).map(({ m, left: bal }, i) => (
+              <div key={i} className={cn(line, 'py-[3px] text-[12px] tabular-nums')}>
+                <span className="text-[#5A6B62]">{formatDate(m.date)}</span>
+                <span className="flex min-w-0 items-center gap-1.5">
+                  {!m.instrument && (
+                    <span className="truncate font-semibold">
+                      <span className="capitalize">{String(m.vch_type || '').toLowerCase()}</span> {m.vch_no || ''}
+                    </span>
+                  )}
+                  <ChannelChip kind={m.channel} text={m.instrument?.ref} />
+                  {m.advance_ref ? <span className="whitespace-nowrap text-[10.5px] font-bold text-[#0B6B45]">{m.advance_ref}</span> : null}
+                </span>
+                <span className="text-right font-bold">{formatINR(m.amount)}</span>
+                <span className="text-right text-[#5A6B62]">{formatINR(bal)}</span>
+              </div>
+            ))}
+            {moves.length > 12 && <div className="px-3 py-1 text-[11px] text-[#5A6B62]">+{moves.length - 12} more — click the row to see all</div>}
+          </div>
+        )}
+        <div className="flex items-center justify-between gap-6 border-t border-[#EEF3EE] bg-[#FBFDFA] px-3 py-2 text-[12.5px]">
+          <span className="text-[#5A6B62]">
+            Settled <b className="tabular-nums text-[#0A1F17]">{formatINR(row.settled_total)}</b>
+          </span>
+          <span className={cn('font-extrabold tabular-nums', over ? 'text-[#8A5A00]' : n(row.pending) > 0.005 ? 'text-[#B3261E]' : 'text-[#0B6B45]')}>
+            {over ? `Paid over ${formatINR(row.excess)}` : n(row.pending) > 0.005 ? `Balance ${formatINR(row.pending)}` : 'Balance Nil'}
+          </span>
+        </div>
+      </TooltipContent>
+    </Tooltip>
   )
 }
 
@@ -636,24 +702,30 @@ export function TradingPayments({
                                 )}
                               </td>
                               <td className="whitespace-nowrap px-3 text-right tabular-nums font-semibold text-[#0A1F17]">{formatINR(r.amount)}</td>
-                              <td className="px-3">
-                                <SettleBar row={r} />
-                                <div className="mt-1 flex flex-wrap gap-1">
-                                  {CHANNELS.filter((c) => by[c] > 0).map((c) => (
-                                    <ChannelChip key={c} kind={c} text={formatINR(by[c])} />
-                                  ))}
-                                  {CHANNELS.every((c) => by[c] <= 0) && <span className="text-[11px] text-[#9AA89F]">Nothing paid yet</span>}
-                                </div>
-                              </td>
-                              <td className="whitespace-nowrap px-3 text-right tabular-nums text-[#33473E]">
-                                {formatINR(r.settled_total)}
-                                {n(r.excess) > 0.005 && (
-                                  <div className="text-[10.5px] font-bold text-[#8A5A00]">+{formatINR(r.excess)} over</div>
-                                )}
-                              </td>
-                              <td className={cn('whitespace-nowrap bg-[#FBFDF6] px-3 text-right font-bold tabular-nums', n(r.pending) > 0.005 ? (buy ? 'text-[#B3261E]' : 'text-[#0B6B45]') : 'text-[#9AA89F]')}>
-                                {n(r.pending) > 0.005 ? formatINR(r.pending) : '—'}
-                              </td>
+                              <PayHover row={r}>
+                                <td className="px-3">
+                                  <SettleBar row={r} />
+                                  <div className="mt-1 flex flex-wrap gap-1">
+                                    {CHANNELS.filter((c) => by[c] > 0).map((c) => (
+                                      <ChannelChip key={c} kind={c} text={formatINR(by[c])} />
+                                    ))}
+                                    {CHANNELS.every((c) => by[c] <= 0) && <span className="text-[11px] text-[#9AA89F]">Nothing paid yet</span>}
+                                  </div>
+                                </td>
+                              </PayHover>
+                              <PayHover row={r}>
+                                <td className="whitespace-nowrap px-3 text-right tabular-nums text-[#33473E]">
+                                  {formatINR(r.settled_total)}
+                                  {n(r.excess) > 0.005 && (
+                                    <div className="text-[10.5px] font-bold text-[#8A5A00]">+{formatINR(r.excess)} over</div>
+                                  )}
+                                </td>
+                              </PayHover>
+                              <PayHover row={r}>
+                                <td className={cn('whitespace-nowrap bg-[#FBFDF6] px-3 text-right font-bold tabular-nums', n(r.pending) > 0.005 ? (buy ? 'text-[#B3261E]' : 'text-[#0B6B45]') : 'text-[#9AA89F]')}>
+                                  {n(r.pending) > 0.005 ? formatINR(r.pending) : '—'}
+                                </td>
+                              </PayHover>
                               <td
                                 className={cn('whitespace-nowrap bg-[#FBFDF6] px-3 text-right font-bold tabular-nums', n(r.pending_qty) > 0.0005 ? (buy ? 'text-[#B3261E]' : 'text-[#0B6B45]') : 'text-[#9AA89F]')}
                                 title={n(r.qty) ? `${formatNum(r.qty)} ${String(r.uom || 'MT')} billed` : undefined}

@@ -112,6 +112,14 @@ export async function stockLevels(
       date: 'out_date',
       group: 'GROUP BY product_id'
     },
+    // Oil bought out of an MNC's pool. It moves no tank (see MNC_POOLED) and no
+    // figure below reads it; the register's "Our own" view shows it as a receipt.
+    mncBought: {
+      base: `SELECT oil_type_id AS pid, SUM(received_qty) AS q FROM orders o WHERE status = 'received' AND COALESCE(affects_stock, 1) = 1 AND company_id IN (${ph})
+               AND ${MNC_POOLED('o')}`,
+      date: 'order_date',
+      group: 'GROUP BY oil_type_id'
+    },
     // Recirculation is excluded from all three production sources.
     //
     // It draws nothing and makes nothing — the same oil goes in and comes
@@ -473,7 +481,27 @@ export async function stockLevels(
     return out
   }
 
+  // What the MNCs held in our tanks on the morning the register opens: every
+  // deposit so far, less what they took back and what we bought from them.
+  // One company of a shared site carries no opening, so it has none to split.
+  const mncHeld = async (): Promise<Map<number, number>> => {
+    const at = from || floor
+    if (!at || (fid && !whole)) return new Map()
+    const r = await c.execute({
+      sql: `SELECT pid, SUM(q) AS q FROM (
+              SELECT product_id AS pid, qty AS q FROM consignment_stock
+               WHERE company_id IN (${ph}) AND (COALESCE(is_opening, 0) = 1 OR deposit_date < ?)
+              UNION ALL SELECT product_id, -qty FROM consignment_outs WHERE company_id IN (${ph}) AND out_date < ?
+              UNION ALL SELECT oil_type_id, -received_qty FROM orders o
+               WHERE status = 'received' AND COALESCE(affects_stock, 1) = 1 AND company_id IN (${ph}) AND order_date < ? AND ${MNC_POOLED('o')}
+            ) GROUP BY pid`,
+      args: [...cidList, at, ...cidList, at, ...cidList, at]
+    })
+    return new Map(r.rows.map((x) => [Number(x.pid), Math.round((Number(x.q) || 0) * 1000) / 1000]))
+  }
+
   const keys = Object.keys(SOURCES) as (keyof typeof SOURCES)[]
+  const held = await mncHeld()
   const [products, brought, restated, ...maps] = await Promise.all([
     // show_in_stock is the switch on the Products page. Filtered here rather
     // than in the page, because stockLevels() is what BOTH stock sheets are
@@ -630,6 +658,8 @@ export async function stockLevels(
       sold: sld,
       mnc_in: g(period, 'mncIn'),
       mnc_out: g(period, 'mncOut'),
+      mnc_bought: g(period, 'mncBought'),
+      mnc_held_open: held.get(id) || 0,
       transferred_in: tIn,
       transferred_out: tOut,
       packed_out: packed,
@@ -901,8 +931,26 @@ export async function stockPartyBreakdown(
     for (const x of r.rows)
       ensure(Number(x.pid))[list].push({
         party: `${multi ? `${x.company || '—'} · ` : ''}${String(x.party)} (${label})`,
-        qty: Number(x.qty) || 0
+        qty: Number(x.qty) || 0,
+        mnc: true
       })
+  }
+  // What we bought out of an MNC's pool: not a receipt into the tanks, but the
+  // "Our own" view lists it as one, so it travels beside the receipts.
+  const bought = await c.execute({
+    sql: `SELECT o.oil_type_id AS pid, COALESCE(s.name, 'Unknown') AS party, co.name AS company, SUM(o.received_qty) AS qty
+            FROM orders o
+            LEFT JOIN suppliers s ON s.id = o.supplier_id
+            LEFT JOIN companies co ON co.id = o.company_id
+           WHERE o.status = 'received' AND COALESCE(o.affects_stock, 1) = 1 AND o.company_id IN (${ph}) ${recB.sql}
+             AND ${MNC_POOLED('o')}
+           GROUP BY o.oil_type_id, s.name, o.company_id
+          HAVING SUM(o.received_qty) > 0`,
+    args: [...cidList, ...recB.args]
+  })
+  for (const r of bought.rows) {
+    const e = ensure(Number(r.pid)) as Record<string, Row[]>
+    ;(e.bought ??= []).push({ party: `${multi ? `${r.company || '—'} · ` : ''}${String(r.party)} (bought from its stock with us)`, qty: Number(r.qty) || 0 })
   }
 
   // A PACKED sale of a finished good leaves from the SKU shelf, not from the
