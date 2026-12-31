@@ -14877,11 +14877,58 @@ async function fetchSaleLines(ids) {
 function saleRefKey(l) {
   return String(l.invoice_group || l.invoice_no || "").trim();
 }
+async function advancesSetOnBills(companyId) {
+  const c = getClient();
+  const [own, made] = await Promise.all([
+    c.execute({
+      sql: `SELECT ba.id, ba.amount, ba.ref_name, ba.account_id, je.order_id, je.sale_id, s.invoice_group, s.invoice_no,
+                   je.id AS eid, je.vch_type, je.vch_no, je.entry_date, jl.dr + jl.cr AS line_amount
+              FROM journal_bill_allocs ba
+              JOIN journal_lines jl ON jl.id = ba.line_id
+              JOIN journal_entries je ON je.id = jl.entry_id
+              LEFT JOIN orders o ON o.id = je.order_id
+              LEFT JOIN sales s ON s.id = je.sale_id
+             WHERE ba.method = 'agst_ref' AND je.company_id = ? AND ba.amount > 0
+               AND ((je.order_id IS NOT NULL AND UPPER(je.vch_type) LIKE 'PURCHASE%' AND jl.cr > 0
+                     AND COALESCE(ba.order_id, 0) <> je.order_id)
+                 OR (je.sale_id IS NOT NULL AND UPPER(je.vch_type) LIKE 'SALE%' AND jl.dr > 0
+                     AND COALESCE(ba.sale_invoice_group, '') <> COALESCE(s.invoice_group, s.invoice_no, '')))
+               AND TRIM(COALESCE(ba.ref_name, '')) <> ''
+               AND UPPER(TRIM(ba.ref_name)) <> UPPER(TRIM(COALESCE(o.invoice_no, s.invoice_no, '')))`,
+      args: [companyId]
+    }),
+    c.execute({
+      sql: `SELECT ba.ref_name, ba.account_id, je.id AS eid, je.vch_type, je.vch_no, je.entry_date, jl.dr + jl.cr AS line_amount
+              FROM journal_bill_allocs ba
+              JOIN journal_lines jl ON jl.id = ba.line_id
+              JOIN journal_entries je ON je.id = jl.entry_id
+             WHERE ba.method IN ('advance', 'new_ref') AND je.company_id = ?
+             ORDER BY je.id DESC`,
+      args: [companyId]
+    })
+  ]);
+  const key3 = (r) => `${n16(r.account_id)}|${String(r.ref_name || "").trim().toUpperCase()}`;
+  const maker = new Map(toPlain15(made).map((r) => [key3(r), r]));
+  return toPlain15(own).map((r) => {
+    const m = maker.get(key3(r));
+    return {
+      ...r,
+      ...m ? { eid: m.eid, vch_type: m.vch_type, vch_no: m.vch_no, entry_date: m.entry_date, line_amount: m.line_amount } : {},
+      side: n16(r.order_id) ? "dr" : "cr",
+      sale_key: n16(r.sale_id) ? saleRefKey(r) : null,
+      advance_ref: String(r.ref_name).trim()
+    };
+  });
+}
 async function saleReceiptsByKey(companyId) {
   const res = await getClient().execute({
     // A credit on the customer settles the bill; a debit against the same
     // ref (a journal raising it) adds to it — the rule bill-wise follows.
-    sql: `SELECT COALESCE(ba.sale_invoice_group, ba.ref_name) AS key,
+    // A receipt naming only the invoice number belongs to that invoice's group.
+    sql: `SELECT COALESCE(ba.sale_invoice_group,
+                          (SELECT s.invoice_group FROM sales s
+                            WHERE s.company_id = je.company_id AND s.is_trading = 1 AND s.invoice_no = ba.ref_name LIMIT 1),
+                          ba.ref_name) AS key,
                  SUM(CASE WHEN jl.dr > 0 THEN -ba.amount ELSE ba.amount END) AS amount
           FROM journal_bill_allocs ba
           JOIN journal_lines jl ON jl.id = ba.line_id
@@ -14892,6 +14939,9 @@ async function saleReceiptsByKey(companyId) {
   });
   const m = /* @__PURE__ */ new Map();
   for (const r of toPlain15(res)) m.set(String(r.key), n16(r.amount));
+  for (const r of await advancesSetOnBills(companyId)) {
+    if (r.sale_key) m.set(r.sale_key, round28((m.get(r.sale_key) ?? 0) + n16(r.amount)));
+  }
   return m;
 }
 function groupSaleParties(sLines, receiptsByKey) {
@@ -15475,6 +15525,25 @@ async function listTradingPayments() {
     const key3 = up2(a.sale_invoice_group || a.ref_name);
     if (key3) push(byKey, key3, a);
   }
+  const advByOrder = /* @__PURE__ */ new Map();
+  const advBySale = /* @__PURE__ */ new Map();
+  for (const a of await advancesSetOnBills(cid)) {
+    if (n16(a.order_id)) push(advByOrder, n16(a.order_id), a);
+    else if (a.sale_key) push(advBySale, up2(a.sale_key), a);
+  }
+  const ledgerOf = /* @__PURE__ */ new Map();
+  if (orderIds.length || saleIds.length) {
+    const lr = await c.execute({
+      sql: `SELECT je.order_id, je.sale_id, jl.account_id
+              FROM journal_entries je JOIN journal_lines jl ON jl.entry_id = je.id
+             WHERE je.company_id = ?
+               AND ((je.order_id IN (${orderIds.join(",") || "0"}) AND UPPER(je.vch_type) LIKE 'PURCHASE%' AND jl.cr > 0)
+                 OR (je.sale_id IN (${saleIds.join(",") || "0"}) AND UPPER(je.vch_type) LIKE 'SALE%' AND jl.dr > 0))
+             ORDER BY jl.dr + jl.cr`,
+      args: [cid]
+    });
+    for (const r of toPlain15(lr)) ledgerOf.set(n16(r.order_id) ? `o${n16(r.order_id)}` : `s${n16(r.sale_id)}`, n16(r.account_id));
+  }
   const redirects = /* @__PURE__ */ new Map();
   const mapRes = await c.execute({ sql: "SELECT posts_as, use_name FROM ledger_map WHERE company_id = ? OR company_id IS NULL", args: [cid] }).catch(() => null);
   for (const r of mapRes ? toPlain15(mapRes) : []) {
@@ -15545,6 +15614,7 @@ async function listTradingPayments() {
         amount: amount2,
         // Settled oldest-bill-first because it was paid with no Agst Ref.
         fifo: !!a.fifo,
+        advance_ref: a.advance_ref ?? null,
         date: a.entry_date ? String(a.entry_date).slice(0, 10) : null,
         vch_type: a.vch_type ?? null,
         vch_no: a.vch_no ?? null,
@@ -15602,7 +15672,7 @@ async function listTradingPayments() {
       take(byOrder.get(oid));
       const inv = up2(o.invoice_no);
       if (inv) for (const nm of ledgerNames(o.supplier_name)) take(byAcctRef.get(`${nm}|${inv}`));
-      const { by, movements, via } = settle(hits, "cr");
+      const { by, movements, via } = settle([...hits, ...advByOrder.get(oid) ?? []], "cr");
       const amount2 = round28(n16(o.net_amount));
       const settled = round28(by.lc + by.bd + by.bank + by.adjustment);
       const financed = [
@@ -15623,6 +15693,7 @@ async function listTradingPayments() {
         invoice_date: o.order_date ?? null,
         party_id: o.supplier_id ?? null,
         party_name: o.supplier_name ?? null,
+        ledger_id: ledgerOf.get(`o${oid}`) ?? null,
         amount: amount2,
         settled_lc: by.lc,
         settled_bd: by.bd,
@@ -15655,8 +15726,11 @@ async function listTradingPayments() {
     for (const [k, ls] of groups) saleWork.push(() => {
       const first = ls[0];
       const amount2 = round28(ls.reduce((a, l) => a + n16(l.amount) + n16(l.gst_amount) + n16(l.round_off) - n16(l.tds_amount), 0));
+      const named = Array.from(new Set(ls.map((l) => up2(l.invoice_no)).filter((x) => x && x !== up2(k)))).flatMap(
+        (x) => (byKey.get(x) ?? []).filter((a) => !a.sale_invoice_group && !n16(a.order_id))
+      );
       const { by, movements, via } = settle(
-        (byKey.get(up2(k)) ?? []).filter((a) => !claimed.has(n16(a.id))),
+        [...[...byKey.get(up2(k)) ?? [], ...named].filter((a) => !claimed.has(n16(a.id))), ...advBySale.get(up2(k)) ?? []],
         "dr"
       );
       const settled = round28(by.lc + by.bd + by.bank + by.adjustment);
@@ -15676,6 +15750,7 @@ async function listTradingPayments() {
         invoice_date: first.sale_date ?? null,
         party_id: first.customer_id ?? null,
         party_name: first.customer_name ?? null,
+        ledger_id: ledgerOf.get(`s${n16(first.id)}`) ?? null,
         amount: amount2,
         settled_lc: by.lc,
         settled_bd: by.bd,
