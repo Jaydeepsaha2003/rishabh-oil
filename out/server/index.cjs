@@ -6970,23 +6970,26 @@ async function autoAssignConsignmentLots(orderId, supplierId, productId, qty, ba
 }
 async function releaseConsignmentLots(orderId) {
   const c = getClient();
-  const slices = toPlain8(
+  const held = toPlain8(
     await c.execute({
-      sql: "SELECT id, qty, split_from FROM consignment_stock WHERE order_id = ? AND split_from IS NOT NULL",
+      sql: "SELECT id, split_from FROM consignment_stock WHERE order_id = ?",
       args: [orderId]
     })
   );
-  for (const sl of slices) {
-    const parent = await c.execute({
-      sql: "SELECT id, qty FROM consignment_stock WHERE id = ? LIMIT 1",
-      args: [n8(sl.split_from)]
+  const home = /* @__PURE__ */ new Map();
+  for (const h of held) {
+    const id = n8(h.id);
+    home.set(id, id);
+    if (!h.split_from) continue;
+    const merged = await c.execute({
+      sql: `UPDATE consignment_stock
+            SET qty = ROUND(qty + (SELECT x.qty FROM consignment_stock x WHERE x.id = ?), 3)
+            WHERE id = ? AND (order_id IS NULL OR order_id = ?)`,
+      args: [id, n8(h.split_from), orderId]
     });
-    if (!parent.rows.length) continue;
-    await c.execute({
-      sql: "UPDATE consignment_stock SET qty = ? WHERE id = ?",
-      args: [round3(n8(toPlain8(parent)[0].qty) + n8(sl.qty)), n8(sl.split_from)]
-    });
-    await c.execute({ sql: "DELETE FROM consignment_stock WHERE id = ?", args: [n8(sl.id)] });
+    if (!merged.rowsAffected) continue;
+    await c.execute({ sql: "DELETE FROM consignment_stock WHERE id = ?", args: [id] });
+    home.set(id, n8(h.split_from));
   }
   await c.execute({
     sql: `UPDATE consignment_stock
@@ -6994,6 +6997,7 @@ async function releaseConsignmentLots(orderId) {
           WHERE order_id = ?`,
     args: [orderId]
   });
+  return home;
 }
 async function unlinkConsignmentDraw(orderId) {
   const id = n8(orderId);
@@ -26302,8 +26306,9 @@ async function updateOrder(id, v) {
     const beforeRow = await getClient().execute({ sql: "SELECT * FROM orders WHERE id = ? LIMIT 1", args: [id] }).then((r) => r.rows.length ? toPlain23(r)[0] : null).catch(() => null);
     await assertPurchaseInvoiceNoFree(v, n28(cur.rows[0]?.company_id) || getActiveCompanyId(), id);
     const lotCompany = n28(cur.rows[0]?.company_id) || getActiveCompanyId();
-    const picks = toLotPicks(v.consignment_lot_ids);
-    if (wasConsignment) await releaseConsignmentLots(id);
+    const home = wasConsignment ? await releaseConsignmentLots(id) : /* @__PURE__ */ new Map();
+    const rank = (lot) => !home.has(lot) ? 2 : home.get(lot) === lot ? 0 : 1;
+    const picks = toLotPicks(v.consignment_lot_ids).sort((a, b) => rank(a.id) - rank(b.id)).map((x) => ({ ...x, id: home.get(x.id) ?? x.id })).filter((x, i, all) => all.findIndex((y) => y.id === x.id) === i);
     let drawPlan = null;
     let lotAlloc = { total: 0, lines: [], primaryBargainId: 0 };
     if (wasConsignment && picks.length) {
