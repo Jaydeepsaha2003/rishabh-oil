@@ -292,6 +292,9 @@ interface LgMemo {
   book: number
 }
 let lgMemo: LgMemo | null = null
+// The ledger's Check off ticks, kept the same way: a line opened in Sales or
+// Purchases unmounts this page, and Esc back must find the ticks still on.
+let lgCheckMemo: { ledgerId: number; ticks: Set<number> } | null = null
 
 // The round-off ledger a Payment / Receipt posts its paise to.
 const RO_ACCOUNT = 'ROUND OFF A/C'
@@ -2732,8 +2735,10 @@ export function Accounts({
   const [lgPicked, setLgPicked] = useState<Set<number>>(new Set())
   // CHECK MODE — tick rows off while going through the ledger with someone;
   // only colour, never saved, gone on Stop. Keyed by the row (one ledger line).
-  const [lgChecking, setLgChecking] = useState(false)
-  const [lgChecked, setLgChecked] = useState<Set<number>>(new Set())
+  const [lgCheckBack] = useState(() => (resume?.ledgerId != null && lgCheckMemo?.ledgerId === resume.ledgerId ? lgCheckMemo : null))
+  const [lgChecking, setLgChecking] = useState(!!lgCheckBack)
+  const [lgChecked, setLgChecked] = useState<Set<number>>(() => lgCheckBack?.ticks ?? new Set())
+  const lgCheckFor = useRef<number | null>(lgCheckBack?.ledgerId ?? null)
   // DRAG TO TICK (Check off / Select): press on a row and run down the list —
   // every row passed takes the first row's new state; the bar sums Dr, Cr, Net.
   const lgDragRef = useRef<boolean | null>(null)
@@ -2746,9 +2751,14 @@ export function Accounts({
   }, [])
   // Another ledger: the ticks were for this one, so they go.
   useEffect(() => {
+    if (lgCheckFor.current === ledgerId) return
+    lgCheckFor.current = ledgerId
     setLgChecking(false)
     setLgChecked(new Set())
   }, [ledgerId])
+  useEffect(() => {
+    lgCheckMemo = lgChecking && ledgerId != null ? { ledgerId, ticks: lgChecked } : null
+  }, [lgChecking, lgChecked, ledgerId])
   const [dbSum, setDbSum] = useState<{ top: number; left: number; width: number; maxH: number } | null>(null)
   const dbVisRef = useRef<Row[]>([])
   const dbScrollRef = useRef<HTMLDivElement>(null)
@@ -10734,6 +10744,14 @@ Delete ${doc}?`)) return
     ])
     const shown = tfCf.rows
     const sum = (arr: Row[]): number => arr.reduce((t, r) => t + n(r.amount), 0)
+    // On Rejected only the freight line is listed; its row still shows the
+    // tanker's shortage, so the totals row takes it off too.
+    const rejShort =
+      tfState === 'rejected'
+        ? [...new Set(shown.filter((r) => !isShort(r)).map(tfTankerKey))]
+            .filter((k) => !shown.some((r) => isShort(r) && tfTankerKey(r) === k))
+            .reduce((t, k) => t + (tfByTanker.get(k)?.short || 0) + (tfByTanker.get(k)?.shortGst || 0), 0)
+        : 0
     // A tanker's shortage sits on its own line under the freight, but it is the
     // same tanker: the counts are of freight lines (5 lines, 4 tankers → 4).
     const frOnly = (r: Row): boolean => String(r.entry_type) !== 'shortage_penalty'
@@ -11584,10 +11602,10 @@ Delete ${doc}?`)) return
                     {money(sum(shown.filter((r) => !isShort(r))))}
                   </span>
                   <span className="whitespace-nowrap" style={{ padding: '0 10px', textAlign: 'right', ...mono, fontSize: 12, fontWeight: 700, color: '#FFB4AB' }}>
-                    {shown.some(isShort) ? money(sum(shown.filter(isShort))) : ''}
+                    {shown.some(isShort) || rejShort ? money(sum(shown.filter(isShort)) - rejShort) : ''}
                   </span>
                   <span className="whitespace-nowrap" style={{ padding: '0 10px', textAlign: 'right', ...mono, fontSize: 13, fontWeight: 700, color: A.accent }}>
-                    {money(sum(shown))}
+                    {money(sum(shown) - rejShort)}
                   </span>
                   <span />
                   <span />
@@ -20055,6 +20073,8 @@ Delete ${doc}?`)) return
                 data-lghi={hi ? '1' : undefined}
                 onMouseDown={(e) => {
                   if (e.button !== 0) return
+                  // The row's own buttons (invoice link, arrow, hide) do not tick it.
+                  if ((e.target as HTMLElement).closest('button')) return
                   if (lgChecking) {
                     e.preventDefault()
                     const on = !lgChecked.has(Number(r.id))

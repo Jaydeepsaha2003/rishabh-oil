@@ -4231,10 +4231,13 @@ Its bank voucher is removed too.`)) return
                               that is square says so in green. */}
                           <span
                             className={cn(
-                              'mt-[3px] block w-fit rounded-[3px] border px-1.5 py-[1px] text-[11px] font-bold tabular-nums',
+                              'ml-auto mt-[3px] block w-fit rounded-[3px] border px-1.5 py-[1px] text-[11px] font-bold tabular-nums',
+                              // Green settled, amber part paid, red not touched yet.
                               dueOn(r) <= 0.004
-                                ? 'ml-auto border-[#BFE3CB] bg-[#E9F5EE] text-[#0B6B45]'
-                                : 'ml-auto border-[#CFE8D6] bg-[#EFF8F1] text-[#0B6B45]'
+                                ? 'border-[#BFE3CB] bg-[#E9F5EE] text-[#0B6B45]'
+                                : n(r.repaid_total) > 0.004
+                                  ? 'border-[#F0E4CB] bg-[#FFF4E0] text-[#8A5300]'
+                                  : 'border-[#E9A8A2] bg-[#FDECEA] font-extrabold text-[#C5221F]'
                             )}
                             title={
                               [

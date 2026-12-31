@@ -96,7 +96,7 @@ async function ensureRecoveries(): Promise<void> {
 const REJ_KEY = (a: string): string =>
   `COALESCE(NULLIF(SUBSTR(${a}.note, 1, INSTR(${a}.note, ':')), ''), COALESCE(${a}.note, ''))`
 let rejectionsReady = false
-async function ensureRejections(): Promise<void> {
+export async function ensureRejections(): Promise<void> {
   if (rejectionsReady) return
   await getClient().execute(`CREATE TABLE IF NOT EXISTS freight_rejections (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -112,7 +112,7 @@ async function ensureRejections(): Promise<void> {
   )`)
   rejectionsReady = true
 }
-const REJ_JOIN = `LEFT JOIN freight_rejections fr ON fr.company_id = l.company_id AND fr.entry_type = l.entry_type
+export const REJ_JOIN = `LEFT JOIN freight_rejections fr ON fr.company_id = l.company_id AND fr.entry_type = l.entry_type
           AND COALESCE(fr.order_id, 0) = COALESCE(l.order_id, 0) AND COALESCE(fr.sale_id, 0) = COALESCE(l.sale_id, 0)
           AND fr.note_key = ${REJ_KEY('l')}`
 
@@ -1043,6 +1043,10 @@ export async function freightBillsOf(kind: 'order' | 'sale', ids: number[]): Pro
        ${REJ_JOIN}
       WHERE l.${col} IN (${list.join(',')}) AND l.entry_type IN ('freight', 'shortage_penalty')
         AND l.waived_at IS NULL AND l.note_id IS NULL
+        -- The shortage behind a rejected freight has no bill to wait for either.
+        AND NOT (l.entry_type = 'shortage_penalty' AND l.bill_id IS NULL AND EXISTS (
+          SELECT 1 FROM freight_rejections fx WHERE fx.company_id = l.company_id AND fx.entry_type = 'freight'
+             AND (fx.sale_id = l.sale_id OR (fx.order_id = l.order_id AND fx.note_key = ${REJ_KEY('l')}))))
       GROUP BY l.bill_id, l.transporter_id, rejected
       ORDER BY l.bill_id IS NULL, b.bill_date`
   )

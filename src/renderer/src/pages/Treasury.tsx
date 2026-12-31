@@ -1512,6 +1512,25 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
   // always did; with none or several picked they fall back to the same
   // answer "all banks" has always given.
   const soleBank = activeBanks.length === 1 ? activeBanks[0] : ''
+  // A new LC belongs to the signed-in company, so only its own bank is filled in.
+  const newLcBank = banks.some((b) => String(b.id) === soleBank) ? soleBank : ''
+  // The masters hold the signed-in company's lenders only. On All companies the
+  // other companies' come off their own LCs and bills, each naming its company.
+  const lenderOptions = (own: Row[], rows: Row[], idKey: string, nameKey: string): { value: string; label: string }[] => {
+    if (!allCos) return own.map((x) => ({ value: String(x.id), label: String(x.name) }))
+    const coName = (id: unknown): string => String(coCtx.companies.find((c) => Number(c.id) === Number(id))?.name || '')
+    const out = new Map(own.map((x) => [String(x.id), `${x.name} · ${coName(coCtx.companyId)}`]))
+    for (const x of rows) {
+      const id = String(x[idKey] || '')
+      if (id && x[nameKey] && !out.has(id)) out.set(id, `${x[nameKey]} · ${coName(x.company_id)}`)
+    }
+    return Array.from(out, ([value, label]) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label))
+  }
+  // Off (or on) All companies: a lender picked there may not be in this list.
+  useEffect(() => {
+    setActiveBanks([])
+    setActiveNbfcs([])
+  }, [allCoKey])
   // Narrows the LC Facility Limit KPI (Utilised/Available) to LCs opened in
   // this window — empty means every currently-outstanding LC, unfiltered.
   const [lcKpiFrom, setLcKpiFrom] = useState('')
@@ -3240,9 +3259,7 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
                 allLabel="All my NBFCs"
                 value={activeNbfcs}
                 onApply={setActiveNbfcs}
-                options={nbfcs
-                  .filter((x) => x.active)
-                  .map((x) => ({ value: String(x.id), label: String(x.name) }))}
+                options={lenderOptions(nbfcs.filter((x) => x.active), bills, 'nbfc_id', 'nbfc_name')}
               />
             </>
           ) : (
@@ -3256,7 +3273,7 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
                 allLabel="All my banks"
                 value={activeBanks}
                 onApply={setActiveBanks}
-                options={banks.map((b) => ({ value: String(b.id), label: String(b.name) }))}
+                options={lenderOptions(banks, lcs, 'our_bank_id', 'our_bank_name')}
               />
             </>
           )}
@@ -3803,7 +3820,7 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
                               purpose: 'manufacturing',
                               workflow_status: 'in_progress',
                               stage: 'application',
-                              our_bank_id: soleBank
+                              our_bank_id: newLcBank
                             })
                           }
                         >
@@ -3843,7 +3860,7 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
                       'bg-[#1a2c56] hover:bg-[#24407e]',
                       __WEB__ && '!h-12 !gap-2.5 !rounded-[4px] !bg-[#0B3D2E] !px-5 !text-[13px] !font-extrabold !uppercase !tracking-[.04em] !text-[#C7F03F] hover:!bg-[#0F4A38]'
                     )}
-                    onClick={() => setLcForm({ open_date: todayISO(), usance_days: '', margin_pct: '', interest_pct: '', charges: '', purpose: 'manufacturing', workflow_status: 'in_progress', stage: 'application', our_bank_id: soleBank })}
+                    onClick={() => setLcForm({ open_date: todayISO(), usance_days: '', margin_pct: '', interest_pct: '', charges: '', purpose: 'manufacturing', workflow_status: 'in_progress', stage: 'application', our_bank_id: newLcBank })}
                   >
                     <Plus className="h-4 w-4" /> Open new LC
                   </Button>
@@ -4116,7 +4133,7 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
                     // the page that starts something new.
                     __WEB__ && '!h-[34px] !gap-1.5 !rounded-[3px] !bg-[#C7F03F] !px-3.5 !text-[12.5px] !font-extrabold !text-[#0B3D2E] !shadow-none hover:!bg-[#B9E62F]'
                   )}
-                  onClick={() => setLcForm({ open_date: todayISO(), usance_days: '', margin_pct: '', interest_pct: '', charges: '', purpose: 'manufacturing', workflow_status: 'in_progress', stage: 'application', our_bank_id: soleBank })}
+                  onClick={() => setLcForm({ open_date: todayISO(), usance_days: '', margin_pct: '', interest_pct: '', charges: '', purpose: 'manufacturing', workflow_status: 'in_progress', stage: 'application', our_bank_id: newLcBank })}
                 >
                   <Plus className="h-4 w-4" /> Open new LC
                 </Button>

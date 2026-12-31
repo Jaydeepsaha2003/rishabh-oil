@@ -7,6 +7,7 @@ import { setPageIntent, takePageIntent } from '@/lib/pageIntent'
 import { escMayDiscard, hasOpenOverlay } from '@/lib/escape'
 import { toast } from 'sonner'
 import {
+  Ban,
   Undo2, ArrowLeft, ArrowRight, ArrowUp, ArrowDown, ChevronsUpDown, AlertTriangle, BarChart3, Boxes, Building2, CalendarDays, CheckCircle2, ChevronDown, ChevronRight, ClipboardList, Clock, DoorOpen, Eye, MinusCircle, Package,
   BookOpen, FileText, FlaskConical, History, IndianRupee, Info, Landmark, Lock, Pencil, Plus, ScrollText, Search, Split, Trash2, Truck, type LucideIcon,
   Check, Dices, X,
@@ -9061,6 +9062,14 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
                                       <span className="h-1.5 w-1.5 rounded-full bg-[#C98A00]" /> Fr. bill pending
                                     </span>
                                   ) : null}
+                                  {!!row.freight_rejected && (
+                                    <span
+                                      className="mt-1.5 flex w-fit cursor-help items-center gap-1 whitespace-nowrap rounded-full border border-[#F0D6D4] bg-[#FDF3F2] px-2 py-[2px] text-[10px] font-extrabold uppercase tracking-[.05em] text-[#B3261E]"
+                                      title={`Transporter freight rejected in Accounting → Fr. inward working — never to be billed\nReason: ${String(row.freight_rejected)}`}
+                                    >
+                                      <Ban className="h-3 w-3" /> Fr. rejected
+                                    </span>
+                                  )}
                                   <PopoverContent align="end" className="w-64 p-3 text-[12px]">
                                     <div className="mb-1.5 border-b pb-1.5 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
                                       {cond}

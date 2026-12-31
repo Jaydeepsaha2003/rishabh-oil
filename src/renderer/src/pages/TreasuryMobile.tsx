@@ -2350,8 +2350,16 @@ function BdCard({
           <Cap>Open amount</Cap>
           <Money size={14}>{inrFull(n(b.amount))}</Money>
           <div
-            className="mt-[5px] inline-block whitespace-nowrap rounded-[2px] border px-1.5 py-[3px] text-[10px] font-bold"
-            style={{ fontFamily: MONO, background: T.greenBg, color: T.green, borderColor: T.greenRule }}
+            className="mt-[5px] inline-block whitespace-nowrap rounded-[2px] border px-1.5 py-[3px] text-[10px] font-extrabold"
+            style={{
+              fontFamily: MONO,
+              // Green settled, amber part paid, red not touched yet.
+              ...(owed <= 0.004
+                ? { background: T.greenBg, color: T.green, borderColor: T.greenRule }
+                : partPaid
+                  ? { background: T.warnBg, color: T.warnInk, borderColor: T.warnRule }
+                  : { background: T.alertBg, color: T.alert, borderColor: T.alertRule })
+            }}
             title={partPaid ? `${inrFull(n(b.repaid_total))} repaid — ${inrFull(owed)} still owed` : 'Nothing repaid yet, so the balance is the whole bill'}
           >
             {owed <= 0.004 ? 'settled' : `${inrFull(owed)} owed`}

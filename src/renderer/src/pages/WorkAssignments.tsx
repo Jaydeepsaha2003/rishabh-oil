@@ -45,6 +45,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  CircleHelp,
   CalendarClock,
   ClipboardList,
   Clock,
@@ -63,6 +64,7 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { MobileBar } from '@/components/MobileBar'
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { MODULES, MODULE_GROUP, MODULE_GROUPS } from '@/lib/modules'
 import { formatDate } from '@/lib/format'
 import { loadUser } from '@/lib/session'
@@ -519,7 +521,7 @@ function DayRequestLine({
   const state = s(r.state)
   const tone =
     state === 'approved'
-      ? { bg: '#EAF6EC', bd: '#BFE3CB', ink: '#0B6B45', word: 'open' }
+      ? { bg: '#EAF6EC', bd: '#BFE3CB', ink: '#0B6B45', word: !admin && n(r.opened_by_admin) === 1 ? 'admin asked you to fill this' : 'open' }
       : state === 'refused'
         ? { bg: '#FDF3F2', bd: '#F0D6D4', ink: '#8C2F26', word: 'not opened' }
         : { bg: '#FFFBF2', bd: '#F0DCB4', ink: '#8A5300', word: 'waiting on an admin' }
@@ -632,7 +634,7 @@ function MyWork({
       {/* Today, in one line and four figures. */}
       <div className="rounded-[5px] border border-[#DCE7DB] bg-white p-4">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <span className="text-[12.5px] font-extrabold text-[#0A1F17]">Today&rsquo;s progress</span>
+          <span className="text-[12.5px] font-extrabold text-[#0A1F17]">{closedDay ? `Progress on ${formatDate(closedDay)}` : 'Today’s progress'}</span>
           <span className="doc-ref text-[12px] font-bold text-[#5A6B62]">
             {myApproved} of {mine.length} cleared
           </span>
@@ -864,16 +866,23 @@ function ReviewBoard({
   return (
     <div className="flex flex-col gap-3">
       {(pendingDays.length > 0 || recentDays.length > 0) && (
-        <div className="overflow-hidden rounded-[5px] border border-[#DCE7DB] bg-white">
-          <div className="flex flex-wrap items-center gap-2 border-b border-b-[#E4ECE3] bg-[#F7FAF6] px-3.5 py-2.5">
+        // Shut until pressed; the header still says when somebody is waiting.
+        <details className="group overflow-hidden rounded-[5px] border border-[#DCE7DB] bg-white">
+          <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 bg-[#F7FAF6] px-3.5 py-2.5 hover:bg-[#EFF5EC] group-open:border-b group-open:border-b-[#E4ECE3] [&::-webkit-details-marker]:hidden">
             <CalendarClock className="h-4 w-4 flex-none text-[#0B6B45]" />
             <span className="min-w-0 flex-1 text-[12px] font-extrabold text-[#0A1F17]">Closed days</span>
-            <span className="doc-ref text-[10.5px] font-bold text-[#5A6B62]">
+            <span
+              className={cn(
+                'doc-ref text-[10.5px] font-bold',
+                pendingDays.length ? 'rounded-[3px] border border-[#F0DCB4] bg-[#FFF4E0] px-2 py-0.5 text-[#8A5300]' : 'text-[#5A6B62]'
+              )}
+            >
               {pendingDays.length
                 ? `${pendingDays.length} waiting on you`
                 : 'nothing waiting'}
             </span>
-          </div>
+            <ChevronDown className="h-4 w-4 flex-none text-[#5A6B62] transition-transform group-open:rotate-180" />
+          </summary>
           <div className="flex flex-col gap-1.5 p-2.5">
             {pendingDays.map((r) => (
               <DayRequestLine key={r.id} r={r} admin busy={ctx.busy} onDecide={onDecideDay} />
@@ -882,7 +891,7 @@ function ReviewBoard({
               <DayRequestLine key={r.id} r={r} admin busy={ctx.busy} />
             ))}
           </div>
-        </div>
+        </details>
       )}
       <div className={cn('grid gap-2.5', compact ? 'grid-cols-2' : 'grid-cols-4')}>
         {(
@@ -1657,13 +1666,14 @@ function AssignDialog({
 // one date, an admin's answer, and a tick that still carries the moment it was
 // really made.
 function DayRequestBox({
-  open,
+  day,
   onClose,
   busy,
   boardDate,
   onSend
 }: {
-  open: boolean
+  /** The day it opens on; empty is shut. */
+  day: string
   onClose: () => void
   busy: number
   boardDate: string
@@ -1672,12 +1682,12 @@ function DayRequestBox({
   const [date, setDate] = useState('')
   const [why, setWhy] = useState('')
   useEffect(() => {
-    if (open) {
-      setDate(dayPlus(boardDate, -1))
+    if (day) {
+      setDate(day)
       setWhy('')
     }
-  }, [open, boardDate])
-  if (!open) return null
+  }, [day])
+  if (!day) return null
   const ready = /^\d{4}-\d{2}-\d{2}$/.test(date) && date < boardDate
   return (
     <div
@@ -2800,6 +2810,138 @@ function TaskListAdmin({
 }
 
 // =================================================================== page ==
+// ==================================================================== help ==
+// How to get to a day that has gone by — the one thing on this page people had
+// to be told. The steps differ by login, and the button at the end does it.
+function WorkHelp({
+  isAdmin,
+  onClose,
+  onGo
+}: {
+  isAdmin: boolean
+  onClose: () => void
+  onGo: () => void
+}): React.JSX.Element {
+  const steps = isAdmin
+    ? [
+        ['Go to the missed day', 'Press ‹ beside the date at the top, or click the date and pick one.'],
+        ['See who missed it', 'A yellow strip names everybody who left work unticked that day.'],
+        ['Press Ask', 'Ask one person, or everybody. It opens that day for them and sends them a message.'],
+        ['Review it', 'What they tick comes to your Review board on that same date, to approve or send back.']
+      ]
+    : [
+        ['Press Previous day', 'It is beside the date at the top. Pick the day you missed and say why.'],
+        ['Wait for the admin', 'They are told at once. Your request shows on My work until it is answered.'],
+        ['Press Open that day', 'The button appears on My work once the day is open. An admin can also open a day and ask you to fill it.'],
+        ['Tick what you finished', 'Then press Back to today. A tick always shows the time you really made it.']
+      ]
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>{isAdmin ? 'Getting a missed day filled in' : 'Filling in a previous day'}</DialogTitle>
+        </DialogHeader>
+        <ol className="flex flex-col gap-3">
+          {steps.map(([title, text], i) => (
+            <li key={title} className="flex items-start gap-3">
+              <span className="doc-ref flex h-6 w-6 flex-none items-center justify-center rounded-full bg-[#0B3D2E] text-[11px] font-extrabold text-[#C7F03F]">
+                {i + 1}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[13px] font-extrabold text-[#0A1F17]">{title}</span>
+                <span className="mt-0.5 block text-[12px] font-medium leading-[1.5] text-[#5A6B62]">{text}</span>
+              </span>
+            </li>
+          ))}
+        </ol>
+        <DialogFooter>
+          <button
+            type="button"
+            onClick={onGo}
+            className="flex h-10 items-center justify-center gap-1.5 rounded-[4px] bg-[#0B3D2E] px-4 text-[12px] font-extrabold text-[#C7F03F] hover:bg-[#0A3327]"
+          >
+            <ChevronLeft className="h-4 w-4" /> {isAdmin ? 'Show me the previous day' : 'Fill in a previous day'}
+          </button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+// WHO MISSED THE PAST DAY ON SCREEN, and one press to ask them for it. The
+// same door the Cut-offs tab opens, put where the admin sees the gap.
+function MissedDay({
+  date,
+  missed,
+  openFor,
+  busy,
+  onAsk
+}: {
+  date: string
+  missed: { id: number; name: string; left: number }[]
+  /** Logins this day already stands open for. */
+  openFor: Set<number>
+  busy: number
+  onAsk: (ids: number[]) => void
+}): React.JSX.Element {
+  const toAsk = missed.filter((m) => !openFor.has(m.id))
+  if (!missed.length)
+    return (
+      <div className="mb-3 flex items-center gap-2 rounded-[5px] border border-[#BFE3CB] bg-[#EAF6EC] px-3.5 py-2.5 text-[12px] font-extrabold text-[#0B6B45]">
+        <Check className="h-4 w-4 flex-none" /> Nobody left work unticked on {formatDate(date)}
+      </div>
+    )
+  return (
+    <div className="mb-3 rounded-[5px] border border-[#F0DCB4] bg-[#FFFBF2] px-3.5 py-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <CalendarClock className="h-4 w-4 flex-none text-[#8A5300]" />
+        <span className="min-w-[180px] flex-1 text-[12px] font-extrabold text-[#0A1F17]">
+          {missed.length} {missed.length === 1 ? 'person' : 'people'} left work unticked on {formatDate(date)}
+          <span className="block text-[11px] font-medium text-[#5A6B62]">
+            Asking opens that day for them and sends them a message.
+          </span>
+        </span>
+        {toAsk.length > 1 && (
+          <button
+            type="button"
+            disabled={busy > 0}
+            onClick={() => onAsk(toAsk.map((m) => m.id))}
+            className="flex h-8 items-center gap-1.5 rounded-[3px] bg-[#0B3D2E] px-3 text-[11.5px] font-extrabold text-[#C7F03F] hover:bg-[#0A3327] disabled:opacity-40"
+          >
+            <Send className="h-3.5 w-3.5" /> Ask all {toAsk.length}
+          </button>
+        )}
+      </div>
+      <div className="mt-2.5 flex flex-wrap gap-1.5">
+        {missed.map((m) => {
+          const asked = openFor.has(m.id)
+          return (
+            <button
+              key={m.id}
+              type="button"
+              disabled={busy > 0}
+              onClick={() => onAsk([m.id])}
+              title={asked ? `Already open for ${m.name} — press to remind them` : `Open ${formatDate(date)} for ${m.name} and ask them to fill it in`}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-[3px] border px-2 py-1 text-[11.5px] font-bold disabled:opacity-40',
+                asked
+                  ? 'border-[#BFE3CB] bg-[#EAF6EC] text-[#0B6B45]'
+                  : 'border-[#C3D2C6] bg-white text-[#33473E] hover:border-[#0B3D2E]'
+              )}
+            >
+              {asked ? <Check className="h-3 w-3" /> : <Send className="h-3 w-3" />}
+              {m.name}
+              <span className="text-[10px] font-extrabold opacity-70">
+                {asked ? 'asked · remind' : m.left ? `${m.left} left` : 'no list'}
+              </span>
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
 export function WorkAssignments(): React.JSX.Element {
   const me = loadUser()
   const isAdmin = s(me?.role) === 'admin'
@@ -2829,7 +2971,8 @@ export function WorkAssignments(): React.JSX.Element {
   // The catalogue behind every board. Read only for an admin — nobody else has
   // a tab that shows it, and the server refuses to change it for anybody else.
   const [procs, setProcs] = useState<Row[]>([])
-  const [askDayOpen, setAskDayOpen] = useState(false)
+  const [askDay, setAskDay] = useState('')
+  const [helpOpen, setHelpOpen] = useState(false)
 
   // Which day's board is on screen. Empty means "today" — the server's own
   // default — so an ordinary login (who never sees the picker) always reads
@@ -3111,8 +3254,10 @@ export function WorkAssignments(): React.JSX.Element {
 
   const askForDay = (date: string, reason: string): Promise<void> =>
     act('send that request', async () => {
+      setAskDay('')
+      // Already let into it: go there instead of asking twice.
+      if (openDays.includes(date)) return setViewDate(date)
       await window.api.work.requestDay(date, myId, reason)
-      setAskDayOpen(false)
       toast.success(`Asked an admin to open ${formatDate(date)}`)
     })
   const decideDay = (id: number, approve: boolean): Promise<void> =>
@@ -3143,6 +3288,46 @@ export function WorkAssignments(): React.JSX.Element {
     })
     return done
   }
+
+  // One day back. An admin looks at any day; anybody else goes there if it is
+  // open to them, and is asked which day and why if it is not.
+  const prevDay = (): void => {
+    const d = dayPlus(boardDate, -1)
+    if (isAdmin || openDays.includes(d)) setViewDate(d)
+    else setAskDay(d)
+  }
+  const openFor = new Set(
+    dayRequests.filter((r) => s(r.state) === 'approved' && s(r.work_date) === boardDate).map((r) => n(r.user_id))
+  )
+  // Who left work unticked on the past day on screen. Somebody with daily lines
+  // but no list at all missed it too: nobody opened the app that day.
+  const hasLines = (u: Row): boolean =>
+    procs.some(
+      (p) =>
+        p.active &&
+        (!n(p.user_id) || n(p.user_id) === n(u.id)) &&
+        Array.isArray(u.grants) &&
+        u.grants.includes(s(p.scope) ? `${s(p.module)}:${s(p.scope)}` : s(p.module))
+    )
+  const missed = teamUsers
+    .filter((u) => tasks.some((t) => n(t.user_id) === n(u.id)) || hasLines(u))
+    .map((u) => ({
+      id: n(u.id),
+      name: s(u.username) || s(u.name),
+      left: tasks.filter((t) => n(t.user_id) === n(u.id) && (t.state === 'pending' || t.state === 'fixes')).length
+    }))
+    .filter((m) => m.left > 0 || !tasks.some((t) => n(t.user_id) === m.id))
+  const help = helpOpen && (
+    <WorkHelp
+      isAdmin={isAdmin}
+      onClose={() => setHelpOpen(false)}
+      onGo={() => {
+        setHelpOpen(false)
+        setTab(isAdmin ? 'review' : 'mine')
+        prevDay()
+      }}
+    />
+  )
 
   const setSiteCutoff = (at: string, day: 'same' | 'next'): Promise<void> =>
     act('change the cut-off', async () => {
@@ -3242,6 +3427,15 @@ export function WorkAssignments(): React.JSX.Element {
 
   const body = (compact: boolean): React.JSX.Element => (
     <>
+      {isAdmin && boardDate < openDay && (tab === 'review' || tab === 'team') && (
+        <MissedDay
+          date={boardDate}
+          missed={missed}
+          openFor={openFor}
+          busy={busy}
+          onAsk={(ids) => void setDayOpen(ids, boardDate, true, '')}
+        />
+      )}
       {tab === 'mine' && (
         <MyWork
           compact={compact}
@@ -3253,7 +3447,7 @@ export function WorkAssignments(): React.JSX.Element {
           myGroups={myGroups}
           onMarkRead={markRead}
           myRequests={myRequests}
-          onAsk={() => setAskDayOpen(true)}
+          onAsk={() => setAskDay(dayPlus(openDay, -1))}
           onOpenDay={(d) => setViewDate(d)}
           closedDay={closedDay}
           ctx={ctx}
@@ -3346,6 +3540,20 @@ export function WorkAssignments(): React.JSX.Element {
             ) : (
               <span className="doc-ref text-[11px] font-bold text-white/70">{formatDate(s(data?.date))}</span>
             )}
+            <button
+              type="button"
+              onClick={prevDay}
+              className="inline-flex items-center gap-0.5 rounded-full bg-white/[.14] py-[3px] pl-1 pr-2 text-[11px] font-bold text-white"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" /> Previous day
+            </button>
+            <button
+              type="button"
+              onClick={() => setHelpOpen(true)}
+              className="inline-flex items-center gap-1 rounded-full bg-[#C7F03F] px-2 py-[3px] text-[11px] font-extrabold text-[#0B3D2E]"
+            >
+              <CircleHelp className="h-3.5 w-3.5" /> Help
+            </button>
             {viewDate !== '' && (
               <button
                 type="button"
@@ -3401,6 +3609,7 @@ export function WorkAssignments(): React.JSX.Element {
             <Plus className="h-5 w-5" /> Assign
           </button>
         )}
+        {help}
         <SendBackDialog
           sendBack={sendBack}
           onClose={() => setSendBack(null)}
@@ -3410,8 +3619,8 @@ export function WorkAssignments(): React.JSX.Element {
           onConfirm={() => void confirmSendBack()}
         />
         <DayRequestBox
-          open={askDayOpen}
-          onClose={() => setAskDayOpen(false)}
+          day={askDay}
+          onClose={() => setAskDay('')}
           busy={busy}
           boardDate={openDay}
           onSend={(d, why) => askForDay(d, why)}
@@ -3493,10 +3702,26 @@ export function WorkAssignments(): React.JSX.Element {
                 )}
               </div>
             ) : (
-              <span className="doc-ref inline-flex h-9 items-center gap-1.5 rounded-[4px] border border-[#C3D2C6] bg-white px-3 text-[12px] font-bold text-[#33473E]">
-                {formatDate(s(data?.date))}
-              </span>
+              <div className="flex h-9 items-center rounded-[4px] border border-[#C3D2C6] bg-white text-[12px] font-bold text-[#33473E]">
+                <button
+                  type="button"
+                  onClick={prevDay}
+                  title="Fill in a day you missed"
+                  className="flex h-full items-center gap-1 rounded-l-[3px] border-r border-r-[#C3D2C6] pl-1.5 pr-2.5 hover:bg-[#F7FAF6]"
+                >
+                  <ChevronLeft className="h-4 w-4" /> Previous day
+                </button>
+                <span className="doc-ref px-3">{formatDate(s(data?.date))}</span>
+              </div>
             )}
+            <button
+              type="button"
+              onClick={() => setHelpOpen(true)}
+              title="How to fill in a previous day"
+              className="flex h-9 items-center gap-1.5 rounded-[4px] border border-[#C3D2C6] bg-white px-3 text-[12px] font-bold text-[#33473E] hover:bg-[#F7FAF6]"
+            >
+              <CircleHelp className="h-4 w-4 text-[#0B6B45]" /> Help
+            </button>
             {/* THE CUT-OFF LIVES ON ITS OWN TAB NOW.
                 An admin sets the site's and each login's there, so a second
                 control up here was two doors onto one setting. What is left is
@@ -3574,6 +3799,7 @@ export function WorkAssignments(): React.JSX.Element {
         </div>
       </div>
       <div className="px-5 py-4">{body(false)}</div>
+      {help}
       <SendBackDialog
         sendBack={sendBack}
         onClose={() => setSendBack(null)}
@@ -3583,8 +3809,8 @@ export function WorkAssignments(): React.JSX.Element {
         onConfirm={() => void confirmSendBack()}
       />
       <DayRequestBox
-        open={askDayOpen}
-        onClose={() => setAskDayOpen(false)}
+        day={askDay}
+        onClose={() => setAskDay('')}
         busy={busy}
         boardDate={openDay}
         onSend={(d, why) => askForDay(d, why)}

@@ -2953,6 +2953,17 @@ function SalesTab({
                             </div>
                           )
                         })()}
+                        {(() => {
+                          const why = [...new Set(inv.lines.map((l) => String(l.freight_rejected || '')).filter(Boolean))].join(', ')
+                          return why ? (
+                            <span
+                              className="mt-1.5 flex w-fit cursor-help items-center gap-1 whitespace-nowrap rounded-full border border-[#F0D6D4] bg-[#FDF3F2] px-2 py-[2px] text-[10px] font-extrabold uppercase tracking-[.05em] text-[#B3261E]"
+                              title={`Transporter freight rejected in Accounting → Fr. outward working — never to be billed\nReason: ${String(why)}`}
+                            >
+                              <Ban className="h-3 w-3" /> Fr. rejected
+                            </span>
+                          ) : null
+                        })()}
                       </TableCell>
                         </>
                       )}

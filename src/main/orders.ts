@@ -25,6 +25,7 @@ import { visibleFromFor, currentScope } from './access-gate'
 import { recordChanges, ORDER_FIELDS } from './history'
 import { assertPurchaseInvoiceNoFree } from './invoiceno'
 import { groupsUnder } from './ledgerGroups'
+import { ensureRejections, REJ_JOIN } from './transporterBilling'
 
 const STAGES = [
   'ordered',
@@ -409,6 +410,7 @@ export async function listOrders(forModule?: string, companyId?: number, company
   // already crossed the wire. A transfer purchase is the one with a sale
   // behind it, which is exactly what intercompany_sale_id records.
   const intercoOnly = (await currentScope('orders')) === 'intercompany'
+  await ensureRejections()
   const res = await getClient().execute({
     // Accounting names its own book (F3), which is not always the session's.
     args: [...(cos.length ? [] : [Number(companyId) || getActiveCompanyId()]), ...(from ? [from] : [])],
@@ -435,8 +437,11 @@ export async function listOrders(forModule?: string, companyId?: number, company
              WHERE l.order_id = o.id AND l.entry_type = 'freight') AS freight_bill_nos,
            (SELECT b.journal_entry_id FROM transporter_ledger l JOIN transporter_bills b ON b.id = l.bill_id
              WHERE l.order_id = o.id AND l.entry_type = 'freight' ORDER BY b.id LIMIT 1) AS freight_bill_je,
-           (SELECT ROUND(COALESCE(SUM(l.amount), 0), 2) FROM transporter_ledger l
-             WHERE l.order_id = o.id AND l.entry_type = 'freight' AND l.bill_id IS NULL) AS freight_unbilled,
+           (SELECT ROUND(COALESCE(SUM(l.amount), 0), 2) FROM transporter_ledger l ${REJ_JOIN}
+             WHERE l.order_id = o.id AND l.entry_type = 'freight' AND l.bill_id IS NULL AND fr.id IS NULL) AS freight_unbilled,
+           -- Rejected on Fr. inward working: the reason, which is never blank.
+           (SELECT GROUP_CONCAT(DISTINCT fr.reason) FROM transporter_ledger l ${REJ_JOIN}
+             WHERE l.order_id = o.id AND l.entry_type = 'freight' AND l.bill_id IS NULL AND fr.id IS NOT NULL) AS freight_rejected,
            (SELECT GROUP_CONCAT(pt.tanker_no, ', ') FROM ${ALLOC} a JOIN purchase_tankers pt ON pt.id = a.tanker_id WHERE a.order_id = o.id) AS tanker_nos,
            -- One key per physical tanker, for the total: a lorry on two invoices
            -- is ONE tanker — whether it is one tanker row shared through ALLOC,

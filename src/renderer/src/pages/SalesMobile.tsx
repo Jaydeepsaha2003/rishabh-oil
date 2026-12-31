@@ -1175,7 +1175,7 @@ function DetailScreen({
         <div style={{ display: 'flex', gap: 7 }}>
           {[
             { k: 'Qty', v: inv.qtyLabel },
-            { k: 'Freight', v: inv.freightTerm },
+            { k: 'Freight', v: inv.lines.some((l) => l.freight_rejected) ? `${inv.freightTerm} · Rejected` : inv.freightTerm },
             { k: 'Items', v: `${inv.itemCount} item${inv.itemCount > 1 ? 's' : ''}` }
           ].map((st) => (
             <div key={st.k} style={{ flex: 1, minWidth: 0, background: T.card, border: `1px solid ${T.border}`, borderRadius: 4, padding: '8px 9px' }}>

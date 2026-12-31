@@ -572,6 +572,18 @@ async function ensureDay(date: string): Promise<void> {
   const procs = (await listWorkProcesses()).filter((p) => p.active)
   const siteCutoff = await workCutoff()
   const siteDay = await workCutoffDay()
+  // A day nobody opened the app on has no lists at all, so a login let back
+  // into it found an empty board. Theirs is written now — only if it has none.
+  const owed = new Set(
+    (
+      await plain(
+        `SELECT r.user_id FROM work_day_requests r
+          WHERE r.work_date = ? AND r.state = 'approved'
+            AND NOT EXISTS (SELECT 1 FROM work_tasks t WHERE t.work_date = r.work_date AND t.user_id = r.user_id)`,
+        [date]
+      )
+    ).map((r) => n(r.user_id))
+  )
 
   for (const u of users) {
     // A DAY IS FINISHED WHEN ITS CUT-OFF HAS PASSED, NOT AT MIDNIGHT.
@@ -581,7 +593,7 @@ async function ensureDay(date: string): Promise<void> {
     // in under a next-day cut-off — it showed in the catalogue, it reached
     // nobody, and nothing on the screen said why. Now the question is asked
     // per login, which is the only way to ask it: the cut-off is theirs.
-    if (!dayStillOpenFor(u, date, siteCutoff, siteDay)) continue
+    if (!owed.has(n(u.id)) && !dayStillOpenFor(u, date, siteCutoff, siteDay)) continue
     const grants = grantsOf(u)
     // An admin holds every page and is the one doing the reviewing — a
     // checklist of the whole app against their own name is not a day's work,
@@ -938,7 +950,7 @@ export async function decideWorkDay(
     n(req.user_id),
     approve ? `${s(req.work_date)} is open for you` : `${s(req.work_date)} was not opened`,
     approve
-      ? 'Pick the date on your board and tick off what you finished that day.'
+      ? 'In Work assignments press "Open that day" and tick off what you finished.'
       : `${s(a.full_name) || s(a.username)} did not open it${s(note).trim() ? ` — ${s(note).trim()}` : ''}.`,
     'normal',
     `dayreq:${n(requestId)}:${state}:${Date.now()}`
@@ -1006,8 +1018,8 @@ export async function setWorkDayOpen(
       opened += 1
       await tell(
         id,
-        `${day} is open for you`,
-        `${s(a.full_name) || s(a.username)} opened it without being asked${why ? ` — ${why}` : ''}. Pick the date on your board and tick off what you finished that day.`,
+        `Please fill in your work for ${day.split('-').reverse().join('-')}`,
+        `${s(a.full_name) || s(a.username)} opened that day for you${why ? ` — ${why}` : ''}. In Work assignments press "Open that day" and tick off what you finished.`,
         'normal',
         `dayopen:${id}:${day}:${Date.now()}`
       )

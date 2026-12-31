@@ -13,6 +13,7 @@ import { assertSalesInvoiceNoFree } from './invoiceno'
 import { recordChanges, SALES_BARGAIN_FIELDS, type FieldSpec } from './history'
 import { raisePairedPurchase, removePairedPurchase, syncPairedPurchase } from './intercompany'
 import { dropSaleTdsForInvoice } from './saleTds'
+import { ensureRejections, REJ_JOIN } from './transporterBilling'
 
 // Guard: a dispatched (done) sale physically draws finished-goods stock, so the
 // available stock (excluding this sale's own effect) must cover the quantity.
@@ -562,6 +563,7 @@ export async function listSales(companyIds?: number[], forModule?: string): Prom
   // raisePairedPurchase() makes before it raises the other half, so the two
   // cannot drift apart.
   const intercoOnly = (await currentScope('sales')) === 'intercompany'
+  await ensureRejections()
   const res = await getClient().execute({
     args: vis
       ? cos.length
@@ -595,6 +597,9 @@ export async function listSales(companyIds?: number[], forModule?: string): Prom
            co.name AS company_name,
            COALESCE((SELECT SUM(cl.amount) FROM customer_ledger cl
                       WHERE cl.sale_id = s.id AND cl.entry_type = 'payment'), 0) AS received_amount,
+           -- Rejected on Fr. outward working: the reason, which is never blank.
+           (SELECT GROUP_CONCAT(DISTINCT fr.reason) FROM transporter_ledger l ${REJ_JOIN}
+             WHERE l.sale_id = s.id AND l.entry_type = 'freight' AND l.bill_id IS NULL AND fr.id IS NOT NULL) AS freight_rejected,
            -- The number the other company books THIS line under, for an
            -- inter-company transfer. It lives on the purchase this sale
            -- raised, and the form needs it back when the invoice is reopened —
