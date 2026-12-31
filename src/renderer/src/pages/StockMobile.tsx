@@ -41,7 +41,7 @@ import { SerialNo } from '@/components/SerialNo'
 import { PpBreakdown } from '@/components/PpBreakdown'
 import { cn } from '@/lib/utils'
 import { useSessionState } from '@/lib/viewstate'
-import { hasMncStock, ownRow } from '@/lib/ownStock'
+import { STOCK_VIEWS, hasMncStock, viewRow, type StockView } from '@/lib/ownStock'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Row = Record<string, any>
@@ -123,8 +123,8 @@ export function StockMobile(): React.JSX.Element {
 // change one is to correct the entry it came from.
 function BookScreen(): React.JSX.Element {
   const [tankRows, setRows] = useState<Row[]>([])
-  const [ownOnly, setOwnOnly] = useSessionState('stock:own-only', false)
-  const rows = useMemo(() => (ownOnly ? tankRows.map(ownRow) : tankRows), [tankRows, ownOnly])
+  const [stockView, setStockView] = useSessionState<StockView>('stock:owner-view', 'tank')
+  const rows = useMemo(() => tankRows.map(viewRow(stockView)), [tankRows, stockView])
   const [loading, setLoading] = useState(true)
   const [failed, setFailed] = useState('')
   const [query, setQuery] = useState('')
@@ -182,10 +182,10 @@ function BookScreen(): React.JSX.Element {
       />
       <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-4 pb-8 pt-3">
         <SearchBox value={query} onChange={setQuery} placeholder="Product or code" />
-        {(ownOnly || tankRows.some(hasMncStock)) && (
-          <div className="grid flex-none grid-cols-2 gap-1 rounded-[6px] border border-[#D6E2D6] bg-[#EAF0E9] p-1">
-            {([[false, 'All in tanks'], [true, 'Our own']] as const).map(([k, label]) => (
-              <button key={label} type="button" aria-pressed={ownOnly === k} onClick={() => setOwnOnly(k)} className={cn('h-9 rounded-[4px] text-[12.5px] font-extrabold', ownOnly === k ? 'bg-[#0B3D2E] text-white' : 'text-[#5A6B62]')}>
+        {(stockView !== 'tank' || tankRows.some(hasMncStock)) && (
+          <div className="grid flex-none grid-cols-3 gap-1 rounded-[6px] border border-[#D6E2D6] bg-[#EAF0E9] p-1">
+            {STOCK_VIEWS.map(([k, label]) => (
+              <button key={k} type="button" aria-pressed={stockView === k} onClick={() => setStockView(k)} className={cn('h-9 rounded-[4px] text-[12.5px] font-extrabold', stockView === k ? 'bg-[#0B3D2E] text-white' : 'text-[#5A6B62]')}>
                 {label}
               </button>
             ))}
@@ -251,6 +251,17 @@ function BookScreen(): React.JSX.Element {
                     </div>
                   ))}
                 </div>
+                {((r.parts || []) as Row[]).map((p) => (
+                  <div key={s(p.party)} className="border-t border-t-[#DCE7F5] bg-[#F4F8FD] px-3.5 py-2">
+                    <div className="flex items-baseline justify-between gap-2 text-[11.5px] font-bold">
+                      <span className="min-w-0 truncate text-[#1B4E82]">{s(p.party)}</span>
+                      <span className={cn('tabular-nums', n(p.stock) < -0.0005 ? 'text-[#B3261E]' : 'text-[#0A1F17]')}>{formatNum(r3(n(p.stock)))}</span>
+                    </div>
+                    <div className="mt-0.5 text-[10.5px] font-semibold tabular-nums text-[#5A6B62]">
+                      Opening {formatNum(n(p.opening))} · In {formatNum(r3(n(p.received) + n(p.produced) + n(p.transferred_in)))} · Out {formatNum(r3(n(p.consumed) + n(p.sold) + n(p.packed_out) + n(p.transferred_out)))}
+                    </div>
+                  </div>
+                ))}
                 {/* Recirculation is not production and is not in the figures
                     above; it is reported here for the same reason it is
                     reported on the desktop register. */}

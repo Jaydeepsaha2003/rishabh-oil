@@ -768,22 +768,22 @@ export function TradingChains({
       </span>
     )
   }
-  const HEAD = 'h-11 whitespace-nowrap px-3 text-[12px] font-extrabold uppercase tracking-[.07em] text-[#DCEFE4]'
+  const HEAD = 'h-9 whitespace-nowrap px-2.5 text-[10.5px] font-extrabold uppercase tracking-[.07em] text-[#DCEFE4]'
   const detail = detailId != null ? chains.find((ch) => n(ch.id) === detailId) || null : null
   return (
     <div className="space-y-3.5">
       <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
         {tiles.map((t) => (
-          <div key={t.k} className="flex items-center gap-3 rounded-[4px] border border-[#D6E2D6] bg-white px-3.5 py-3" style={{ borderTop: `3px solid ${t.accent}` }}>
-            <div className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-[3px]" style={{ background: t.bg, color: t.fg }}>
-              <t.Icon className="h-[21px] w-[21px]" />
+          <div key={t.k} className="flex items-center gap-3 rounded-[4px] border border-[#D6E2D6] bg-white px-3 py-2.5" style={{ borderTop: `3px solid ${t.accent}` }}>
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[3px]" style={{ background: t.bg, color: t.fg }}>
+              <t.Icon className="h-[17px] w-[17px]" />
             </div>
             <div className="min-w-0">
               <div className="text-[9.5px] font-extrabold uppercase tracking-[.13em] text-[#5A6B62]">{t.k}</div>
-              <div className="mt-0.5 truncate text-[19px] font-bold leading-tight tracking-[-0.035em] tabular-nums text-[#0A1F17]" title={t.v}>
+              <div className="mt-0.5 truncate text-[16px] font-bold leading-tight tracking-[-0.035em] tabular-nums text-[#0A1F17]" title={t.v}>
                 {t.v}
               </div>
-              <div className="mt-0.5 truncate text-[11.5px] font-bold text-[#5A6B62]">{t.sub}</div>
+              <div className="mt-0.5 truncate text-[10.5px] font-bold text-[#5A6B62]">{t.sub}</div>
             </div>
           </div>
         ))}
@@ -792,12 +792,12 @@ export function TradingChains({
       <div className="flex flex-wrap items-center gap-2.5 rounded-[4px] border border-[#D6E2D6] bg-white px-3 py-2.5">
         <div className="relative min-w-[240px] flex-1 sm:max-w-[420px]">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#8CA396]" />
-          <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search party, invoice no, tag or note" className="h-10 pl-9 text-[13px]" />
+          <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search party, invoice no, tag or note" className="h-9 pl-9 text-[12px]" />
         </div>
         {chainTagOptions.length > 0 && (
-          <MultiSelectFilter options={chainTagOptions} value={chainTagSel} onApply={setChainTagSel} allLabel="All tags" label="Tags" className="h-10 shrink-0" />
+          <MultiSelectFilter options={chainTagOptions} value={chainTagSel} onApply={setChainTagSel} allLabel="All tags" label="Tags" className="h-9 shrink-0" />
         )}
-        <span className="rounded-[3px] bg-[#EAF0E9] px-2 py-1 text-[11.5px] font-extrabold tabular-nums text-[#33473E]">
+        <span className="rounded-[3px] bg-[#EAF0E9] px-2 py-1 text-[10.5px] font-extrabold tabular-nums text-[#33473E]">
           {shown.length} of {chains.length}
         </span>
         <span className="hidden items-center gap-3 text-[11px] font-bold text-[#5A6B62] lg:flex">
@@ -811,7 +811,7 @@ export function TradingChains({
         <button
           type="button"
           onClick={openNew}
-          className="ml-auto flex h-10 items-center gap-1.5 rounded-[4px] bg-[#0B3D2E] px-4 text-[12.5px] font-extrabold uppercase tracking-[.03em] text-[#C7F03F] hover:bg-[#0F4A38]"
+          className="ml-auto flex h-9 items-center gap-1.5 rounded-[4px] bg-[#0B3D2E] px-3.5 text-[11.5px] font-extrabold uppercase tracking-[.03em] text-[#C7F03F] hover:bg-[#0F4A38]"
         >
           <Plus className="h-4 w-4" /> New chain
         </button>
@@ -819,7 +819,7 @@ export function TradingChains({
 
       <div className="overflow-hidden rounded-[4px] border border-[#D6E2D6] bg-white">
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[1280px] text-[13px]">
+          <table className="w-full min-w-[1080px] text-[11.5px]">
             <thead className="bg-[#0B3D2E]">
               <tr>
                 <th className={cn(HEAD, 'text-left')}>Date</th>
@@ -868,9 +868,9 @@ export function TradingChains({
                         detailId === n(ch.id) && 'bg-[#F3FBE2] hover:bg-[#F3FBE2]'
                       )}
                     >
-                      <td className="whitespace-nowrap px-3 py-3">
+                      <td className="whitespace-nowrap px-2.5 py-2">
                         <span className="inline-flex items-center gap-1.5 font-bold tabular-nums text-[#0A1F17]">
-                          <ChevronRight className="h-[18px] w-[18px] text-[#5A6B62]" />
+                          <ChevronRight className="h-4 w-4 text-[#5A6B62]" />
                           {formatDate(s(ch.chain_date))}
                         </span>
                         {((ch.tags as string[]) || []).length > 0 && (
@@ -881,20 +881,20 @@ export function TradingChains({
                           </div>
                         )}
                       </td>
-                      <td className="px-3 py-3">
-                        <span className="rounded-[2px] bg-[#EAF0E9] px-2 py-1 text-[11px] font-extrabold tracking-[.06em] text-[#33473E]">{s(ch.product_code || ch.product_name)}</span>
+                      <td className="px-2.5 py-2">
+                        <span className="rounded-[2px] bg-[#EAF0E9] px-1.5 py-0.5 text-[10px] font-extrabold tracking-[.06em] text-[#33473E]">{s(ch.product_code || ch.product_name)}</span>
                       </td>
-                      <td className="whitespace-nowrap px-3 py-3 text-right font-bold tabular-nums">
+                      <td className="whitespace-nowrap px-2.5 py-2 text-right font-bold tabular-nums">
                         {chainQty(ch) > 0 ? (
                           <>
-                            {formatNum(chainQty(ch))} <span className="text-[11px] font-semibold text-[#5A6B62]">MT</span>
+                            {formatNum(chainQty(ch))} <span className="text-[10px] font-semibold text-[#5A6B62]">MT</span>
                           </>
                         ) : (
                           '—'
                         )}
                       </td>
-                      <td className="px-3 py-3">
-                        <div className="flex flex-wrap items-center gap-1">
+                      <td className="px-2.5 py-2">
+                        <div className="flex flex-wrap items-center gap-1 [&>span]:!px-1.5 [&>span]:!py-0.5 [&>span]:!text-[11px]">
                           {legs.map((l, k) => (
                             <React.Fragment key={l.id}>
                               {k === 0 && <Party name={s(l.seller_name)} company={l.seller_kind === 'company'} />}
@@ -914,20 +914,20 @@ export function TradingChains({
                           </div>
                         )}
                       </td>
-                      <td className="px-3 py-3">
+                      <td className="px-2.5 py-2">
                         <div className="flex flex-wrap gap-1">
                           {legs.map((l) => (
                             <KindBadge key={l.id} l={l} />
                           ))}
                         </div>
                       </td>
-                      <td className="whitespace-nowrap px-3 py-3 text-right text-[13.5px] font-bold tabular-nums text-[#0B6B45]">{formatINR(chainSold(ch))}</td>
-                      <td className="whitespace-nowrap px-3 py-3 text-right text-[13.5px] font-bold tabular-nums text-[#8C2F26]">{formatINR(chainBought(ch))}</td>
-                      <td className="whitespace-nowrap bg-[#F7FBF3] px-3 py-3 text-right text-[13.5px] font-bold tabular-nums text-[#0A1F17]">{formatINR(chainValue(ch))}</td>
-                      <td className="px-3 py-3">
+                      <td className="whitespace-nowrap px-2.5 py-2 text-right text-[12px] font-bold tabular-nums text-[#0B6B45]">{formatINR(chainSold(ch))}</td>
+                      <td className="whitespace-nowrap px-2.5 py-2 text-right text-[12px] font-bold tabular-nums text-[#8C2F26]">{formatINR(chainBought(ch))}</td>
+                      <td className="whitespace-nowrap bg-[#F7FBF3] px-2.5 py-2 text-right text-[12px] font-bold tabular-nums text-[#0A1F17]">{formatINR(chainValue(ch))}</td>
+                      <td className="px-2.5 py-2 [&_span]:!text-[10.5px]">
                         <NetStrip net={(ch.net as Row[]).map((x) => [s(x.company), n(x.qty)])} />
                       </td>
-                      <td className="px-3 py-3 text-right" onClick={(e) => e.stopPropagation()}>
+                      <td className="px-2.5 py-2 text-right" onClick={(e) => e.stopPropagation()}>
                         <div className="flex justify-end">
                           <RowActions
                             actions={[

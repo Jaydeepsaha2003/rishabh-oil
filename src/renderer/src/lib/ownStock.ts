@@ -28,6 +28,35 @@ export function ownRow(r: Row): Row {
   }
 }
 
+export type StockView = 'tank' | 'own' | 'both'
+export const STOCK_VIEWS: [StockView, string, string][] = [
+  ['tank', 'All in tanks', "Everything standing in the tanks, an MNC's oil included. Buying that oil moves nothing, so it is not a receipt here."],
+  ['own', 'Our own', "Only our oil: the MNC's stock is left out, and what we bought from it is a Receipt."],
+  ['both', 'Combined', "The tank total, with our share and the MNC's share on two lines under it."]
+]
+
+/** The tank row carrying its two shares: ours, and the MNC's (what we bought leaves its share). */
+function combinedRow(r: Row): Row {
+  if (!hasMncStock(r)) return r
+  const own = ownRow(r)
+  return {
+    ...r,
+    parts: [
+      { ...own, party: 'Our own', note: n(r.mnc_bought) ? `Receipt includes ${r3(n(r.mnc_bought))} bought from the MNC's stock` : '' },
+      {
+        party: String(r.mnc_names || "MNC's oil"),
+        opening: r3(n(r.mnc_held_open)),
+        received: r3(n(r.mnc_in)),
+        sold: r3(n(r.mnc_out) + n(r.mnc_bought)),
+        stock: r3(n(r.stock) - n(own.stock)),
+        note: `${r3(n(r.mnc_out))} taken back by it · ${r3(n(r.mnc_bought))} sold to us (stayed in the tank)`
+      }
+    ]
+  }
+}
+
+export const viewRow = (view: StockView) => (view === 'own' ? ownRow : view === 'both' ? combinedRow : (r: Row): Row => r)
+
 /** The hover lists that explain an ownRow's Receipt and Dispatch. */
 export function ownBreakdown<T extends { receipt: Row[]; dispatch: Row[] }>(b: Record<number, T>): Record<number, T> {
   return Object.fromEntries(

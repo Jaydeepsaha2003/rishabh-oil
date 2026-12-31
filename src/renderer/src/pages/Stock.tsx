@@ -41,7 +41,7 @@ import { errText, formatDate, formatDateShort, formatINR, formatNum, todayISO } 
 import { cn } from '@/lib/utils'
 import { lotTint } from '@/lib/lotTint'
 import { useSessionState } from '@/lib/viewstate'
-import { hasMncStock, ownBreakdown, ownRow } from '@/lib/ownStock'
+import { STOCK_VIEWS, hasMncStock, ownBreakdown, ownRow, viewRow, type StockView } from '@/lib/ownStock'
 import { useLiveRefresh } from '@/lib/useLiveRefresh'
 import { useGlobalDateRange, globalRangeAppliesTo } from '@/lib/globalDateRange'
 import { downloadDayCloseExcel, parseDayCloseExcel } from '@/lib/dayCloseExcel'
@@ -904,6 +904,27 @@ function FactoryPicker({
   )
 }
 
+/** Under a product in the Combined view: how much of the tank is ours and how much the MNC's. */
+function ShareRows({ row, ranged }: { row: Row; ranged: boolean }): React.JSX.Element {
+  const cols = [...(ranged ? ['opening', 'opening_adj'] : []), 'received', 'produced', 'recirculated', 'consumed', 'packed_out', 'sold']
+  return (
+    <>
+      {((row.parts || []) as Row[]).map((p) => (
+        <TableRow key={p.party} title={p.note || undefined} className="!border-b-[#E4ECE3] !bg-[#F4F8FD] hover:!bg-[#F4F8FD]">
+          <TableCell className="!py-[4px] !pl-7 text-[11.5px] font-bold text-[#1B4E82]">↳ {p.party}</TableCell>
+          {cols.map((k) => (
+            <TableCell key={k} className="!py-[4px] text-right text-[12px] font-semibold tabular-nums text-[#5A6B62]">
+              {Math.abs(Number(p[k]) || 0) > 1e-9 ? formatNum(p[k]) : '—'}
+            </TableCell>
+          ))}
+          <TableCell className={cn('!py-[4px] text-right text-[12.5px] font-bold tabular-nums', Number(p.stock) < -1e-9 ? 'text-[#B3261E]' : 'text-[#0A1F17]')}>{formatNum(p.stock)}</TableCell>
+          {__WEB__ && <TableCell />}
+        </TableRow>
+      ))}
+    </>
+  )
+}
+
 function StockTable({ rows: allRows, breakdown, label = 'stock', range, onRange, companyPicker, companySplit = {}, stagePicker, companyIds = [], openingFrom = '', onOpenProduct, jumpTo, onJumped }: { rows: Row[]; breakdown: Record<number, { receipt: Row[]; dispatch: Row[]; packed: Row[]; produced: Row[]; consumed: Row[]; recirculated: Row[] }>; label?: string; range: { from: string; to: string }; onRange: (r: { from: string; to: string }) => void; companyPicker?: React.ReactNode; companySplit?: Record<number, Row[]>; stagePicker?: React.ReactNode; companyIds?: number[]; openingFrom?: string; onOpenProduct?: (id: number) => void; jumpTo?: number | null; onJumped?: () => void }): React.JSX.Element {
   const ranged = !!(range.from || range.to)
   // A product with no opening, no movement and no closing balance is just noise
@@ -1165,7 +1186,21 @@ function StockTable({ rows: allRows, breakdown, label = 'stock', range, onRange,
   const sheetRows = rows.flatMap((r) => {
     const bd = breakdown[r.id as number]
     const split = companySplit[r.id as number] || []
-    const kids = [
+    const kids: Row[] = [
+      // The Combined view's two shares: ours and the MNC's.
+      ...((r.parts || []) as Row[]).map((x) => ({
+        party: x.party,
+        flow: 'Share of the tank',
+        opening: x.opening,
+        received: x.received,
+        produced: x.produced,
+        transferred_in: x.transferred_in,
+        transferred_out: x.transferred_out,
+        consumed: x.consumed,
+        packed_out: x.packed_out,
+        sold: x.sold,
+        stock: x.stock
+      })),
       // Company rows first: whose books hold how much of this product.
       ...split.map((x) => ({
         party: String(x.company),
@@ -1457,7 +1492,8 @@ function StockTable({ rows: allRows, breakdown, label = 'stock', range, onRange,
                           const pct = inflow > 0 ? Math.max(0, Math.min(100, (closing / inflow) * 100)) : 0
                           const mark = neg ? '#B3261E' : pct < 12 && inflow > 0 ? '#C2700A' : 'transparent'
                           return (
-                            <TableRow key={r.id as number} data-book-row={Number(r.id)} className="!border-b-[#DCE7DB] !bg-transparent">
+                            <Fragment key={r.id as number}>
+                            <TableRow data-book-row={Number(r.id)} className="!border-b-[#DCE7DB] !bg-transparent">
                               <TableCell
                                 className="!py-[5px]"
                                 style={mark === 'transparent' ? undefined : { boxShadow: `inset 3px 0 0 ${mark}` }}
@@ -1624,6 +1660,8 @@ function StockTable({ rows: allRows, breakdown, label = 'stock', range, onRange,
                                 </span>
                               </TableCell>
                             </TableRow>
+                            <ShareRows row={r} ranged={ranged} />
+                            </Fragment>
                           )
                         })}
                     </Fragment>
@@ -1719,8 +1757,8 @@ function StockTable({ rows: allRows, breakdown, label = 'stock', range, onRange,
                        column washes cross-hatches the grid and both readings
                        get harder. The washes do the work the stripes were
                        doing, and they run the way the meaning does. */
+                    <Fragment key={r.id as number}>
                     <TableRow
-                      key={r.id as number}
                       className={cn(
                         'border-b',
                         i % 2 === 1 && 'bg-muted/30',
@@ -1801,6 +1839,8 @@ function StockTable({ rows: allRows, breakdown, label = 'stock', range, onRange,
                         {formatNum(r.stock)}
                       </TableCell>
                     </TableRow>
+                    <ShareRows row={r} ranged={ranged} />
+                    </Fragment>
                   ))}
                   {/* The section's own total, in the pale sage the handoff
                       gives a summary row — one step darker than the body so it
@@ -8960,7 +9000,8 @@ export function Stock({ onCompanyChange, onOpenRecord }: { onCompanyChange?: (id
   }, [])
   const [tankRows, setRows] = useState<Row[]>([])
   // Everything in the tanks, or only what is ours (an MNC's oil left out).
-  const [ownOnly, setOwnOnly] = useSessionState('stock:own-only', false)
+  const [stockView, setStockView] = useSessionState<StockView>('stock:owner-view', 'tank')
+  const ownOnly = stockView === 'own'
   const [tankBreakdown, setBreakdown] = useState<Record<number, { receipt: Row[]; dispatch: Row[]; packed: Row[]; produced: Row[]; consumed: Row[]; recirculated: Row[] }>>({})
   const [range, setRange] = useState(() => (stockIntent ? { from: String(stockIntent.from || ''), to: String(stockIntent.to || '') } : { from: '', to: '' }))
   const ranged = !!(range.from || range.to)
@@ -9015,7 +9056,7 @@ export function Stock({ onCompanyChange, onOpenRecord }: { onCompanyChange?: (id
   // Per-company rows under each product when more than one company is in view,
   // so the register (and its Excel) says whose stock is whose.
   const [tankSplit, setCompanySplit] = useState<Record<number, Row[]>>({})
-  const rows = useMemo(() => (ownOnly ? tankRows.map(ownRow) : tankRows), [tankRows, ownOnly])
+  const rows = useMemo(() => tankRows.map(viewRow(stockView)), [tankRows, stockView])
   const breakdown = useMemo(() => (ownOnly ? ownBreakdown(tankBreakdown) : tankBreakdown), [tankBreakdown, ownOnly])
   const companySplit = useMemo(
     () => (ownOnly ? Object.fromEntries(Object.entries(tankSplit).map(([k, l]) => [k, l.map(ownRow)])) : tankSplit),
@@ -9081,10 +9122,10 @@ export function Stock({ onCompanyChange, onOpenRecord }: { onCompanyChange?: (id
         onChange={setCids}
         factoryName={factoryName}
       />
-      {(ownOnly || tankRows.some(hasMncStock)) && (
+      {(stockView !== 'tank' || tankRows.some(hasMncStock)) && (
         <div className="inline-flex h-9 shrink-0 gap-[3px] rounded-[4px] border border-[#DCE7DB] bg-[#EAF0E9] p-[3px]">
-          {([[false, 'All in tanks', "Everything standing in the tanks, an MNC's oil included. Buying that oil moves nothing, so it is not a receipt here."], [true, 'Our own', "Only our oil: the MNC's stock is left out, and what we bought from it is a Receipt."]] as const).map(([k, label, tip]) => (
-            <button key={label} type="button" title={tip} aria-pressed={ownOnly === k} onClick={() => setOwnOnly(k)} className={cn('whitespace-nowrap rounded-[2px] px-3 text-[12px] font-extrabold', ownOnly === k ? 'bg-[#0B3D2E] text-white' : 'text-[#5A6B62] hover:text-[#0B3D2E]')}>
+          {STOCK_VIEWS.map(([k, label, tip]) => (
+            <button key={k} type="button" title={tip} aria-pressed={stockView === k} onClick={() => setStockView(k)} className={cn('whitespace-nowrap rounded-[2px] px-3 text-[12px] font-extrabold', stockView === k ? 'bg-[#0B3D2E] text-white' : 'text-[#5A6B62] hover:text-[#0B3D2E]')}>
               {label}
             </button>
           ))}

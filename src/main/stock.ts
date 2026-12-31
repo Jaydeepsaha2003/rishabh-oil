@@ -502,6 +502,15 @@ export async function stockLevels(
 
   const keys = Object.keys(SOURCES) as (keyof typeof SOURCES)[]
   const held = await mncHeld()
+  const mncNames = new Map(
+    (
+      await c.execute({
+        sql: `SELECT m.product_id AS pid, GROUP_CONCAT(DISTINCT s.name) AS names FROM consignment_stock m
+                JOIN suppliers s ON s.id = m.supplier_id WHERE m.company_id IN (${ph}) GROUP BY m.product_id`,
+        args: [...cidList]
+      })
+    ).rows.map((x) => [Number(x.pid), String(x.names || '')])
+  )
   const [products, brought, restated, ...maps] = await Promise.all([
     // show_in_stock is the switch on the Products page. Filtered here rather
     // than in the page, because stockLevels() is what BOTH stock sheets are
@@ -660,6 +669,7 @@ export async function stockLevels(
       mnc_out: g(period, 'mncOut'),
       mnc_bought: g(period, 'mncBought'),
       mnc_held_open: held.get(id) || 0,
+      mnc_names: mncNames.get(id) || '',
       transferred_in: tIn,
       transferred_out: tOut,
       packed_out: packed,
