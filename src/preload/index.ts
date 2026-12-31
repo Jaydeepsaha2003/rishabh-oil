@@ -982,6 +982,9 @@ const api = {
       ipcRenderer.invoke('lc:getLimit', { bankId, from, to, companyIds }),
     bankLimits: (): Promise<Row[]> => ipcRenderer.invoke('lc:bankLimits'),
     commission: (id: number): Promise<Row> => ipcRenderer.invoke('lc:commission', { id }),
+    upfrontInterest: (id: number): Promise<Row> => ipcRenderer.invoke('lc:upfrontInterest', { id }),
+    upfrontChoices: (id: number, from?: string, to?: string): Promise<Row[]> => ipcRenderer.invoke('lc:upfrontChoices', { id, from, to }),
+    saveUpfrontInterest: (id: number, values: Row): Promise<{ id: number }> => ipcRenderer.invoke('lc:saveUpfrontInterest', { id, values }),
     commissionCandidates: (id: number, q?: string, ledgerId?: number, dateFrom?: string, dateTo?: string): Promise<Row[]> =>
       ipcRenderer.invoke('lc:commissionCandidates', { id, q, ledgerId, dateFrom, dateTo }),
     setCommissionPct: (id: number, pct: number | null): Promise<{ id: number }> => ipcRenderer.invoke('lc:setCommissionPct', { id, pct }),

@@ -297,7 +297,10 @@ export async function postLcUpfrontInterest(lcId: number, dateIn?: string): Prom
   const charges = round2(n(lc.charges))
   // The bank's own debit, when one was recorded against the worked figure:
   // the charges stand, and the interest is what the debit leaves.
-  const debited = round2(n(lc.upfront_debited))
+  // Bank entries tied to it (lcUpfront.ts) already took the money: their net is
+  // the figure, and this voucher only moves it off the ledgers they sit on.
+  const side = await (await import('./lcUpfront')).lcInterestBankSide(lcId)
+  const debited = side ? side.net : round2(n(lc.upfront_debited))
   const interest = debited > 0 ? round2(Math.max(0, debited - charges)) : lcInterest(lc)
   const total = round2(interest + charges)
   if (total < 0.005) {
@@ -311,16 +314,18 @@ export async function postLcUpfrontInterest(lcId: number, dateIn?: string): Prom
     // that says otherwise misfiles it in every cash report that reads the
     // type rather than the lines. The settlement voucher beside it stays a
     // JOURNAL for the opposite reason: nothing of ours moves there at all.
-    vchType: 'PAYMENT',
+    vchType: side ? 'JOURNAL' : 'PAYMENT',
     vchNo: String(lc.lc_no || ''),
     narration:
-      `LC ${lc.lc_no} — interest ${interest.toFixed(2)} and charges ${charges.toFixed(2)} paid upfront from the bank, per its statement` +
+      `LC ${lc.lc_no} — interest ${interest.toFixed(2)} and charges ${charges.toFixed(2)} paid upfront from the bank, per its ${side ? 'entries' : 'statement'}` +
       (lcInterestBaseIsCustom(lc) ? ` (interest on ${lcInterestBasis(lc)})` : ''),
     companyId: n(lc.company_id) || undefined,
     lines: [
       { account: L.interest, group: 'Indirect Expenses', dr: interest },
       { account: L.charges, group: 'Indirect Expenses', dr: charges },
-      { account: bankAcc, group: 'Bank Accounts', cr: total }
+      ...(side
+        ? side.contra.map((x) => ({ account: String(x.name), group: String(x.group), dr: x.amount < 0 ? -x.amount : 0, cr: x.amount > 0 ? x.amount : 0 }))
+        : [{ account: bankAcc, group: 'Bank Accounts', cr: total }])
     ]
   })
   // THE NEW VOUCHER TAKES THE OLD ONE'S PLACE — same id, same number.
@@ -331,6 +336,10 @@ export async function postLcUpfrontInterest(lcId: number, dateIn?: string): Prom
       args: [oldId, je.id]
     })
     await c.execute({ sql: 'UPDATE journal_lines SET entry_id = ? WHERE entry_id = ?', args: [oldId, je.id] })
+    // The number is kept only while the type is: a payment turned journal takes a JV number.
+    await c
+      .execute({ sql: 'DELETE FROM voucher_numbers WHERE entry_id = ? AND prefix <> (SELECT prefix FROM voucher_numbers WHERE entry_id = ?)', args: [oldId, je.id] })
+      .catch(() => {})
     const keptNo = (await c.execute({ sql: 'SELECT 1 FROM voucher_numbers WHERE entry_id = ?', args: [oldId] }).catch(() => ({ rows: [] }))).rows.length
     if (keptNo) await c.execute({ sql: 'DELETE FROM voucher_numbers WHERE entry_id = ?', args: [je.id] }).catch(() => {})
     else await c.execute({ sql: 'UPDATE voucher_numbers SET entry_id = ? WHERE entry_id = ?', args: [oldId, je.id] }).catch(() => {})

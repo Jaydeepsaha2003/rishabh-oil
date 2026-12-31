@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { SearchSelect } from '@/components/SearchSelect'
 import { LcCommissionLink } from '@/components/LcCommissionLink'
+import { LcUpfrontInterest, LcUpfrontInterestDialog } from '@/components/LcUpfrontInterest'
 import { escToClose } from '@/lib/escape'
 import { toast } from 'sonner'
 import {
@@ -2037,6 +2038,7 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled, o
   // Paid the bank over an LC's balance: what it still owes back, per LC.
   const [lcRefundDue, setLcRefundDue] = useState<Record<string, number>>({})
   const [refundLc, setRefundLc] = useState<number | null>(null)
+  const [upfrontLc, setUpfrontLc] = useState<number | null>(null)
   const [lcRefundTot, setLcRefundTot] = useState<Record<string, { booked: number; refunded: number; due: number }>>({})
   useEffect(() => {
     void Promise.all([window.api.lc.refundDues().then(setLcRefundDue), window.api.lc.refundTotals().then(setLcRefundTot)]).catch(() => undefined)
@@ -4071,6 +4073,7 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled, o
                                 : String(l.stage || 'application') === 'application' && !l.preclosed_date
                                   ? [{ label: 'Reject application — the bank turned it down', icon: Ban, onClick: () => openReject(l) }]
                                   : []),
+                              ...(l.interest_upfront && l.payment_received_date && !isLcRejected(l) ? [{ label: 'Interest payment — change / match to bank', icon: Landmark, onClick: () => setUpfrontLc(Number(l.id)) }] : []),
                               {
                                       label: 'Edit LC',
                                       icon: Pencil,
@@ -4675,6 +4678,7 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled, o
                                       : String(l.stage || 'application') === 'application' && !l.preclosed_date
                                         ? [{ label: 'Reject application — the bank turned it down', icon: Ban, onClick: () => openReject(l) }]
                                         : []),
+                                    ...(l.interest_upfront && l.payment_received_date && !isLcRejected(l) ? [{ label: 'Interest payment — change / match to bank', icon: Landmark, onClick: () => setUpfrontLc(Number(l.id)) }] : []),
                                     {
                                       label: 'Edit LC',
                                       icon: Pencil,
@@ -7326,6 +7330,7 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled, o
         </DialogContent>
       </Dialog>
 
+      {upfrontLc && <LcUpfrontInterestDialog lcId={upfrontLc} onClose={() => setUpfrontLc(null)} onSaved={() => void load()} />}
       <RefundReceived
         kind="lc"
         id={refundLc}
@@ -7652,6 +7657,12 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled, o
                   {String(dRow.workflow_status || '') !== 'rejected' && (
                     <LcPanel title="Bank commission">
                       <LcCommissionLink lcId={Number(dRow.id)} onChanged={load} />
+                    </LcPanel>
+                  )}
+                  {/* Upfront interest, entry by entry as the bank took it — open to change on a closed LC too. */}
+                  {!!dRow.interest_upfront && !!dRow.payment_received_date && (
+                    <LcPanel title="Interest payment">
+                      <LcUpfrontInterest lcId={Number(dRow.id)} onChanged={load} />
                     </LcPanel>
                   )}
                   {/* THE INTEREST THE BANK GAVE BACK on a preclosure — the

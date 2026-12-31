@@ -128,6 +128,7 @@ const READ_OPS = new Set([
   // them must not need the right to change them — linkVoucher/unlinkVoucher
   // still count as edits of the bargain.
   'linkedVouchers', 'voucherChoices',
+  'upfrontInterest', 'upfrontChoices',
   // The parts an NBFC has paid a supplier on a discounted bill, and the
   // parts it released to us on a SID.
   'partyPayments', 'receiptParts',

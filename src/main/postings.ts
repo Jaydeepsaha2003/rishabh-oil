@@ -478,7 +478,9 @@ export async function documentPostings(a: {
         [['journal_entry_id', (r) => `Payment IN${s(r.pay_date) ? ` · ${dmy(r.pay_date)}` : ''}`]],
         ['pay_date']
       )),
-      ...(await facilityRefundRows('lc', id))
+      ...(await facilityRefundRows('lc', id)),
+      // The bank entries its upfront interest was taken by (lcUpfront.ts).
+      ...(await (await import('./lcUpfront')).lcUpfrontInterest(id)).entries.map((e: Row) => ({ id: n(e.entry_id), role: n(e.amount) > 0 ? 'Interest taken by the bank' : 'Interest given back by the bank' }))
     ]
   } else if (entity === 'bd') {
     sources = [

@@ -38,7 +38,7 @@ const PURPOSE_LABEL: Record<string, string> = {
 export async function exportLcRegister(lcs: Row[], filename: string, repayments: Row[] = []): Promise<void> {
   const rows: Row[] = lcs.map((l) => {
     const marginAmount = round2((n(l.amount) * n(l.margin_pct)) / 100)
-    const interestAmount = round2((n(l.amount) * n(l.interest_pct) * n(l.usance_days)) / (100 * 365))
+    const interestAmount = l.interest_upfront && n(l.upfront_debited) > 0 ? round2(n(l.interest_amount)) : round2((n(l.amount) * n(l.interest_pct) * n(l.usance_days)) / (100 * 365))
     return {
       lc_no: l.lc_no || 'Pending LC no',
       bank: l.bank_name || l.bank || '',

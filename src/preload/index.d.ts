@@ -673,6 +673,9 @@ export interface Api {
     getLimit: (bankId?: number, from?: string, to?: string, companyIds?: number[]) => Promise<Row>
     bankLimits: () => Promise<Row[]>
     commission: (id: number) => Promise<Row>
+    upfrontInterest: (id: number) => Promise<Row>
+    upfrontChoices: (id: number, from?: string, to?: string) => Promise<Row[]>
+    saveUpfrontInterest: (id: number, values: Row) => Promise<{ id: number }>
     commissionCandidates: (id: number, q?: string, ledgerId?: number, dateFrom?: string, dateTo?: string) => Promise<Row[]>
     setCommissionPct: (id: number, pct: number | null) => Promise<{ id: number }>
     linkCommission: (id: number, entryId: number | null) => Promise<{ id: number }>

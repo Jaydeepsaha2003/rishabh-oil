@@ -396,7 +396,7 @@ export function LcCommissionLink({
           paid, the narration and the figure all read on one line, with the
           search, a ledger and a date range to narrow it. */}
       <Dialog open={picking} onOpenChange={(o) => !o && setPicking(false)}>
-        <DialogContent className="flex max-h-[88vh] w-[min(96vw,1180px)] max-w-[1180px] flex-col gap-0 overflow-hidden p-0 sm:max-w-[1180px]">
+        <DialogContent className="!z-[65] flex max-h-[88vh] w-[min(96vw,1180px)] max-w-[1180px] flex-col gap-0 overflow-hidden p-0 sm:max-w-[1180px]">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 bg-[#0B3D2E] px-5 py-3.5 pr-12 text-white">
             <div className="min-w-0">
               <div className="text-[9.5px] font-extrabold uppercase tracking-[.14em] text-[#C7F03F]">{refund ? 'Interest refund' : 'Bank commission'}</div>

@@ -207,7 +207,9 @@ export async function listLCs(companyId?: number, companyIds?: number[]): Promis
       // of a figure the reader has to go and find. Computed here already; it
       // was simply never handed out.
       margin_amount: margin,
-      interest_amount: n(l.parts_count) > 0 ? round2(n(l.parts_interest)) : round2(interest),
+      // Paid upfront and the bank's own debit recorded: what it took, not the worked-out figure.
+      interest_amount:
+        n(l.parts_count) > 0 ? round2(n(l.parts_interest)) : n(l.interest_upfront) && n(l.upfront_debited) > 0 ? round2(n(l.upfront_debited) - n(l.charges)) : round2(interest),
       // Paid in parts: what of the LC is still undrawn, as an LC amount.
       parts_left: n(l.parts_count) > 0 ? round2(Math.max(0, n(l.amount) - n(l.parts_amount))) : null,
       compliant,
@@ -721,7 +723,7 @@ export async function lcCommission(lcId: number): Promise<Row> {
  */
 // Bank and cash groups WITH their sub-groups (group-base rule): a bank kept
 // under a sub-group of Bank Accounts was invisible to the commission picker.
-async function moneyGroupsSql(withCash = true): Promise<string> {
+export async function moneyGroupsSql(withCash = true): Promise<string> {
   const { groupsUnder } = await import('./ledgerGroups')
   const names = [...(await groupsUnder('Bank Accounts')), ...(await groupsUnder('Bank OD A/c')), ...(withCash ? await groupsUnder('Cash-in-Hand') : [])]
   return `(${names.map((x) => `'${String(x).replace(/'/g, "''")}'`).join(', ')})`
@@ -1743,6 +1745,7 @@ export async function deleteLC(id: number): Promise<{ id: number }> {
   await c.execute({ sql: 'DELETE FROM lc_linked_orders WHERE lc_id = ?', args: [id] })
   // Its FD liens go with it — left behind they held the FD "in force" for good.
   await c.execute({ sql: 'DELETE FROM fd_liens WHERE lc_id = ?', args: [id] }).catch(() => undefined)
+  await c.execute({ sql: 'DELETE FROM lc_interest_entries WHERE lc_id = ?', args: [id] }).catch(() => undefined)
   await linkTradingDealsToLc(id, [])
   await c.execute({ sql: 'DELETE FROM letters_of_credit WHERE id = ?', args: [id] })
   return { id }
