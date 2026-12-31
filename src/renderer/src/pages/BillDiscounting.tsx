@@ -1011,7 +1011,8 @@ export function BillDiscounting({
   // Payment tracker, focusAction names the screen to open on it instead.
   focusId = null,
   focusAction = 'open',
-  onFocusHandled
+  onFocusHandled,
+  onFocusClosed
 }: {
   companies?: Row[]
   activeCompany?: number
@@ -1023,6 +1024,8 @@ export function BillDiscounting({
   focusId?: number | null
   focusAction?: BdFocusAction
   onFocusHandled?: () => void
+  /** The bill opened for the caller, and every window after it, is closed. */
+  onFocusClosed?: () => void
 } = {}): React.JSX.Element {
   const [rows, setRows] = useState<Row[]>([])
   // WHO GETS TO SEE HOW FAR THE MONEY HAS COME BACK.
@@ -2736,6 +2739,16 @@ Its bank voucher is removed too.`)) return
     else setOpenBd(focusAct.id)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusAct, rows])
+
+  // Closing what the Payment tracker opened goes back to the tracker. Repay
+  // from the bill's drawer swaps one window for the next, so all are counted.
+  const focusOpen = !!(openBd || focusAct || repayRow || payInRow || receiveRow || form || intAsk || settleRep)
+  const focusWasOpen = useRef(false)
+  useEffect(() => {
+    if (focusWasOpen.current && !focusOpen) onFocusClosed?.()
+    focusWasOpen.current = focusOpen
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusOpen])
 
   async function openPayIn(r: Row): Promise<void> {
     setPayInRow(r)

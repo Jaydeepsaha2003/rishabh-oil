@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { hasOpenOverlay } from '@/lib/escape'
 import { Toaster, toast } from 'sonner'
 import { SelectionSum } from '@/components/SelectionSum'
@@ -152,7 +152,9 @@ function App(): React.JSX.Element {
   // Accounts unmounts when you drill out of it, so it would come back on the
   // Gateway with the ledger you were reading forgotten. It hands over where it
   // was on the way out, and gets it back on the way in.
-  const [accountsResume, setAccountsResume] = useState<{ screen: string; ledgerId: number | null; companyId?: number; voucherId?: number | null } | null>(null)
+  // The page a party's ledger was opened from (Trading payments), while it is up.
+  const ledgerFrom = useRef<Page | null>(null)
+  const [accountsResume, setAccountsResume] = useState<{ screen: string; ledgerId: number | null; companyId?: number; voucherId?: number | null; external?: boolean } | null>(null)
   // On the website at phone width, Sidebar renders a tap-to-open trigger
   // instead of the desktop hover-to-expand rail — see its `mobile` prop.
   const isMobile = useIsMobile()
@@ -213,6 +215,7 @@ function App(): React.JSX.Element {
   // A VOUCHER FROM ANOTHER PAGE (Trading payments): Accounting opens it in
   // its own book, and closing it (Esc) comes straight back here.
   function openVoucher(entryId: number, voucherCompanyId?: number): void {
+    ledgerFrom.current = null
     setReturnTo(page)
     setAccountsResume({ screen: 'external', ledgerId: null, companyId: voucherCompanyId ?? companyId ?? undefined, voucherId: entryId })
     setPage('accounts')
@@ -227,6 +230,9 @@ function App(): React.JSX.Element {
   useEffect(() => {
     function onKey(e: KeyboardEvent): void {
       if (e.key !== 'Escape' || !returnTo) return
+      // A ledger opened from another page: Accounting answers Esc itself (a
+      // voucher closes back to the ledger, the ledger back to that page).
+      if (page === 'accounts' && ledgerFrom.current) return
       if (hasOpenOverlay()) return
       // Spent by something else — unless all that took it was a window that
       // has already closed and is only still fading out (data-state closed):
@@ -252,10 +258,11 @@ function App(): React.JSX.Element {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [returnTo])
+  }, [returnTo, page])
 
   // Manual navigation (sidebar) always clears any pending drill-through context.
   function navigate(p: Page): void {
+    ledgerFrom.current = null
     setReturnTo(null)
     setFocus(null)
     // Going somewhere deliberately is not coming back from a drill-through.
@@ -265,6 +272,16 @@ function App(): React.JSX.Element {
 
   function goBack(): void {
     const t = returnTo || 'accounts'
+    // Back from a bill to a ledger that was itself opened from another page:
+    // leaving that ledger still goes to that page.
+    if (page !== 'accounts' && t === 'accounts' && ledgerFrom.current && accountsResume?.screen === 'ledger') {
+      setReturnTo(ledgerFrom.current)
+      setAccountsResume({ ...accountsResume, external: true })
+      setFocus(null)
+      setPage(t)
+      return
+    }
+    ledgerFrom.current = null
     setReturnTo(null)
     setFocus(null)
     setPage(t)
@@ -718,6 +735,16 @@ function App(): React.JSX.Element {
             onFocusHandled={() => setFocus(null)}
             onOpenVoucher={openVoucher}
             onOpenInstrument={(kind, id) => openRecord(kind, id)}
+            onOpenLedger={
+              canAccess(user, 'accounts')
+                ? (ledgerId) => {
+                    ledgerFrom.current = 'trading'
+                    setReturnTo('trading')
+                    setAccountsResume({ screen: 'ledger', ledgerId, companyId: companyId ?? undefined, external: true })
+                    setPage('accounts')
+                  }
+                : undefined
+            }
           />
         )}
         {view === 'accounts' && (
@@ -742,6 +769,8 @@ function App(): React.JSX.Element {
             // Same from a discounted bill, which lives on the other tab.
             focusBdId={focus?.page === 'bd' ? focus.id : null}
             onFocusHandled={() => setFocus(null)}
+            // Closing the LC / BD another page opened goes straight back there.
+            onReturn={returnTo ? goBack : undefined}
           />
         )}
         {view === 'bankRecon' && <BankReconciliation />}

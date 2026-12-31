@@ -3,6 +3,7 @@ import { AlertTriangle, ArrowDownLeft, ArrowUpRight, ChevronDown, ChevronRight, 
 import { Input } from '@/components/ui/input'
 import { formatDate, formatINR, formatNum } from '@/lib/format'
 import { cn } from '@/lib/utils'
+import { useSessionState } from '@/lib/viewstate'
 import { useLiveRefresh } from '@/lib/useLiveRefresh'
 import { ExcelButton } from '@/components/ExcelButton'
 import { NUM_MONEY, NUM_QTY } from '@/lib/excel'
@@ -121,18 +122,20 @@ export function TradingPayments({
   range,
   onOpenDeal,
   onOpenVoucher,
-  onOpenInstrument
+  onOpenInstrument,
+  onOpenLedger
 }: {
   range: { from: string; to: string } | null
   onOpenDeal?: (dealId: number) => void
   onOpenVoucher?: (entryId: number) => void
   onOpenInstrument?: (kind: 'lc' | 'bd', id: number) => void
+  onOpenLedger?: (ledgerId: number) => void
 }): React.JSX.Element {
   const [rows, setRows] = useState<Row[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [search, setSearch] = useState('')
-  const [side, setSide] = useState<Side>('all')
+  const [search, setSearch] = useSessionState('trading-pay-search', '')
+  const [side, setSide] = useSessionState<Side>('trading-pay-side', 'all')
   // Each group's tags: a deal's from the tag map, a chain's from the chain itself (coloured by the tag master).
   const dealTags = useTagMap('trading', Array.from(new Set(rows.filter((r) => !r.chain_id && n(r.deal_id) > 0).map((r) => n(r.deal_id)))))
   const [tagMaster, setTagMaster] = useState<Row[]>([])
@@ -162,7 +165,7 @@ export function TradingPayments({
       // private window: not remembered
     }
   }
-  const [status, setStatus] = useState<StatusFilter>('open')
+  const [status, setStatus] = useSessionState<StatusFilter>('trading-pay-status', 'open')
   // The rows left open, kept for the session: Esc back from a voucher finds
   // the list as it was.
   const [open, setOpenState] = useState<Set<string>>(() => {
@@ -616,7 +619,21 @@ export function TradingPayments({
                                 </div>
                               </td>
                               <td className="max-w-[240px] px-3" title={r.party_name}>
-                                <div className="line-clamp-2 font-semibold leading-snug text-[#33473E]">{r.party_name || '—'}</div>
+                                {onOpenLedger && n(r.ledger_id) ? (
+                                  <button
+                                    type="button"
+                                    title={`Open the ledger of ${r.party_name} — Esc comes back here`}
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      onOpenLedger(n(r.ledger_id))
+                                    }}
+                                    className="line-clamp-2 text-left font-semibold leading-snug text-[#0B6B45] underline decoration-[#BFE3CB] underline-offset-2 hover:decoration-[#0B6B45]"
+                                  >
+                                    {r.party_name || '—'}
+                                  </button>
+                                ) : (
+                                  <div className="line-clamp-2 font-semibold leading-snug text-[#33473E]">{r.party_name || '—'}</div>
+                                )}
                               </td>
                               <td className="whitespace-nowrap px-3 text-right tabular-nums font-semibold text-[#0A1F17]">{formatINR(r.amount)}</td>
                               <td className="px-3">
@@ -699,6 +716,14 @@ export function TradingPayments({
                                                 <span className="font-semibold capitalize text-[#33473E]">{String(m.vch_type || '').toLowerCase()}</span>
                                                 {m.vch_no ? <span className="text-[#5A6B62]"> · {m.vch_no}</span> : null}
                                               </button>
+                                              {m.advance_ref ? (
+                                                <span
+                                                  className="ml-1.5 rounded-[2px] bg-[#E9F5EE] px-1 py-px text-[9.5px] font-extrabold uppercase tracking-[.06em] text-[#0B6B45]"
+                                                  title={`Set against this bill on the bill's own voucher (Agst Ref ${m.advance_ref})`}
+                                                >
+                                                  {m.advance_ref}
+                                                </span>
+                                              ) : null}
                                               {m.fifo ? (
                                                 <span
                                                   className="ml-1.5 rounded-[2px] bg-[#EAF0FA] px-1 py-px text-[9.5px] font-extrabold uppercase tracking-[.06em] text-[#1B4E82]"
@@ -773,8 +798,8 @@ export function TradingPaymentsMobile({
   const [rows, setRows] = useState<Row[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [search, setSearch] = useState('')
-  const [side, setSide] = useState<Side>('all')
+  const [search, setSearch] = useSessionState('trading-pay-search', '')
+  const [side, setSide] = useSessionState<Side>('trading-pay-side', 'all')
   // Two lists: the deals' own bills, and the chain deals' (rows carrying chain_id).
   const [source, setSourceState] = useState<'deal' | 'chain'>(() => {
     try {
@@ -791,7 +816,7 @@ export function TradingPaymentsMobile({
       // private window: not remembered
     }
   }
-  const [status, setStatus] = useState<StatusFilter>('open')
+  const [status, setStatus] = useSessionState<StatusFilter>('trading-pay-status', 'open')
   const [open, setOpen] = useState<Set<string>>(new Set())
 
   const load = useCallback(async (background?: boolean) => {

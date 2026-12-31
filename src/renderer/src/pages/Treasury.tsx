@@ -483,6 +483,7 @@ interface Props {
   focusLcId?: number | null
   focusBdId?: number | null
   onFocusHandled?: () => void
+  onReturn?: () => void
 }
 
 // What the beneficiary actually receives, shown as the arithmetic rather than
@@ -1374,7 +1375,12 @@ export function Treasury(props: Props): React.JSX.Element {
   return <TreasuryDesk {...props} />
 }
 
-function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }: Props): React.JSX.Element {
+// Where closing the LC / BD on screen goes: back to the Payment tracker, or to
+// the page it was opened from. Outside the component, because opening another
+// company's bill switches company and that remounts the page.
+let closeTo: 'tracker' | 'page' | null = null
+
+function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled, onReturn }: Props): React.JSX.Element {
   // App owns the active company; this is the value that changes the instant it
   // is switched, where `activeCompany` below is only refreshed by a load.
   const { companyId } = useCompany()
@@ -1638,6 +1644,7 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
     const want = Number(focusLcId) || 0
     if (!want) return
     void openLcDetail(want).finally(() => onFocusHandled?.())
+    closeTo = 'page'
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusLcId])
 
@@ -1647,11 +1654,13 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
   useEffect(() => {
     const want = Number(focusBdId) || 0
     if (!want) return
+    if (closeTo !== 'tracker') closeTo = 'page'
     setTab('bd')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusBdId])
 
   async function openLcDetail(id: number): Promise<void> {
+    closeTo = null
     setLcDetailId(id)
     const [rows, reps, pins] = await Promise.all([window.api.lc.issuances(id), window.api.lc.repayments(id), window.api.lc.paymentIns(id)])
     setIssuances((p) => ({ ...p, [id]: rows }))
@@ -3221,6 +3230,7 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
     const id = Number(r.src_id)
     // Another company's LC / BD is worked on in its own company: switch, then open.
     if (allCos && Number(r.company_id) && Number(r.company_id) !== Number(coCtx.companyId)) {
+      closeTo = r.src === 'lc' ? null : 'tracker'
       return void coCtx.openInCompany?.(r.src === 'lc' ? 'lc' : 'bd', id, Number(r.company_id))
     }
     if (r.src === 'lc') {
@@ -3232,6 +3242,7 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
     }
     const action: BdFocusAction = r.settled ? 'open' : r.action === 'repay' ? 'repay' : r.action === 'interest' ? 'interest' : r.action === 'payin' ? 'payin' : 'open'
     setTrackerBd({ id, action })
+    closeTo = 'tracker'
     setTab('bd')
   }
 
@@ -3315,7 +3326,10 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
               <button
                 key={t.key}
                 type="button"
-                onClick={() => setTab(t.key)}
+                onClick={() => {
+                  closeTo = null
+                  setTab(t.key)
+                }}
                 className={cn(
                   'flex h-[50px] items-center gap-[9px] border-b-[3px] px-[18px] text-[13.5px] font-extrabold transition-colors',
                   on ? 'border-b-[#0B3D2E] text-[#0A1F17]' : 'border-b-transparent text-[#5A6B62] hover:text-[#0A1F17]'
@@ -3366,7 +3380,8 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
             {tab === 'fd' && <FixedDeposits lcs={lcs} onCount={setFdCount} onOpenLc={(id) => setLcDetailId(id)} />}
           </TabsContent>
 
-          <TabsContent value="tracker" className={cn('mt-4', __WEB__ && '!mt-0')}>
+          {/* Kept mounted, so its filters and folded groups are as they were left. */}
+          <TabsContent value="tracker" forceMount className={cn('mt-4 data-[state=inactive]:hidden', __WEB__ && '!mt-0')}>
             <PaymentTracker
               rows={tracker}
               showCompany={allCos}
@@ -4712,6 +4727,12 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
               onFocusHandled={() => {
                 setTrackerBd(null)
                 onFocusHandled?.()
+              }}
+              onFocusClosed={() => {
+                const to = closeTo
+                closeTo = null
+                if (to === 'tracker') setTab('tracker')
+                else if (to === 'page') onReturn?.()
               }}
               companies={companies}
               activeCompany={activeCompany}
@@ -7432,7 +7453,15 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled }:
         </DialogContent>
       </Dialog>
 
-      <Dialog open={lcDetailId != null} onOpenChange={(o) => !o && setLcDetailId(null)}>
+      <Dialog
+        open={lcDetailId != null}
+        onOpenChange={(o) => {
+          if (o) return
+          setLcDetailId(null)
+          if (closeTo === 'page') onReturn?.()
+          closeTo = null
+        }}
+      >
         {/* A view of one LC, not a form — so Esc closes it, and a second Esc
             returns to wherever it was opened from (Accounting's Day Book, a
             ledger), as every drill-through does. */}

@@ -1252,13 +1252,15 @@ export function Trading({
   focusId = null,
   onFocusHandled,
   onOpenVoucher,
-  onOpenInstrument
+  onOpenInstrument,
+  onOpenLedger
 }: {
   focusId?: number | null
   onFocusHandled?: () => void
   // Payments: a voucher or an LC/BD opened from a settlement line; Esc returns.
   onOpenVoucher?: (entryId: number) => void
   onOpenInstrument?: (kind: 'lc' | 'bd', id: number) => void
+  onOpenLedger?: (ledgerId: number) => void
 } = {}): React.JSX.Element {
   // How far back this user may date a new entry. The save is refused either
   // way; greying the days out just stops the form offering one it will reject.
@@ -3359,6 +3361,7 @@ export function Trading({
           }}
           onOpenVoucher={onOpenVoucher}
           onOpenInstrument={onOpenInstrument}
+          onOpenLedger={onOpenLedger}
         />
       ) : (<>
       {/* Summary tiles. Every figure is read off filteredDeals — the same

@@ -2072,7 +2072,7 @@ export function Accounts({
   // Where this page was when it drilled out, handed back on the way in. A
   // voucher that was open (voucherId) is opened again over the screen it came
   // from, so Esc walks back the way it came.
-  resume?: { screen: string; ledgerId: number | null; companyId?: number; voucherId?: number | null } | null
+  resume?: { screen: string; ledgerId: number | null; companyId?: number; voucherId?: number | null; external?: boolean } | null
   // Closing a voucher opened from another page ('external' resume) returns there.
   onVoucherDone?: () => void
   onResumed?: () => void
@@ -2148,12 +2148,19 @@ export function Accounts({
     resume?.screen === 'ledger' && lgMemo && lgMemo.ledgerId === (resume.ledgerId ?? null) ? ((lgMemo.back as Screen | null) ?? null) : null
   )
 
+  // The ledger was opened from another page (Trading payments): leaving it goes
+  // back there. Declared above setScreen for the same reason as lgBack.
+  const externalLedgerRef = useRef(false)
+
   // Every way onto a screen comes through here. A screen the user does not
   // hold lands them on the gateway instead — quietly when it is where a save
   // or a refresh was taking them rather than something they clicked.
   function setScreen(s: Screen, quiet = false): void {
     if (mayScreen(s)) {
-      if (s !== 'ledger' && s !== 'voucher') setLgBack(null)
+      if (s !== 'ledger' && s !== 'voucher') {
+        setLgBack(null)
+        externalLedgerRef.current = false
+      }
       setScreenState(s)
       return
     }
@@ -2443,6 +2450,7 @@ export function Accounts({
   if (resume && !resumedRef.current) {
     resumedRef.current = true
     if (resume.voucherId) pendingVoucherRef.current = Number(resume.voucherId)
+    if (resume.external) externalLedgerRef.current = true
     if (resume.screen === 'external') externalVoucherRef.current = true
     else if (resume.screen) setScreen(resume.screen as Screen, true)
     if (resume.ledgerId != null) setLedgerId(resume.ledgerId)
@@ -4067,6 +4075,11 @@ export function Accounts({
 
   // Back to the screen the statement was opened from (see lgBack), else out.
   function leaveLedger(): void {
+    if (externalLedgerRef.current && onVoucherDone) {
+      setScreen('gateway', true)
+      onVoucherDone()
+      return
+    }
     const to = lgBack
     if (to && to !== 'ledger') {
       setLgBack(null)
@@ -6348,7 +6361,7 @@ Delete ${doc}?`)) return
           ;(e.target as HTMLElement).blur?.()
           return
         }
-        if (screen === 'ledger' && lgBack) {
+        if (screen === 'ledger' && (lgBack || externalLedgerRef.current)) {
           e.preventDefault()
           return leaveLedger()
         }

@@ -38,6 +38,7 @@ import { DatePicker } from '@/components/ui/date-picker'
 import { formatINR } from '@/lib/format'
 import { useDrawerEscape } from '@/lib/escape'
 import { cn } from '@/lib/utils'
+import { useSessionState } from '@/lib/viewstate'
 import { colFilter, useColFilterStore } from '@/lib/colFilters'
 
 type Row = Record<string, unknown>
@@ -140,16 +141,17 @@ const statusWord = (r: Row): string => {
   return d <= 3 ? 'Maturing' : 'Upcoming'
 }
 function useTrackerView(rows: Row[], firstSort: 'due' | 'amount' | 'lender' = 'due') {
-  const [win, setWin] = useState<Win>('all')
-  const [dir, setDir] = useState<Dir>('all')
-  const [kinds, setKinds] = useState<Kind[]>([])
-  const [lender, setLender] = useState('all')
+  // Kept for the session: another company's bill remounts the page on the way there and back.
+  const [win, setWin] = useSessionState<Win>('tracker-win', 'all')
+  const [dir, setDir] = useSessionState<Dir>('tracker-dir', 'all')
+  const [kinds, setKinds] = useSessionState<Kind[]>('tracker-kinds', [])
+  const [lender, setLender] = useSessionState('tracker-lender', 'all')
   const [lenderOpen, setLenderOpen] = useState(false)
-  const [q, setQ] = useState('')
+  const [q, setQ] = useSessionState('tracker-q', '')
   // A From → To range on the due date, on top of the window chips. A row with no due date falls outside any range.
-  const [dFrom, setDFrom] = useState('')
-  const [dTo, setDTo] = useState('')
-  const [showSettled, setShowSettled] = useState(false)
+  const [dFrom, setDFrom] = useSessionState('tracker-from', '')
+  const [dTo, setDTo] = useSessionState('tracker-to', '')
+  const [showSettled, setShowSettled] = useSessionState('tracker-settled', false)
   const [sort, setSort] = useState<'due' | 'amount' | 'lender'>(firstSort)
   // A FUNNEL ON EVERY COLUMN (filter + sort, Excel style) — on the rows inside every group.
   const cfStore = useColFilterStore()

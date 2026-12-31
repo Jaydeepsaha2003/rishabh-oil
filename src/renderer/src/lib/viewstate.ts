@@ -1,3 +1,5 @@
+import { useEffect, useState, type Dispatch, type SetStateAction } from 'react'
+
 // Which view a page was on, kept across a refresh.
 //
 // App.tsx already puts the PAGE in the URL, so F5 on /treasury comes back on
@@ -15,6 +17,27 @@
 //
 // Per tab and per session on purpose: two browser tabs can sit on different
 // views, and tomorrow starts at the top rather than wherever last week ended.
+
+/** useState that survives leaving the page and coming back (Esc from a voucher)
+ *  — this browser tab, this session. */
+export function useSessionState<T>(key: string, initial: T): [T, Dispatch<SetStateAction<T>>] {
+  const [v, setV] = useState<T>(() => {
+    try {
+      const raw = sessionStorage.getItem(key)
+      return raw === null ? initial : (JSON.parse(raw) as T)
+    } catch {
+      return initial
+    }
+  })
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(key, JSON.stringify(v))
+    } catch {
+      // private window: not remembered
+    }
+  }, [key, v])
+  return [v, setV]
+}
 
 export function readView<T extends string>(
   key: string,

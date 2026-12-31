@@ -113,6 +113,57 @@ function saleRefKey(l: Row): string {
   return String(l.invoice_group || l.invoice_no || '').trim()
 }
 
+// AN ADVANCE SET AGAINST A BILL ON THE BILL'S OWN VOUCHER. Money taken as
+// Advance (ADV-3) before the invoice existed is set off when the invoice is
+// raised: the sale / purchase voucher's party line reads "Agst Ref ADV-3".
+// Nothing then names the invoice, so looking for allocations against its number
+// finds none; the ledger's bill-wise counts these (elsewhereOf in accounting.ts)
+// and so must anything here that says what a trading bill still owes.
+// Each comes back as the voucher that took the advance, on the settling side.
+async function advancesSetOnBills(companyId: number): Promise<Row[]> {
+  const c = getClient()
+  const [own, made] = await Promise.all([
+    c.execute({
+      sql: `SELECT ba.id, ba.amount, ba.ref_name, ba.account_id, je.order_id, je.sale_id, s.invoice_group, s.invoice_no,
+                   je.id AS eid, je.vch_type, je.vch_no, je.entry_date, jl.dr + jl.cr AS line_amount
+              FROM journal_bill_allocs ba
+              JOIN journal_lines jl ON jl.id = ba.line_id
+              JOIN journal_entries je ON je.id = jl.entry_id
+              LEFT JOIN orders o ON o.id = je.order_id
+              LEFT JOIN sales s ON s.id = je.sale_id
+             WHERE ba.method = 'agst_ref' AND je.company_id = ? AND ba.amount > 0
+               AND ((je.order_id IS NOT NULL AND UPPER(je.vch_type) LIKE 'PURCHASE%' AND jl.cr > 0
+                     AND COALESCE(ba.order_id, 0) <> je.order_id)
+                 OR (je.sale_id IS NOT NULL AND UPPER(je.vch_type) LIKE 'SALE%' AND jl.dr > 0
+                     AND COALESCE(ba.sale_invoice_group, '') <> COALESCE(s.invoice_group, s.invoice_no, '')))
+               AND TRIM(COALESCE(ba.ref_name, '')) <> ''
+               AND UPPER(TRIM(ba.ref_name)) <> UPPER(TRIM(COALESCE(o.invoice_no, s.invoice_no, '')))`,
+      args: [companyId]
+    }),
+    c.execute({
+      sql: `SELECT ba.ref_name, ba.account_id, je.id AS eid, je.vch_type, je.vch_no, je.entry_date, jl.dr + jl.cr AS line_amount
+              FROM journal_bill_allocs ba
+              JOIN journal_lines jl ON jl.id = ba.line_id
+              JOIN journal_entries je ON je.id = jl.entry_id
+             WHERE ba.method IN ('advance', 'new_ref') AND je.company_id = ?
+             ORDER BY je.id DESC`,
+      args: [companyId]
+    })
+  ])
+  const key = (r: Row): string => `${n(r.account_id)}|${String(r.ref_name || '').trim().toUpperCase()}`
+  const maker = new Map(toPlain(made).map((r) => [key(r), r]))
+  return toPlain(own).map((r) => {
+    const m = maker.get(key(r))
+    return {
+      ...r,
+      ...(m ? { eid: m.eid, vch_type: m.vch_type, vch_no: m.vch_no, entry_date: m.entry_date, line_amount: m.line_amount } : {}),
+      side: n(r.order_id) ? 'dr' : 'cr',
+      sale_key: n(r.sale_id) ? saleRefKey(r) : null,
+      advance_ref: String(r.ref_name).trim()
+    }
+  })
+}
+
 // Every rupee a Receipt voucher has actually allocated against a sale ref,
 // summed once for the whole company rather than per-deal — a deal's sale
 // side can then just look its own keys up in this map.
@@ -120,7 +171,11 @@ async function saleReceiptsByKey(companyId: number): Promise<Map<string, number>
   const res = await getClient().execute({
     // A credit on the customer settles the bill; a debit against the same
     // ref (a journal raising it) adds to it — the rule bill-wise follows.
-    sql: `SELECT COALESCE(ba.sale_invoice_group, ba.ref_name) AS key,
+    // A receipt naming only the invoice number belongs to that invoice's group.
+    sql: `SELECT COALESCE(ba.sale_invoice_group,
+                          (SELECT s.invoice_group FROM sales s
+                            WHERE s.company_id = je.company_id AND s.is_trading = 1 AND s.invoice_no = ba.ref_name LIMIT 1),
+                          ba.ref_name) AS key,
                  SUM(CASE WHEN jl.dr > 0 THEN -ba.amount ELSE ba.amount END) AS amount
           FROM journal_bill_allocs ba
           JOIN journal_lines jl ON jl.id = ba.line_id
@@ -131,6 +186,9 @@ async function saleReceiptsByKey(companyId: number): Promise<Map<string, number>
   })
   const m = new Map<string, number>()
   for (const r of toPlain(res)) m.set(String(r.key), n(r.amount))
+  for (const r of await advancesSetOnBills(companyId)) {
+    if (r.sale_key) m.set(r.sale_key, round2((m.get(r.sale_key) ?? 0) + n(r.amount)))
+  }
   return m
 }
 
@@ -934,6 +992,30 @@ export async function listTradingPayments(): Promise<Row[]> {
     if (key) push(byKey as Map<string | number, Row[]>, key, a)
   }
 
+  // Advances set off on a bill's own voucher, by the bill.
+  const advByOrder = new Map<number, Row[]>()
+  const advBySale = new Map<string, Row[]>()
+  for (const a of await advancesSetOnBills(cid)) {
+    if (n(a.order_id)) push(advByOrder as Map<string | number, Row[]>, n(a.order_id), a)
+    else if (a.sale_key) push(advBySale as Map<string | number, Row[]>, up(a.sale_key), a)
+  }
+
+  // The party's ledger as the bill's own voucher posted it — what clicking the
+  // party opens. The largest line on the bill's side is the party's.
+  const ledgerOf = new Map<string, number>()
+  if (orderIds.length || saleIds.length) {
+    const lr = await c.execute({
+      sql: `SELECT je.order_id, je.sale_id, jl.account_id
+              FROM journal_entries je JOIN journal_lines jl ON jl.entry_id = je.id
+             WHERE je.company_id = ?
+               AND ((je.order_id IN (${orderIds.join(',') || '0'}) AND UPPER(je.vch_type) LIKE 'PURCHASE%' AND jl.cr > 0)
+                 OR (je.sale_id IN (${saleIds.join(',') || '0'}) AND UPPER(je.vch_type) LIKE 'SALE%' AND jl.dr > 0))
+             ORDER BY jl.dr + jl.cr`,
+      args: [cid]
+    })
+    for (const r of toPlain(lr)) ledgerOf.set(n(r.order_id) ? `o${n(r.order_id)}` : `s${n(r.sale_id)}`, n(r.account_id))
+  }
+
   // A ledger renamed after the party was created posts under its new name, so
   // the party is reached by that name too (see ledgerMap.ts).
   const redirects = new Map<string, string[]>()
@@ -1035,6 +1117,7 @@ export async function listTradingPayments(): Promise<Row[]> {
           amount,
           // Settled oldest-bill-first because it was paid with no Agst Ref.
           fifo: !!a.fifo,
+          advance_ref: a.advance_ref ?? null,
           date: a.entry_date ? String(a.entry_date).slice(0, 10) : null,
           vch_type: a.vch_type ?? null,
           vch_no: a.vch_no ?? null,
@@ -1099,7 +1182,7 @@ export async function listTradingPayments(): Promise<Row[]> {
       take(byOrder.get(oid))
       const inv = up(o.invoice_no)
       if (inv) for (const nm of ledgerNames(o.supplier_name)) take(byAcctRef.get(`${nm}|${inv}`))
-      const { by, movements, via } = settle(hits, 'cr')
+      const { by, movements, via } = settle([...hits, ...(advByOrder.get(oid) ?? [])], 'cr')
       const amount = round2(n(o.net_amount))
       const settled = round2(by.lc + by.bd + by.bank + by.adjustment)
       const financed = [
@@ -1120,6 +1203,7 @@ export async function listTradingPayments(): Promise<Row[]> {
         invoice_date: o.order_date ?? null,
         party_id: o.supplier_id ?? null,
         party_name: o.supplier_name ?? null,
+        ledger_id: ledgerOf.get(`o${oid}`) ?? null,
         amount,
         settled_lc: by.lc,
         settled_bd: by.bd,
@@ -1159,8 +1243,12 @@ export async function listTradingPayments(): Promise<Row[]> {
       // so the two screens always agree — an imported ledger whose name drifted
       // from the customer master still counts. Only what a purchase bill has
       // already taken is left out.
+      // A receipt that names only the invoice number, not the group, counts too.
+      const named = Array.from(new Set(ls.map((l) => up(l.invoice_no)).filter((x) => x && x !== up(k)))).flatMap((x) =>
+        (byKey.get(x) ?? []).filter((a) => !a.sale_invoice_group && !n(a.order_id))
+      )
       const { by, movements, via } = settle(
-        (byKey.get(up(k)) ?? []).filter((a) => !claimed.has(n(a.id))),
+        [...[...(byKey.get(up(k)) ?? []), ...named].filter((a) => !claimed.has(n(a.id))), ...(advBySale.get(up(k)) ?? [])],
         'dr'
       )
       const settled = round2(by.lc + by.bd + by.bank + by.adjustment)
@@ -1180,6 +1268,7 @@ export async function listTradingPayments(): Promise<Row[]> {
         invoice_date: first.sale_date ?? null,
         party_id: first.customer_id ?? null,
         party_name: first.customer_name ?? null,
+        ledger_id: ledgerOf.get(`s${n(first.id)}`) ?? null,
         amount,
         settled_lc: by.lc,
         settled_bd: by.bd,
