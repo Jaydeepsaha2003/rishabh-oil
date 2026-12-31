@@ -2378,17 +2378,17 @@ async function ppFinishedDetails(companyIds, from, to) {
       qty: Number(line.qty)
     });
     else for (const draw of sources2) {
-      const snap = draw.snapshot_json ? JSON.parse(String(draw.snapshot_json)) : await matchLot(draw, String(line.prod_date || "").slice(0, 10)) || {};
+      const snap2 = draw.snapshot_json ? JSON.parse(String(draw.snapshot_json)) : await matchLot(draw, String(line.prod_date || "").slice(0, 10)) || {};
       details.push({
-        ...snap,
+        ...snap2,
         kind: "PP finished",
         qty: Number(line.qty) * Number(draw.qty) / total,
-        product_name: snap.product_name || line.pp_product_name,
-        vessel: snap.vessel || draw.vessel,
-        reference: snap.reference || "",
+        product_name: snap2.product_name || line.pp_product_name,
+        vessel: snap2.vessel || draw.vessel,
+        reference: snap2.reference || "",
         production_id: Number(line.production_id),
         prod_date: line.prod_date,
-        formulation_name: snap.batch_formulation_name || line.formulation_name || "Custom formulation",
+        formulation_name: snap2.batch_formulation_name || line.formulation_name || "Custom formulation",
         formulation_id: line.formulation_id,
         formulation_version_id: line.formulation_version_id,
         drawn_qty: Number(draw.qty),
@@ -4204,17 +4204,22 @@ __export(fixedDeposits_exports, {
   closeFd: () => closeFd,
   deleteFd: () => deleteFd,
   deleteFdLien: () => deleteFdLien,
+  fdCreditChoices: () => fdCreditChoices,
   fdPinSet: () => fdPinSet,
   lcFdLiens: () => lcFdLiens,
   lcSecurityNeed: () => lcSecurityNeed,
+  linkFdMovement: () => linkFdMovement,
   listFds: () => listFds,
   moveFdCompany: () => moveFdCompany,
+  releaseFd: () => releaseFd,
   releaseFdLien: () => releaseFdLien,
+  renewFd: () => renewFd,
   reopenFd: () => reopenFd,
   saveFd: () => saveFd,
   setFdPin: () => setFdPin,
   settleLcFds: () => settleLcFds,
   trimFdLien: () => trimFdLien,
+  undoFdMovement: () => undoFdMovement,
   unsettleLcFds: () => unsettleLcFds
 });
 function toPlain5(res) {
@@ -4252,7 +4257,9 @@ async function ensureFd() {
     ["maturity_amount", "REAL"],
     // the bank's own figure, when keyed
     ["closed_date", "TEXT"],
-    ["closed_amount", "REAL"]
+    ["closed_amount", "REAL"],
+    ["auto_renew", "TEXT"]
+    // null, 'interest' (principal + interest) or 'principal'
   ]) {
     if (!have.has(col)) await c.execute(`ALTER TABLE fixed_deposits ADD COLUMN ${col} ${type}`);
   }
@@ -4265,6 +4272,24 @@ async function ensureFd() {
     released_date TEXT,
     note TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`);
+  await c.execute(`CREATE TABLE IF NOT EXISTS fd_movements (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    fd_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    move_date TEXT NOT NULL,
+    principal REAL NOT NULL DEFAULT 0,
+    interest REAL NOT NULL DEFAULT 0,
+    tds REAL NOT NULL DEFAULT 0,
+    auto INTEGER NOT NULL DEFAULT 0,
+    before_json TEXT,
+    after_json TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`);
+  await c.execute("CREATE INDEX IF NOT EXISTS idx_fd_movements_fd ON fd_movements(fd_id)");
+  await c.execute(`CREATE TABLE IF NOT EXISTS fd_movement_entries (
+    entry_id INTEGER PRIMARY KEY,
+    movement_id INTEGER NOT NULL
   )`);
   await c.execute("CREATE INDEX IF NOT EXISTS idx_fd_liens_fd ON fd_liens(fd_id)");
   await c.execute("CREATE INDEX IF NOT EXISTS idx_fd_liens_lc ON fd_liens(lc_id)");
@@ -4296,10 +4321,64 @@ function lienState(l) {
   if (l.lc_closed) return { active: false, released_on: iso(l.lc_closed), why: "LC closed" };
   return { active: true, released_on: null, why: "" };
 }
+async function writeRenewal(fd, next, auto) {
+  const c = getClient();
+  const r = await c.execute({
+    sql: `UPDATE fixed_deposits SET fd_no = ?, amount = ?, start_date = ?, maturity_date = ?, interest_pct = ?, maturity_amount = ?
+           WHERE id = ? AND maturity_date = ? AND closed_date IS NULL`,
+    args: [next.fd_no, next.amount, next.start_date, next.maturity_date, next.interest_pct, next.maturity_amount ?? null, n4(fd.id), fd.maturity_date]
+  });
+  if (!r.rowsAffected) return false;
+  await c.execute({
+    sql: `INSERT INTO fd_movements (fd_id, kind, move_date, principal, interest, auto, before_json, after_json) VALUES (?, 'renew', ?, ?, ?, ?, ?, ?)`,
+    args: [n4(fd.id), next.start_date, next.amount, round22(maturityValue(fd) - n4(fd.amount)), auto ? 1 : 0, snap(fd), snap(next)]
+  });
+  return true;
+}
+async function renewDue(cid) {
+  const due = async () => toPlain5(
+    await getClient().execute({
+      sql: `SELECT * FROM fixed_deposits WHERE company_id = ? AND active = 1 AND closed_date IS NULL
+                 AND auto_renew IN ('interest', 'principal') AND maturity_date > start_date AND maturity_date <= ?`,
+      args: [cid, todayISO()]
+    })
+  );
+  if (!(await due()).length) return;
+  await withDbTransaction(async () => {
+    for (const row of await due()) {
+      let fd = row;
+      while (iso(fd.maturity_date) <= todayISO()) {
+        const start = iso(fd.maturity_date);
+        const next = {
+          ...fd,
+          amount: fd.auto_renew === "interest" ? maturityValue(fd) : n4(fd.amount),
+          start_date: start,
+          maturity_date: addDays(start, daysBetween(iso(fd.start_date), start)),
+          maturity_amount: null
+        };
+        if (!await writeRenewal(fd, next, true)) break;
+        fd = next;
+      }
+    }
+  });
+}
 async function listFds() {
   await ensureFd();
-  const c = getClient();
   const cid = getActiveCompanyId();
+  await renewDue(cid);
+  const c = getClient();
+  const moves = toPlain5(
+    await c.execute({ sql: "SELECT * FROM fd_movements WHERE fd_id IN (SELECT id FROM fixed_deposits WHERE company_id = ?) ORDER BY id", args: [cid] })
+  );
+  const linked = await creditsOf(
+    toPlain5(
+      await c.execute({
+        sql: `SELECT e.entry_id, e.movement_id FROM fd_movement_entries e JOIN fd_movements m ON m.id = e.movement_id
+               WHERE m.fd_id IN (SELECT id FROM fixed_deposits WHERE company_id = ?)`,
+        args: [cid]
+      })
+    )
+  );
   const fds = toPlain5(await c.execute({ sql: "SELECT * FROM fixed_deposits WHERE company_id = ? AND active = 1 ORDER BY COALESCE(maturity_date, start_date), id", args: [cid] }));
   const liens = toPlain5(await c.execute({ sql: `${LIEN_SQL} WHERE f.fd_id IN (SELECT id FROM fixed_deposits WHERE company_id = ?) ORDER BY f.marked_date, f.id`, args: [cid] }));
   const today = todayISO();
@@ -4312,12 +4391,19 @@ async function listFds() {
       return { ...l, ...st, amount: n4(l.amount), over };
     });
     const held = round22(mine.filter((l) => l.active).reduce((t, l) => t + l.amount, 0));
+    const movements = moves.filter((x) => n4(x.fd_id) === n4(fd.id)).map((x) => {
+      const entries2 = linked.filter((e) => n4(e.movement_id) === n4(x.id));
+      const before = x.before_json ? JSON.parse(String(x.before_json)) : null;
+      const expected = x.kind === "renew" ? round22(Math.max(0, n4(before?.amount) + n4(x.interest) - n4(x.principal))) : round22(n4(x.principal) + n4(x.interest) - n4(x.tds));
+      return { ...x, before, after: x.after_json ? JSON.parse(String(x.after_json)) : null, entries: entries2, expected, credited: round22(entries2.reduce((t, e) => t + n4(e.bank_amount), 0)) };
+    });
     const m = iso(fd.maturity_date);
     const left = m ? daysBetween(today, m) : null;
     const status = fd.closed_date ? "closed" : left != null && left < 0 ? "matured" : left != null && left <= 30 ? "maturing" : "active";
     return {
       ...fd,
       liens: mine,
+      movements,
       lien_amount: held,
       free_amount: round22(Math.max(0, n4(fd.amount) - held)),
       lien_lcs: mine.filter((l) => l.active).length,
@@ -4361,19 +4447,20 @@ async function saveFd(v) {
     round22(n4(v.interest_pct)),
     v.interest_payout === "payout" ? "payout" : "cumulative",
     n4(v.maturity_amount) > 0 ? round22(n4(v.maturity_amount)) : null,
-    v.note ? String(v.note).trim() : null
+    v.note ? String(v.note).trim() : null,
+    v.auto_renew === "interest" || v.auto_renew === "principal" ? v.auto_renew : null
   ];
   if (id) {
     await c.execute({
       sql: `UPDATE fixed_deposits SET fd_no = ?, bank = ?, bank_kind = ?, amount = ?, start_date = ?, maturity_date = ?, interest_pct = ?,
-                   interest_payout = ?, maturity_amount = ?, note = ? WHERE id = ? AND company_id = ?`,
+                   interest_payout = ?, maturity_amount = ?, note = ?, auto_renew = ? WHERE id = ? AND company_id = ?`,
       args: [...args, id, cid]
     });
     return { id };
   }
   const res = await c.execute({
-    sql: `INSERT INTO fixed_deposits (fd_no, bank, bank_kind, amount, start_date, maturity_date, interest_pct, interest_payout, maturity_amount, note, company_id)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    sql: `INSERT INTO fixed_deposits (fd_no, bank, bank_kind, amount, start_date, maturity_date, interest_pct, interest_payout, maturity_amount, note, auto_renew, company_id)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     args: [...args, cid]
   });
   return { id: Number(res.lastInsertRowid) };
@@ -4389,10 +4476,165 @@ async function closeFd(id, v) {
   });
   return { id: n4(id) };
 }
+async function relien(beforeJson) {
+  for (const id of (beforeJson ? JSON.parse(String(beforeJson)).liens : null) || [])
+    await getClient().execute({ sql: "UPDATE fd_liens SET released_date = NULL WHERE id = ?", args: [n4(id)] });
+}
 async function reopenFd(id) {
   await ensureFd();
-  await getClient().execute({ sql: "UPDATE fixed_deposits SET closed_date = NULL, closed_amount = NULL WHERE id = ?", args: [n4(id)] });
-  return { id: n4(id) };
+  return withDbTransaction(async () => {
+    const c = getClient();
+    for (const m of toPlain5(await c.execute({ sql: "SELECT before_json FROM fd_movements WHERE fd_id = ? AND kind = 'close'", args: [n4(id)] }))) await relien(m.before_json);
+    await c.execute({ sql: "DELETE FROM fd_movement_entries WHERE movement_id IN (SELECT id FROM fd_movements WHERE fd_id = ? AND kind = 'close')", args: [n4(id)] });
+    await c.execute({ sql: "DELETE FROM fd_movements WHERE fd_id = ? AND kind = 'close'", args: [n4(id)] });
+    await c.execute({ sql: "UPDATE fixed_deposits SET closed_date = NULL, closed_amount = NULL WHERE id = ?", args: [n4(id)] });
+    return { id: n4(id) };
+  });
+}
+async function creditsOf(rows2) {
+  const ids = [...new Set(rows2.map((r) => n4(r.entry_id)).filter(Boolean))];
+  if (!ids.length) return [];
+  const banks = /* @__PURE__ */ new Set([...await groupsUnder("Bank Accounts"), ...await groupsUnder("Bank OD A/c")]);
+  const lines = toPlain5(
+    await getClient().execute(
+      `SELECT je.id, je.entry_date, je.vch_type, je.vch_no, a.name, a.acc_group, jl.dr, jl.cr
+         FROM journal_entries je JOIN journal_lines jl ON jl.entry_id = je.id JOIN ledger_accounts a ON a.id = jl.account_id
+        WHERE je.id IN (${ids.join(",")})`
+    )
+  );
+  const by = /* @__PURE__ */ new Map();
+  for (const l of lines) {
+    const e = by.get(n4(l.id)) || { entry_id: n4(l.id), entry_date: iso(l.entry_date), vch_type: l.vch_type, vch_no: l.vch_no, bank: null, bank_amount: 0, principal: 0, interest: 0, tds: 0, against: [] };
+    const name = String(l.name || "");
+    const out = round22(n4(l.cr) - n4(l.dr));
+    const ofFd = /\bFDR?S?\b|FIXED DEPOSIT/i.test(name);
+    const isTds = /\bTDS\b/i.test(name);
+    const isInt = !isTds && /\bINTEREST\b/i.test(name);
+    const kind = isTds ? ofFd || /\bREC/i.test(name) ? "tds" : "" : isInt ? ofFd || out > 0 ? "interest" : "" : ofFd ? "principal" : banks.has(String(l.acc_group || "")) ? "bank" : "";
+    if (kind === "bank") {
+      e.bank = e.bank || name;
+      e.bank_amount = round22(e.bank_amount - out);
+    } else {
+      if (kind) e[kind] = round22(e[kind] + (kind === "tds" ? -out : out));
+      e.against.push(name);
+    }
+    by.set(n4(l.id), e);
+  }
+  return rows2.map((r) => ({ ...r, ...by.get(n4(r.entry_id)) })).filter((r) => r.entry_date);
+}
+async function fdCreditChoices(v) {
+  await ensureFd();
+  const cid = getActiveCompanyId();
+  const date = iso(v.date) || todayISO();
+  const fd = (await getClient().execute({ sql: "SELECT bank FROM fixed_deposits WHERE id = ? AND company_id = ?", args: [n4(v.fd_id), cid] })).rows[0];
+  if (!fd) throw new Error("That FD no longer exists");
+  const ids = toPlain5(
+    await getClient().execute({
+      sql: `SELECT je.id AS entry_id FROM journal_entries je
+             WHERE je.company_id = ? AND je.entry_date BETWEEN ? AND ? AND UPPER(je.vch_type) IN ('RECEIPT', 'PAYMENT', 'CONTRA', 'JOURNAL')
+               AND NOT EXISTS (SELECT 1 FROM fd_movement_entries x WHERE x.entry_id = je.id AND x.movement_id <> ?)`,
+      args: [cid, addDays(date, -60), addDays(date, 45), n4(v.movement_id)]
+    })
+  );
+  const bank = String(fd.bank || "").trim().toUpperCase();
+  return (await creditsOf(ids)).filter((e) => Math.abs(n4(e.bank_amount)) > 4e-3 && n4(e.principal) >= 0).map((e) => ({ ...e, is_fd: Math.abs(n4(e.principal)) + Math.abs(n4(e.interest)) + Math.abs(n4(e.tds)) > 4e-3, same_bank: String(e.bank || "").trim().toUpperCase() === bank })).filter((e) => e.is_fd || n4(e.bank_amount) > 0).sort((a, b) => Number(b.is_fd) - Number(a.is_fd) || Number(b.same_bank) - Number(a.same_bank) || String(a.entry_date).localeCompare(String(b.entry_date)) || n4(a.entry_id) - n4(b.entry_id));
+}
+async function tieEntries(movementId, entryIds) {
+  const c = getClient();
+  await c.execute({ sql: "DELETE FROM fd_movement_entries WHERE movement_id = ?", args: [movementId] });
+  for (const e of [...new Set((Array.isArray(entryIds) ? entryIds : []).map(n4).filter(Boolean))]) {
+    const own = (await c.execute({ sql: "SELECT company_id FROM journal_entries WHERE id = ?", args: [e] })).rows[0];
+    if (!own || n4(own.company_id) !== getActiveCompanyId()) throw new Error("That bank entry is not in this company");
+    if ((await c.execute({ sql: "SELECT 1 FROM fd_movement_entries WHERE entry_id = ?", args: [e] })).rows.length) throw new Error("That bank entry is already tied to another FD release");
+    await c.execute({ sql: "INSERT INTO fd_movement_entries (entry_id, movement_id) VALUES (?, ?)", args: [e, movementId] });
+  }
+}
+async function releaseFd(v) {
+  return withDbTransaction(async () => {
+    const fd = (await listFds()).find((x) => n4(x.id) === n4(v.id));
+    if (!fd) throw new Error("That FD no longer exists");
+    if (fd.closed_date) throw new Error(`${fd.fd_no} is already closed`);
+    const date = iso(v.date) || todayISO();
+    const principal = round22(n4(v.principal));
+    const interest = round22(n4(v.interest));
+    const tds = round22(n4(v.tds));
+    if (!(principal > 0)) throw new Error("Enter how much of the FD came back");
+    if (interest < 0 || tds < 0) throw new Error("Interest and TDS cannot be negative");
+    if (date > todayISO()) throw new Error("The release date cannot be in the future");
+    if (date < iso(fd.start_date)) throw new Error(`${fd.fd_no}'s present term started on ${iso(fd.start_date)} \u2014 undo its renewal first to record an earlier release`);
+    if (principal > n4(fd.amount) + 4e-3) throw new Error(`${fd.fd_no} holds only Rs ${n4(fd.amount).toFixed(2)}`);
+    const off = fd.liens.filter((l) => l.active && (v.lien_ids || []).map(n4).includes(n4(l.id)));
+    const free = round22(n4(fd.amount) - n4(fd.lien_amount) + off.reduce((t, l) => t + n4(l.amount), 0));
+    if (principal > free + 4e-3) throw new Error(`Only Rs ${Math.max(0, free).toFixed(2)} of ${fd.fd_no} is free \u2014 tick the LC whose lien the bank released`);
+    const whole = principal >= n4(fd.amount) - 4e-3;
+    const c = getClient();
+    for (const l of off) await c.execute({ sql: "UPDATE fd_liens SET released_date = ? WHERE id = ?", args: [date, n4(l.id)] });
+    const res = await c.execute({
+      sql: "INSERT INTO fd_movements (fd_id, kind, move_date, principal, interest, tds, before_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      args: [n4(fd.id), whole ? "close" : "part", date, principal, interest, tds, JSON.stringify({ ...JSON.parse(snap(fd)), liens: off.map((l) => n4(l.id)) })]
+    });
+    await tieEntries(Number(res.lastInsertRowid), v.entry_ids);
+    if (whole) await closeFd(n4(fd.id), { date, amount: round22(principal + interest - tds) });
+    else await c.execute({ sql: "UPDATE fixed_deposits SET amount = ?, maturity_amount = NULL WHERE id = ?", args: [round22(n4(fd.amount) - principal), n4(fd.id)] });
+    return { id: n4(fd.id), closed: whole };
+  });
+}
+async function linkFdMovement(v) {
+  return withDbTransaction(async () => {
+    if (!(await listFds()).some((f) => f.movements.some((m) => n4(m.id) === n4(v.movement_id)))) throw new Error("That FD entry no longer exists");
+    await tieEntries(n4(v.movement_id), v.entry_ids);
+    return { id: n4(v.movement_id) };
+  });
+}
+async function renewFd(v) {
+  return withDbTransaction(async () => {
+    const fd = (await listFds()).find((x) => n4(x.id) === n4(v.id));
+    if (!fd) throw new Error("That FD no longer exists");
+    if (fd.closed_date) throw new Error(`${fd.fd_no} is closed`);
+    if (iso(fd.maturity_date) > todayISO()) throw new Error(`${fd.fd_no} matures on ${iso(fd.maturity_date)} \u2014 it can be renewed from that day`);
+    const next = {
+      fd_no: String(v.fd_no || fd.fd_no).trim(),
+      amount: round22(n4(v.amount)),
+      start_date: iso(v.start_date) || iso(fd.maturity_date),
+      maturity_date: iso(v.maturity_date),
+      interest_pct: round22(n4(v.interest_pct)),
+      maturity_amount: n4(v.maturity_amount) > 0 ? round22(n4(v.maturity_amount)) : null
+    };
+    if (!(next.amount > 0)) throw new Error("Enter the renewed amount");
+    if (next.start_date < iso(fd.maturity_date)) throw new Error("The new term cannot start before the old one matured");
+    if (next.start_date > todayISO()) throw new Error("The new term cannot start in the future");
+    if (!next.maturity_date || next.maturity_date <= next.start_date) throw new Error("The new maturity must be after the start date");
+    if (next.amount < n4(fd.lien_amount) - 4e-3) throw new Error(`${fd.fd_no} has Rs ${n4(fd.lien_amount).toFixed(2)} under lien \u2014 it cannot be renewed for less`);
+    const dup = (await getClient().execute({ sql: "SELECT id FROM fixed_deposits WHERE company_id = ? AND active = 1 AND UPPER(TRIM(fd_no)) = UPPER(?) AND id <> ?", args: [n4(fd.company_id), next.fd_no, n4(fd.id)] })).rows[0];
+    if (dup) throw new Error(`FD ${next.fd_no} is already recorded`);
+    if (!await writeRenewal(fd, next, false)) throw new Error("It was renewed just now by someone else \u2014 refresh");
+    return { id: n4(fd.id) };
+  });
+}
+async function undoFdMovement(movementId) {
+  return withDbTransaction(async () => {
+    const fd = (await listFds()).find((f) => f.movements.some((m) => n4(m.id) === n4(movementId)));
+    if (!fd) throw new Error("That FD entry no longer exists");
+    const last = fd.movements[fd.movements.length - 1];
+    if (n4(last.id) !== n4(movementId)) throw new Error("Undo the later entry of this FD first");
+    if (last.kind === "close") return reopenFd(n4(fd.id));
+    if (fd.closed_date) throw new Error(`${fd.fd_no} is closed \u2014 reopen it first`);
+    const c = getClient();
+    const b = last.before;
+    if (last.kind === "part") {
+      await relien(last.before_json);
+      await c.execute({ sql: "UPDATE fixed_deposits SET amount = ?, maturity_amount = ? WHERE id = ?", args: [round22(n4(fd.amount) + n4(last.principal)), b.maturity_amount ?? null, n4(fd.id)] });
+    } else {
+      if (n4(b.amount) < n4(fd.lien_amount) - 4e-3) throw new Error(`${fd.fd_no} has Rs ${n4(fd.lien_amount).toFixed(2)} under lien, more than it held before \u2014 release the lien first`);
+      await c.execute({
+        sql: "UPDATE fixed_deposits SET fd_no = ?, amount = ?, start_date = ?, maturity_date = ?, interest_pct = ?, maturity_amount = ?, auto_renew = NULL WHERE id = ?",
+        args: [b.fd_no, b.amount, b.start_date, b.maturity_date, b.interest_pct, b.maturity_amount ?? null, n4(fd.id)]
+      });
+    }
+    await c.execute({ sql: "DELETE FROM fd_movement_entries WHERE movement_id = ?", args: [n4(movementId)] });
+    await c.execute({ sql: "DELETE FROM fd_movements WHERE id = ?", args: [n4(movementId)] });
+    return { id: n4(fd.id) };
+  });
 }
 async function myPin() {
   const { id } = getCurrentUser();
@@ -4433,6 +4675,8 @@ async function deleteFd(id) {
     const settled = fd.liens.find((l) => l.repayment_id != null);
     if (settled) throw new Error(`${fd.fd_no}'s lien on ${settled.lc_no || "an LC"} was settled by that LC's repayment / preclosure \u2014 undo that first`);
     await getClient().execute({ sql: "DELETE FROM fd_liens WHERE fd_id = ?", args: [n4(id)] });
+    await getClient().execute({ sql: "DELETE FROM fd_movement_entries WHERE movement_id IN (SELECT id FROM fd_movements WHERE fd_id = ?)", args: [n4(id)] });
+    await getClient().execute({ sql: "DELETE FROM fd_movements WHERE fd_id = ?", args: [n4(id)] });
     await getClient().execute({ sql: "DELETE FROM fixed_deposits WHERE id = ?", args: [n4(id)] });
     return { id: n4(id) };
   });
@@ -4571,7 +4815,7 @@ async function unsettleLcFds(repaymentId) {
     await c.execute({ sql: "UPDATE fd_liens SET released_date = NULL, on_close = NULL, setoff_amount = NULL, repayment_id = NULL WHERE id = ?", args: [n4(l.id)] });
   }
 }
-var n4, round22, iso, daysBetween, ready2, LIEN_SQL, fourDigits;
+var n4, round22, iso, daysBetween, ready2, LIEN_SQL, addDays, snap, fourDigits;
 var init_fixedDeposits = __esm({
   "src/main/fixedDeposits.ts"() {
     init_db();
@@ -4579,6 +4823,7 @@ var init_fixedDeposits = __esm({
     init_dbTransaction();
     init_currentUser();
     init_auth();
+    init_ledgerGroups();
     n4 = (v) => Number.isFinite(Number(v)) ? Number(v) : 0;
     round22 = (v) => Math.round(v * 100) / 100;
     iso = (v) => String(v || "").slice(0, 10);
@@ -4590,6 +4835,12 @@ var init_fixedDeposits = __esm({
                            COALESCE((SELECT SUM(p.amount * (p.margin_pct - COALESCE(l.margin_pct, 0)) / 100) FROM lc_parts p
                                       WHERE p.lc_id = l.id AND p.margin_pct IS NOT NULL), 0) ELSE l.amount END, 2) AS lc_margin
                     FROM fd_liens f LEFT JOIN letters_of_credit l ON l.id = f.lc_id`;
+    addDays = (d, k) => {
+      const x = /* @__PURE__ */ new Date(`${d}T00:00:00`);
+      x.setDate(x.getDate() + k);
+      return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
+    };
+    snap = (fd) => JSON.stringify({ fd_no: fd.fd_no, amount: n4(fd.amount), start_date: iso(fd.start_date), maturity_date: iso(fd.maturity_date), interest_pct: n4(fd.interest_pct), maturity_amount: fd.maturity_amount ?? null });
     fourDigits = (v) => {
       const p = String(v ?? "").trim();
       if (!/^\d{4}$/.test(p)) throw new Error("The PIN is 4 digits");
@@ -7620,6 +7871,14 @@ async function stockLevels(range, companyIds) {
       date: "out_date",
       group: "GROUP BY product_id"
     },
+    // Oil bought out of an MNC's pool. It moves no tank (see MNC_POOLED) and no
+    // figure below reads it; the register's "Our own" view shows it as a receipt.
+    mncBought: {
+      base: `SELECT oil_type_id AS pid, SUM(received_qty) AS q FROM orders o WHERE status = 'received' AND COALESCE(affects_stock, 1) = 1 AND company_id IN (${ph})
+               AND ${MNC_POOLED("o")}`,
+      date: "order_date",
+      group: "GROUP BY oil_type_id"
+    },
     // Recirculation is excluded from all three production sources.
     //
     // It draws nothing and makes nothing — the same oil goes in and comes
@@ -7904,7 +8163,23 @@ async function stockLevels(range, companyIds) {
     }
     return out;
   };
+  const mncHeld = async () => {
+    const at = from || floor;
+    if (!at || fid && !whole) return /* @__PURE__ */ new Map();
+    const r = await c.execute({
+      sql: `SELECT pid, SUM(q) AS q FROM (
+              SELECT product_id AS pid, qty AS q FROM consignment_stock
+               WHERE company_id IN (${ph}) AND (COALESCE(is_opening, 0) = 1 OR deposit_date < ?)
+              UNION ALL SELECT product_id, -qty FROM consignment_outs WHERE company_id IN (${ph}) AND out_date < ?
+              UNION ALL SELECT oil_type_id, -received_qty FROM orders o
+               WHERE status = 'received' AND COALESCE(affects_stock, 1) = 1 AND company_id IN (${ph}) AND order_date < ? AND ${MNC_POOLED("o")}
+            ) GROUP BY pid`,
+      args: [...cidList, at, ...cidList, at, ...cidList, at]
+    });
+    return new Map(r.rows.map((x) => [Number(x.pid), Math.round((Number(x.q) || 0) * 1e3) / 1e3]));
+  };
   const keys = Object.keys(SOURCES);
+  const held = await mncHeld();
   const [products, brought, restated, ...maps] = await Promise.all([
     // show_in_stock is the switch on the Products page. Filtered here rather
     // than in the page, because stockLevels() is what BOTH stock sheets are
@@ -8038,6 +8313,8 @@ async function stockLevels(range, companyIds) {
       sold: sld,
       mnc_in: g(period, "mncIn"),
       mnc_out: g(period, "mncOut"),
+      mnc_bought: g(period, "mncBought"),
+      mnc_held_open: held.get(id) || 0,
       transferred_in: tIn,
       transferred_out: tOut,
       packed_out: packed,
@@ -8205,8 +8482,24 @@ async function stockPartyBreakdown(companyIds, range) {
     for (const x of r.rows)
       ensure13(Number(x.pid))[list2].push({
         party: `${multi ? `${x.company || "\u2014"} \xB7 ` : ""}${String(x.party)} (${label2})`,
-        qty: Number(x.qty) || 0
+        qty: Number(x.qty) || 0,
+        mnc: true
       });
+  }
+  const bought = await c.execute({
+    sql: `SELECT o.oil_type_id AS pid, COALESCE(s.name, 'Unknown') AS party, co.name AS company, SUM(o.received_qty) AS qty
+            FROM orders o
+            LEFT JOIN suppliers s ON s.id = o.supplier_id
+            LEFT JOIN companies co ON co.id = o.company_id
+           WHERE o.status = 'received' AND COALESCE(o.affects_stock, 1) = 1 AND o.company_id IN (${ph}) ${recB.sql}
+             AND ${MNC_POOLED("o")}
+           GROUP BY o.oil_type_id, s.name, o.company_id
+          HAVING SUM(o.received_qty) > 0`,
+    args: [...cidList, ...recB.args]
+  });
+  for (const r of bought.rows) {
+    const e = ensure13(Number(r.pid));
+    (e.bought ??= []).push({ party: `${multi ? `${r.company || "\u2014"} \xB7 ` : ""}${String(r.party)} (bought from its stock with us)`, qty: Number(r.qty) || 0 });
   }
   const disp = await c.execute({
     sql: `SELECT s.product_id AS pid, COALESCE(cu.name, s.customer, 'Unknown') AS party, co.name AS company, SUM(s.qty) AS qty
@@ -10245,8 +10538,8 @@ async function productionReport(range, companyIds) {
   }
   const ratioCache = /* @__PURE__ */ new Map();
   const ratioFromItems = async (items) => {
-    const snap = { items };
-    const inputs = snap.items.filter((x) => String(x.kind || "input") === "input");
+    const snap2 = { items };
+    const inputs = snap2.items.filter((x) => String(x.kind || "input") === "input");
     const total = inputs.reduce((a, x) => a + n10(x.qty), 0);
     const names = /* @__PURE__ */ new Map();
     if (inputs.length) {
@@ -10273,8 +10566,8 @@ async function productionReport(range, companyIds) {
     const key3 = `${fid2}|${versionId}`;
     const hit = ratioCache.get(key3);
     if (hit) return hit;
-    const snap = await recipeSnapshot(fid2, versionId).catch(() => ({ versionId: 0, items: [] }));
-    const out = await ratioFromItems(snap.items);
+    const snap2 = await recipeSnapshot(fid2, versionId).catch(() => ({ versionId: 0, items: [] }));
+    const out = await ratioFromItems(snap2.items);
     ratioCache.set(key3, out);
     return out;
   };
@@ -10460,12 +10753,12 @@ async function createProduction(v) {
     });
     fid = fRes.rows.length ? Number(fRes.rows[0].id) : 0;
   }
-  const snap = mix ? { versionId: 0, items: mix } : await recipeSnapshot(fid);
+  const snap2 = mix ? { versionId: 0, items: mix } : await recipeSnapshot(fid);
   let lines = [];
   let draws = [];
   let ownPp = { without: 0, with: 0 };
   {
-    const expanded = await expandRecipeForBatch(fid || mix ? snap.items : [], qty, productId, prodDay);
+    const expanded = await expandRecipeForBatch(fid || mix ? snap2.items : [], qty, productId, prodDay);
     lines = expanded.lines;
     draws = expanded.draws;
     ownPp = expanded.ownPp;
@@ -10490,7 +10783,7 @@ async function createProduction(v) {
     // The version is stamped now so a later edit to the recipe cannot reach
     // this batch. See recipeSnapshot. A one-off mix is kept whole for the same
     // reason — there is no master to go back to.
-    args: [getActiveCompanyId(), getActiveCompanyId(), v.prod_date, productId, qty, v.uom || "MT", ppRunNote(v.note, ownPp, String(v.uom || "MT")), fid || null, snap.versionId || null, mix ? JSON.stringify(mix) : null, dayNoOf(v.day_no) ?? await nextDayNo(prodDay || todayISO())]
+    args: [getActiveCompanyId(), getActiveCompanyId(), v.prod_date, productId, qty, v.uom || "MT", ppRunNote(v.note, ownPp, String(v.uom || "MT")), fid || null, snap2.versionId || null, mix ? JSON.stringify(mix) : null, dayNoOf(v.day_no) ?? await nextDayNo(prodDay || todayISO())]
   });
   const id = Number(ins.lastInsertRowid);
   if (draws.length) await drawPpForBatch(id, draws);
@@ -10541,13 +10834,13 @@ async function updateProduction(id, v) {
     });
     fid = fRes.rows.length ? Number(fRes.rows[0].id) : 0;
   }
-  const snap = mix ? { versionId: 0, items: mix } : await recipeSnapshot(fid, fid && fid === wasFid ? wasVersion : 0);
+  const snap2 = mix ? { versionId: 0, items: mix } : await recipeSnapshot(fid, fid && fid === wasFid ? wasVersion : 0);
   await reversePpDraws(n10(id));
   let lines = [];
   let draws = [];
   let ownPp = { without: 0, with: 0 };
   {
-    const expanded = await expandRecipeForBatch(fid || mix ? snap.items : [], qty, productId, prodDay);
+    const expanded = await expandRecipeForBatch(fid || mix ? snap2.items : [], qty, productId, prodDay);
     lines = expanded.lines;
     draws = expanded.draws;
     ownPp = expanded.ownPp;
@@ -10558,7 +10851,7 @@ async function updateProduction(id, v) {
            WHERE id = ?`,
     // An edit that does not send a note (the phone layout) keeps the one the
     // batch has; ppRunNote strips the PP line from it and writes it fresh.
-    args: [v.prod_date, productId, qty, v.uom || "MT", ppRunNote("note" in v ? v.note : cur.rows[0].note, ownPp, String(v.uom || "MT")), fid || null, snap.versionId || null, mix ? JSON.stringify(mix) : null, n10(id)]
+    args: [v.prod_date, productId, qty, v.uom || "MT", ppRunNote("note" in v ? v.note : cur.rows[0].note, ownPp, String(v.uom || "MT")), fid || null, snap2.versionId || null, mix ? JSON.stringify(mix) : null, n10(id)]
   });
   if ("day_no" in v) await c.execute({ sql: "UPDATE production SET day_no = ? WHERE id = ?", args: [dayNoOf(v.day_no), n10(id)] });
   if (draws.length) await drawPpForBatch(n10(id), draws);
@@ -15430,7 +15723,7 @@ async function entryOwners(cid) {
   await add("bd", `SELECT p.journal_entry_id AS eid, b.id AS iid, b.bd_no AS ref FROM bd_payment_ins p JOIN ${BD} b ON b.id = p.bd_id WHERE b.company_id = ? AND p.journal_entry_id IS NOT NULL`);
   return m;
 }
-function addDays(iso2, days) {
+function addDays2(iso2, days) {
   const d = /* @__PURE__ */ new Date(`${iso2.slice(0, 10)}T00:00:00`);
   d.setDate(d.getDate() + days);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -15638,7 +15931,7 @@ async function listTradingPayments() {
   const due = (dateIso, days) => {
     const d = String(dateIso || "").slice(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || !(days > 0)) return { due_date: null, days_left: null };
-    const dd = addDays(d, days);
+    const dd = addDays2(d, days);
     return { due_date: dd, days_left: daysFromToday(dd) };
   };
   const out = [];
@@ -19255,7 +19548,7 @@ async function repayBd(id, v) {
     return { id, amount: asked, outstanding: left, closed, rep_id: Number(insRep.lastInsertRowid || 0) };
   });
 }
-function addDays2(iso2, d) {
+function addDays3(iso2, d) {
   const t = /* @__PURE__ */ new Date(`${String(iso2).slice(0, 10)}T00:00:00Z`);
   t.setUTCDate(t.getUTCDate() + d);
   return t.toISOString().slice(0, 10);
@@ -19291,7 +19584,7 @@ function bdInterestParts(base, steps, a, b, rate, daysYear) {
   const starts = [a, ...Array.from(new Set(cuts)).sort()];
   let raw = 0;
   starts.forEach((from, i) => {
-    const to = i + 1 < starts.length ? addDays2(starts[i + 1], -1) : b;
+    const to = i + 1 < starts.length ? addDays3(starts[i + 1], -1) : b;
     const days = daysBetween4(from, to) + 1;
     const principal = balOn(from);
     const exact = principal * rate * days / (100 * daysYear);
@@ -19310,7 +19603,7 @@ async function bdInterestSchedule(bdId) {
   const marks = [];
   if (rest) {
     for (let i = 1; ; i++) {
-      const d = rest.months ? monthEnd(addMonths(from, rest.months * i - 1)) : addDays2(from, (rest.days || 0) * i);
+      const d = rest.months ? monthEnd(addMonths(from, rest.months * i - 1)) : addDays3(from, (rest.days || 0) * i);
       if (d >= to) break;
       marks.push(d);
     }
@@ -19352,7 +19645,7 @@ async function bdInterestSchedule(bdId) {
   marks.forEach((end, i) => {
     const last = i === marks.length - 1;
     const days = Math.max(0, daysBetween4(start, end) + (i === 0 && bd.days_incl_start ? 1 : 0));
-    const firstDay = i === 0 && bd.days_incl_start ? start : addDays2(start, 1);
+    const firstDay = i === 0 && bd.days_incl_start ? start : addDays3(start, 1);
     const split2 = bdInterestParts(calc.interestBase, steps, firstDay, end, rate, daysYear);
     const gross = reducing ? split2.gross : last ? round211(calc.interestAmount - charged) : round211(calc.interestBase * rate * days / (100 * daysYear));
     if (!reducing && split2.parts.length === 1) split2.parts[0].interest = gross;
@@ -19379,7 +19672,7 @@ async function bdInterestSchedule(bdId) {
       // to start on the day the one before it finished — two stretches laying
       // claim to the same date, on a schedule whose whole job is that each day
       // is charged once.
-      from_date: i === 0 ? start : addDays2(start, 1),
+      from_date: i === 0 ? start : addDays3(start, 1),
       to_date: end,
       days,
       gross,
@@ -19464,7 +19757,7 @@ async function bdInterestWithRepayments(bd, from, to, rate, daysYear) {
   const pct = n19(bd.tds_pct);
   const tdsOn = (net) => pct > 0 && pct < 100 ? round211(net * pct / (100 - pct)) : 0;
   let balance = round211(n19(bdCalc(bd).interestBase));
-  let start = bd.days_incl_start ? from : addDays2(from, 1);
+  let start = bd.days_incl_start ? from : addDays3(from, 1);
   const out = [];
   const slice = (end, principal, paidNet, paidTds, repayDay) => {
     const d = Math.max(0, daysBetween4(start, end) + 1);
@@ -19497,7 +19790,7 @@ async function bdInterestWithRepayments(bd, from, to, rate, daysYear) {
     const paidTds = round211(n19(x.tds) + tdsOn(n19(x.net_no_tds)));
     slice(d, balance, n19(x.net), paidTds, true);
     balance = Math.max(0, round211(balance - n19(x.amt)));
-    start = addDays2(d, 1);
+    start = addDays3(d, 1);
   }
   if (balance > 4e-3 && to >= start) slice(to, balance, 0, 0, false);
   if (out.length) out[out.length - 1].last = true;
@@ -19815,7 +20108,7 @@ async function adjustAllBdExcessInterest(nbfcLike) {
   return done;
 }
 function accrualStart(bd, received) {
-  return bd.days_incl_start ? received : addDays2(received, 1);
+  return bd.days_incl_start ? received : addDays3(received, 1);
 }
 function firstUnpaid(paid, start) {
   let cur = start;
@@ -19823,7 +20116,7 @@ function firstUnpaid(paid, start) {
   for (const sp of spans) {
     const f = sp.from > start ? sp.from : start;
     if (f > cur) return { from: cur, next: f };
-    if (sp.to >= cur) cur = addDays2(sp.to, 1);
+    if (sp.to >= cur) cur = addDays3(sp.to, 1);
   }
   return { from: cur, next: null };
 }
@@ -19855,7 +20148,7 @@ async function bdInterestRange(bdId, fromIn, toIn, tillMonthEnd = false) {
       const pf = String(p.from_date || "").slice(0, 10);
       const pt = String(p.to_date || "").slice(0, 10);
       if (p.via_repayment && pf <= from && pt >= from && pt < to) {
-        from = addDays2(pt, 1);
+        from = addDays3(pt, 1);
         moved = true;
       }
     }
@@ -19888,7 +20181,7 @@ async function bdInterestRange(bdId, fromIn, toIn, tillMonthEnd = false) {
     return { ...out, blocked: `Already paid ${s7.from} \u2192 ${s7.to}.` + (bal.length ? ` Balance ${inr(bal[0].short)} due \u2014 pick ${bal[0].from} \u2192 ${bal[0].to} alone to pay it.` : ""), paid_to: s7.to };
   }
   const g = firstUnpaid(paid, A);
-  if (g.from < from) out.unpaid_before = { from: g.from, to: addDays2(from, -1) };
+  if (g.from < from) out.unpaid_before = { from: g.from, to: addDays3(from, -1) };
   const w = worked(from, to);
   const gross = w.gross;
   const tds = round211(gross * n19(bd.tds_pct) / 100);
@@ -20209,7 +20502,7 @@ async function bdInterestWindow(bdId, toDate) {
   const first = !!received && g.from === accrualStart(bd, received);
   const from = first ? received : g.from;
   const today = todayISO6();
-  const ceiling = g.next ? addDays2(g.next, -1) < today ? addDays2(g.next, -1) : today : today;
+  const ceiling = g.next ? addDays3(g.next, -1) < today ? addDays3(g.next, -1) : today : today;
   const blocked = !received ? "This bill is not funded yet." : mode === "discounted" ? "Interest repayment does not apply to this bill." : from > ceiling ? "Interest is paid up to date." : "";
   const blockedNote = !received ? "Interest starts accruing the day the money lands, so there is nothing to pay until this bill is received." : mode === "discounted" ? "The NBFC took its interest out of the disbursement when the bill was opened, so only the principal is left \u2014 use Full repayment." : from > today ? `Nothing has accrued since the last payment, which ran to ${lastTo}.` : "";
   const to = String(toDate || ceiling).slice(0, 10);
@@ -20217,7 +20510,7 @@ async function bdInterestWindow(bdId, toDate) {
   const span2 = first ? Math.max(0, daysBetween4(from, to) + (bd.days_incl_start ? 1 : 0)) : Math.max(0, daysBetween4(from, to) + 1);
   const daysYear = n19(bd.days_year) || 360;
   const steps = n19(bd.first_receipt_part) > 5e-3 ? [] : await principalRepaidByDate(bdId);
-  const split2 = bdInterestParts(calc.interestBase, steps, first && !bd.days_incl_start ? addDays2(from, 1) : from, to, n19(bd.interest_pct), daysYear);
+  const split2 = bdInterestParts(calc.interestBase, steps, first && !bd.days_incl_start ? addDays3(from, 1) : from, to, n19(bd.interest_pct), daysYear);
   const gross = steps.length ? split2.gross : round211(calc.interestBase * n19(bd.interest_pct) * span2 / (100 * daysYear));
   const tds = round211(gross * n19(bd.tds_pct) / 100);
   return {
@@ -40422,13 +40715,13 @@ function stamp() {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
 }
 async function snapshotGz() {
-  const snap = await dumpSql();
-  const buf = (0, import_node_zlib.gzipSync)(Buffer.from(snap.sql, "utf8"), { level: 9 });
+  const snap2 = await dumpSql();
+  const buf = (0, import_node_zlib.gzipSync)(Buffer.from(snap2.sql, "utf8"), { level: 9 });
   return {
-    at: snap.at,
-    tables: snap.tables,
-    rows: snap.rows,
-    bytes: snap.bytes,
+    at: snap2.at,
+    tables: snap2.tables,
+    rows: snap2.rows,
+    bytes: snap2.bytes,
     gz: buf.toString("base64"),
     gzBytes: buf.length,
     fileName: `rishabh-snapshot-${stamp()}.sql.gz`
@@ -40445,8 +40738,8 @@ async function dailyBackup(dirOverride) {
   if (!(0, import_node_fs2.existsSync)(dir)) (0, import_node_fs2.mkdirSync)(dir, { recursive: true });
   const file = (0, import_node_path2.join)(dir, `rishabh-oil-backup-${todayISO8()}.sql`);
   if ((0, import_node_fs2.existsSync)(file)) return { file, skipped: true };
-  const snap = await dumpSql();
-  (0, import_node_fs2.writeFileSync)(file, snap.sql, "utf-8");
+  const snap2 = await dumpSql();
+  (0, import_node_fs2.writeFileSync)(file, snap2.sql, "utf-8");
   const keep = 7;
   const olds = (0, import_node_fs2.readdirSync)(dir).filter((f) => /^rishabh-oil-backup-\d{4}-\d{2}-\d{2}\.sql$/.test(f)).sort();
   for (const f of olds.slice(0, Math.max(0, olds.length - keep))) {
@@ -40455,7 +40748,7 @@ async function dailyBackup(dirOverride) {
     } catch {
     }
   }
-  console.log(`[backup] daily backup written: ${file} (${snap.rows} rows)`);
+  console.log(`[backup] daily backup written: ${file} (${snap2.rows} rows)`);
   return { file, skipped: false };
 }
 
@@ -46261,9 +46554,9 @@ async function stockCountSheet(date) {
   return levels.map((l) => {
     const s7 = byProduct.get(Number(l.id));
     const wip = l.category === "intermediate";
-    const snap = !wip && !!s7 && s7.rate != null && Number(s7.rate) > 0;
-    const rate = wip ? 0 : snap ? Number(s7.rate) : rates.get(Number(l.id)) || 0;
-    const rate_basis = wip ? "wip" : snap ? "saved" : basis.get(Number(l.id))?.basis || null;
+    const snap2 = !wip && !!s7 && s7.rate != null && Number(s7.rate) > 0;
+    const rate = wip ? 0 : snap2 ? Number(s7.rate) : rates.get(Number(l.id)) || 0;
+    const rate_basis = wip ? "wip" : snap2 ? "saved" : basis.get(Number(l.id))?.basis || null;
     const actualQty = s7 && s7.actual_qty != null ? Number(s7.actual_qty) : null;
     return {
       product_id: l.id,
@@ -48951,7 +49244,7 @@ async function recordAudit(channel, args, result) {
   );
 }
 function registerIpc() {
-  const READONLY = /:list$|:get$|:items$|:issuances$|:sheet$|:outstanding$|:all$|:summary$|:transfers$|:fyTaxable$|:needs$|:breakdown$|:nextNo$|:liveUsers$|:ips$|:logs$|:dispatchableSales$|:mine$|:pendingCount$|:pending$|:lots$|:unmapped$|:unmappedCount$|:bargainLines$|:bargainNotes$|:bargainInterest$|:consignmentDraws$|^access:heartbeat$|^db:ping$|^db:snapshot$|^app:revision$|^auth:login$|^journal:booksFrom$|^tally:map$|^journal:openings$|^journal:opening$|^journal:accounts$|^journal:statement$|^journal:partyGsts$|^journal:splitNames$|^journal:mergePreview$|^bd:splits$|^notes:relinkCandidates$|^hostinger:status$|^hostinger:plans$|^hostinger:alert$|^journal:releasePreview$|^journal:provisional$|^journal:trialBalance$|^journal:groups$|^journal:groupNames$|^journal:groupTree$|^journal:ledgerMap$|^journal:pendingRefs$|^journal:billsOutstanding$|^journal:tradingAccount$|^dashboard:stats$|^vouchers:nextCode$|^vouchers:forDocument$|^vouchers:subtypes$|^vouchers:alterInfo$|^tfreight:kpis$|^dashboard:position$|^dashboard:layout$|^dashboard:saveLayout$|^productMerge:preview$|^skuRates:parties$|^skuRates:partyCounts$|^consignment:openingLog$|^tags:list$|^tags:for$|^tags:contents$|^consignment:openingLots$|^consignment:invoices$|^tankers:quality$|^tankers:qualityMany$|^tankers:ffaHistory$|^orders:quality$|^gate:partyCategories$|^gate:mncHoldings$|^consignment:outGateChoices$|^gate:waivedOuts$|^gate:forRecord$|^notify:rules$|^notify:list$|^notify:run$|^notify:preview$|^notify:people$|^notify:mutes$|^treasury:alerts$|^treasury:paymentTracker$|^fd:pinStatus$|^facility:exposures$|^facility:headroom$|^company:setActive$|^company:getActive$|^factory:active$|^factory:companies$|^session:setUser$|^lc:repayments$|^lc:parts$|^lc:parts$|^lc:allRepayments$|^lc:getLimit$|^lc:bankLimits$|^lc:commission$|^lc:commissionCandidates$|^lc:refund$|^lc:refundCandidates$|^journal:accountNames$|^lc:paymentIns$|^lc:openTradingInvoices$|^files:pickDocument$|^files:openDocument$|^bankRecon:imports$|^bankRecon:list$|^bankRecon:suggest$|^bd:kpis$|^bd:limits$|^skuStock:adjustments$|^skuOpening:list$|^skuOpening:date$|^stockCount:previous$|^orders:intercompanySource$|^stockOpening:list$|^stockOpening:date$|^stockOpening:sets$|^stockOpening:setLines$|^stockOpening:ppStages$|^stockOpening:ppFreeTotals$|^production:ppDraws$|^bargains:linkedInvoices$|^bargains:linkedVouchers$|^bargains:voucherChoices$|^cashRegister:voucherChoices$|^cashRegister:parties$|^cashRegister:parts$|^salesBargains:linkedVouchers$|^salesBargains:voucherChoices$|^bargains:adjustments$|^history:list$|^stockOpening:ppVessels$|^stockOpening:ppReceivers$|^stockOpening:ppWriteoffs$|^work:board$|^work:cutoff$|^work:processes$|^formulationSubcategory:list$|^formulations:versions$|^facility:limitHistory$|^bd:limitReductions$|^bd:allRepayments$|^bd:interestSchedule$|^bd:interestWindow$|^bd:interestPayments$|^bd:linkedOrders$|^bd:salesInvoices$|^bd:parties$|^bd:allParties$|^bd:openTradingInvoices$|^bd:paymentIns$|^bd:partyPayments$|^bd:receiptParts$|^access:entryWindows$|^access:entityHistory$|^trading:list$|^sales:series$|^sales:invoiceGaps$|^salesBargains:returns$|^salesBargains:linkedInvoices$|^salesBargains:unattributedReturns$|^tbill:orphans$|^tbill:rcmRegister$|^production:report$|^production:mix$|^repairs:splitTanker:list$|^vouchers:cashflow$|^repairs:paisa:list$|^tallyNotes:(preview|salesCheck|salesPreview|registerCheck|registerPreview|health|batches|companyBanks|bankSuggest|bankCheck|bankPreview|drafts|bankBooks|bankBook|lineNotes)$|^sales:(tdsPreview|tdsMap|cancelledNos|shortageNotes|shortageNoteMap)$|^orders:(dnNotes|dnNoteMap)$|^suppliers:tdsRecalc$|^(bd|lc):refund(Dues|Totals)$/;
+  const READONLY = /:list$|:get$|:items$|:issuances$|:sheet$|:outstanding$|:all$|:summary$|:transfers$|:fyTaxable$|:needs$|:breakdown$|:nextNo$|:liveUsers$|:ips$|:logs$|:dispatchableSales$|:mine$|:pendingCount$|:pending$|:lots$|:unmapped$|:unmappedCount$|:bargainLines$|:bargainNotes$|:bargainInterest$|:consignmentDraws$|^access:heartbeat$|^db:ping$|^db:snapshot$|^app:revision$|^auth:login$|^journal:booksFrom$|^tally:map$|^journal:openings$|^journal:opening$|^journal:accounts$|^journal:statement$|^journal:partyGsts$|^journal:splitNames$|^journal:mergePreview$|^bd:splits$|^notes:relinkCandidates$|^hostinger:status$|^hostinger:plans$|^hostinger:alert$|^journal:releasePreview$|^journal:provisional$|^journal:trialBalance$|^journal:groups$|^journal:groupNames$|^journal:groupTree$|^journal:ledgerMap$|^journal:pendingRefs$|^journal:billsOutstanding$|^journal:tradingAccount$|^dashboard:stats$|^vouchers:nextCode$|^vouchers:forDocument$|^vouchers:subtypes$|^vouchers:alterInfo$|^tfreight:kpis$|^dashboard:position$|^dashboard:layout$|^dashboard:saveLayout$|^productMerge:preview$|^skuRates:parties$|^skuRates:partyCounts$|^consignment:openingLog$|^tags:list$|^tags:for$|^tags:contents$|^consignment:openingLots$|^consignment:invoices$|^tankers:quality$|^tankers:qualityMany$|^tankers:ffaHistory$|^orders:quality$|^gate:partyCategories$|^gate:mncHoldings$|^consignment:outGateChoices$|^gate:waivedOuts$|^gate:forRecord$|^notify:rules$|^notify:list$|^notify:run$|^notify:preview$|^notify:people$|^notify:mutes$|^treasury:alerts$|^treasury:paymentTracker$|^fd:pinStatus$|^fd:voucherChoices$|^facility:exposures$|^facility:headroom$|^company:setActive$|^company:getActive$|^factory:active$|^factory:companies$|^session:setUser$|^lc:repayments$|^lc:parts$|^lc:parts$|^lc:allRepayments$|^lc:getLimit$|^lc:bankLimits$|^lc:commission$|^lc:commissionCandidates$|^lc:refund$|^lc:refundCandidates$|^journal:accountNames$|^lc:paymentIns$|^lc:openTradingInvoices$|^files:pickDocument$|^files:openDocument$|^bankRecon:imports$|^bankRecon:list$|^bankRecon:suggest$|^bd:kpis$|^bd:limits$|^skuStock:adjustments$|^skuOpening:list$|^skuOpening:date$|^stockCount:previous$|^orders:intercompanySource$|^stockOpening:list$|^stockOpening:date$|^stockOpening:sets$|^stockOpening:setLines$|^stockOpening:ppStages$|^stockOpening:ppFreeTotals$|^production:ppDraws$|^bargains:linkedInvoices$|^bargains:linkedVouchers$|^bargains:voucherChoices$|^cashRegister:voucherChoices$|^cashRegister:parties$|^cashRegister:parts$|^salesBargains:linkedVouchers$|^salesBargains:voucherChoices$|^bargains:adjustments$|^history:list$|^stockOpening:ppVessels$|^stockOpening:ppReceivers$|^stockOpening:ppWriteoffs$|^work:board$|^work:cutoff$|^work:processes$|^formulationSubcategory:list$|^formulations:versions$|^facility:limitHistory$|^bd:limitReductions$|^bd:allRepayments$|^bd:interestSchedule$|^bd:interestWindow$|^bd:interestPayments$|^bd:linkedOrders$|^bd:salesInvoices$|^bd:parties$|^bd:allParties$|^bd:openTradingInvoices$|^bd:paymentIns$|^bd:partyPayments$|^bd:receiptParts$|^access:entryWindows$|^access:entityHistory$|^trading:list$|^sales:series$|^sales:invoiceGaps$|^salesBargains:returns$|^salesBargains:linkedInvoices$|^salesBargains:unattributedReturns$|^tbill:orphans$|^tbill:rcmRegister$|^production:report$|^production:mix$|^repairs:splitTanker:list$|^vouchers:cashflow$|^repairs:paisa:list$|^tallyNotes:(preview|salesCheck|salesPreview|registerCheck|registerPreview|health|batches|companyBanks|bankSuggest|bankCheck|bankPreview|drafts|bankBooks|bankBook|lineNotes)$|^sales:(tdsPreview|tdsMap|cancelledNos|shortageNotes|shortageNoteMap)$|^orders:(dnNotes|dnNoteMap)$|^suppliers:tdsRecalc$|^(bd|lc):refund(Dues|Totals)$/;
   const AUDIT_SKIP = /* @__PURE__ */ new Set(["config:get", "config:save", "session:setUser", "hostinger:setToken"]);
   const handle = (channel, fn) => {
     ipcMain.handle(channel, async (e, args) => {
@@ -48987,20 +49280,20 @@ function registerIpc() {
     if (String(who2?.rows[0]?.role || "") !== "admin") {
       throw new Error("Only an administrator can download the database.");
     }
-    const snap = await snapshotGz();
+    const snap2 = await snapshotGz();
     await logEvent(
       user.id,
       user.username,
       machineIp(),
       "Downloaded a database snapshot",
-      `${snap.rows.toLocaleString()} rows across ${snap.tables} tables \xB7 ${(snap.gzBytes / 1048576).toFixed(2)} MB`,
+      `${snap2.rows.toLocaleString()} rows across ${snap2.tables} tables \xB7 ${(snap2.gzBytes / 1048576).toFixed(2)} MB`,
       getActiveCompanyId(),
       "Database",
       null,
       null
     ).catch(() => {
     });
-    return snap;
+    return snap2;
   });
   handle("config:get", () => ({ url: getConfiguredUrl() }));
   handle("config:save", async (_e, { url, token }) => {
@@ -50230,6 +50523,11 @@ function registerIpc() {
   handle("fdNeed:list", async (_e, { lcId }) => (await Promise.resolve().then(() => (init_fixedDeposits(), fixedDeposits_exports))).lcSecurityNeed(Number(lcId)));
   handle("fd:save", async (_e, { values }) => (await Promise.resolve().then(() => (init_fixedDeposits(), fixedDeposits_exports))).saveFd(values));
   handle("fd:close", async (_e, { id, values }) => (await Promise.resolve().then(() => (init_fixedDeposits(), fixedDeposits_exports))).closeFd(Number(id), values));
+  handle("fd:release", async (_e, { values }) => (await Promise.resolve().then(() => (init_fixedDeposits(), fixedDeposits_exports))).releaseFd(values));
+  handle("fd:renew", async (_e, { values }) => (await Promise.resolve().then(() => (init_fixedDeposits(), fixedDeposits_exports))).renewFd(values));
+  handle("fd:undo", async (_e, { id }) => (await Promise.resolve().then(() => (init_fixedDeposits(), fixedDeposits_exports))).undoFdMovement(Number(id)));
+  handle("fd:linkEntries", async (_e, { values }) => (await Promise.resolve().then(() => (init_fixedDeposits(), fixedDeposits_exports))).linkFdMovement(values));
+  handle("fd:voucherChoices", async (_e, { values }) => (await Promise.resolve().then(() => (init_fixedDeposits(), fixedDeposits_exports))).fdCreditChoices(values));
   handle("fd:reopen", async (_e, { id }) => (await Promise.resolve().then(() => (init_fixedDeposits(), fixedDeposits_exports))).reopenFd(Number(id)));
   handle("fd:delete", async (_e, { id }) => (await Promise.resolve().then(() => (init_fixedDeposits(), fixedDeposits_exports))).deleteFd(Number(id)));
   handle("fd:move", async (_e, { values }) => (await Promise.resolve().then(() => (init_fixedDeposits(), fixedDeposits_exports))).moveFdCompany(values));
@@ -50778,9 +51076,9 @@ async function sqlFromDbFile(buf, live) {
         `That database has no ${missing.join(", ")} table${missing.length === 1 ? "" : "s"} \u2014 it is not this app's database.`
       );
     }
-    const snap = await dumpSql(c);
-    if (!snap.rows) throw new Error("That database file is empty \u2014 nothing would be restored.");
-    return snap.sql;
+    const snap2 = await dumpSql(c);
+    if (!snap2.rows) throw new Error("That database file is empty \u2014 nothing would be restored.");
+    return snap2.sql;
   } catch (e) {
     const msg = e.message || "";
     throw new Error(
@@ -51204,15 +51502,15 @@ function startHttpServer({ port, webRoot }) {
           companyId: s7.companyId,
           ip: clientIp(req)
         };
-        const snap = await runInRequestContext(
+        const snap2 = await runInRequestContext(
           ctx,
           () => Promise.resolve(fn({}, {}))
         );
-        const body2 = Buffer.from(snap.gz, "base64");
+        const body2 = Buffer.from(snap2.gz, "base64");
         res.writeHead(200, {
           "content-type": "application/gzip",
           "content-length": body2.length,
-          "content-disposition": `attachment; filename="${snap.fileName}"`,
+          "content-disposition": `attachment; filename="${snap2.fileName}"`,
           "cache-control": "no-store"
         });
         return res.end(body2);
