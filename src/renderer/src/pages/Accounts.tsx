@@ -20298,7 +20298,9 @@ Delete ${doc}?`)) return
                 </div>
                 <span style={{ padding: '0 12px 0 8px', minWidth: 0, overflow: 'hidden' }}>{typeChip(typeOf(r))}</span>
                 <span style={{ padding: '0 8px 0 4px', minWidth: 0 }}>
-                  <span style={{ display: 'block', ...figS(11.5), ...clip }}>{String(r.voucher_code || r.vch_no || '—')}</span>
+                  <span title={docRef(r) ? `${String(r.voucher_code || r.vch_no || '')} · Ref ${docRef(r)!.full}` : undefined} style={{ display: 'block', ...figS(11.5), ...clip }}>
+                    {String(r.voucher_code || r.vch_no || '—')}
+                  </span>
                   {/* Where it came from: posted by a document, booked from Tally, or keyed in. */}
                   {r.origin && !r.provisional && (
                     <span
@@ -20344,7 +20346,7 @@ Delete ${doc}?`)) return
                       {/* Cut from the START when it does not fit: the end of a
                           number (…03262320003) is the part that tells one from
                           another. */}
-                      <span className="block truncate" title={String(ref.no)} style={{ ...figS(11, A.link), textDecoration: 'underline', textUnderlineOffset: 2, direction: 'rtl', textAlign: 'left' }}>
+                      <span className="block truncate" title={docRef(r) && docRef(r)!.no !== ref.full ? `${docRef(r)!.no} · ${ref.kind}: ${ref.full}` : ref.full} style={{ ...figS(11, A.link), textDecoration: 'underline', textUnderlineOffset: 2, direction: 'rtl', textAlign: 'left' }}>
                         <bdi>{ref.no}</bdi>
                       </span>
                       <span className="block truncate" style={{ fontSize: 9, fontWeight: 800, letterSpacing: '.07em', textTransform: 'uppercase', marginTop: 1, ...refKindStyle(ref.kind) }}>
@@ -21000,6 +21002,8 @@ Delete ${doc}?`)) return
         const dc = (v: number, side: 'dr' | 'cr'): string => `${formatINR(Math.abs(v))} ${side === 'dr' ? 'Dr' : 'Cr'}`
         const signed = (v: number): string => (Math.abs(v) < 0.005 ? 'Nil' : dc(v, v > 0 ? 'dr' : 'cr'))
         const vNo = (x: Row | null | undefined): string => String(x?.code || x?.vch_no || '')
+        // The bill's actual number behind the voucher's own (SAL/92 → KRFIN/150), for the hovers.
+        const vRef = (x: Row | null | undefined): string => (x?.code && x?.vch_no && String(x.vch_no) !== String(x.code) ? ` · Ref ${String(x.vch_no)}` : '')
         const vType = (t: unknown): string => {
           const s2 = String(t || '').toLowerCase()
           return s2 ? s2.replace(/\b\w/g, (m) => m.toUpperCase()) : ''
@@ -21296,7 +21300,7 @@ Delete ${doc}?`)) return
                       title={
                         sett.length
                           ? `${String(b.ref || 'This bill')} · ${dc(n(b.opening), side)}\nSettled by:\n` +
-                            sett.map((x) => `  ${formatDate(x.entry_date)}  ${vType(x.vch_type)} ${vNo(x)}  ${formatINR(Math.abs(n(x.amount)))}`).join('\n') +
+                            sett.map((x) => `  ${formatDate(x.entry_date)}  ${vType(x.vch_type)} ${vNo(x)}${vRef(x)}  ${formatINR(Math.abs(n(x.amount)))}`).join('\n') +
                             `\nPending: ${pend > 0.004 ? dc(pend, side) : 'Nil'}`
                           : 'Nothing set against this bill yet'
                       }
@@ -21355,7 +21359,7 @@ Delete ${doc}?`)) return
                           onClick={() => openRowSource({ ...x, id: x.entry_id }, ledgerId)}
                           title={
                             x.entry_id
-                              ? `Open ${vType(x.vch_type) || 'voucher'} ${vNo(x)}${x.order_id ? ' — the purchase' : x.sale_id ? ' — the sale' : ''}${x.narration ? ` · ${String(x.narration)}` : ''}`
+                              ? `Open ${vType(x.vch_type) || 'voucher'} ${vNo(x)}${vRef(x)}${x.order_id ? ' — the purchase' : x.sale_id ? ' — the sale' : ''}${x.narration ? ` · ${String(x.narration)}` : ''}`
                               : String(x.narration || '')
                           }
                           className="group flex min-w-0 items-baseline gap-2.5 rounded-[4px] text-left hover:bg-[#EEF4FB] disabled:cursor-default disabled:hover:bg-transparent"
@@ -21393,6 +21397,7 @@ Delete ${doc}?`)) return
                                     <span style={{ fontSize: 9, fontWeight: 900, letterSpacing: '.06em', color: '#fff', background: tint, borderRadius: 3, padding: '1px 6px' }}>SPLIT</span>
                                     <span style={{ fontSize: 12, fontWeight: 800 }}>
                                       {vType(x.vch_type)} {vNo(x)}
+                                      {vRef(x)}
                                     </span>
                                     <span style={{ fontSize: 11, fontWeight: 600, color: '#5A6B62' }}>
                                       · {formatDate(x.entry_date)} · over {parts.length} bills
