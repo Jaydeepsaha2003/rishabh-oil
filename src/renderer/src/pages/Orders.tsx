@@ -3611,14 +3611,20 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
       .catch(() => { if (active) setLots([]) })
     return () => { active = false }
   }, [formPage, directMode, form.supplier_id, editing])
+  // What the invoice being edited already draws from each bargain: the balance
+  // has it taken off, so it is added back before judging "over its balance".
+  const [ownBg, setOwnBg] = useState<Record<string, number>>({})
+  const bgBalance = (b: Row): number => (Number(b.balance_qty) || 0) + (ownBg[String(b.id)] || 0)
   // Reopening a direct purchase: restore how its quantity was drawn.
   useEffect(() => {
+    setOwnBg({})
     if (!formPage || !editing?.is_consignment) { setBgLines([{ bargain_id: '', qty: '' }]); return }
     let active = true
     window.api.orders
       .bargainLines(Number(editing.id))
       .then((rows) => {
         if (!active) return
+        setOwnBg(Object.fromEntries(rows.map((r) => [String(r.bargain_id), Number(r.qty) || 0])))
         setBgLines(
           rows.length
             ? rows.map((r) => ({ bargain_id: String(r.bargain_id), qty: String(r.qty) }))
@@ -3685,7 +3691,20 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
     let active = true
     window.api.consignment
       .summary()
-      .then((rows) => { if (active) setPartyStockAll(rows) })
+      .then((rows) => {
+        if (!active) return
+        // The invoice being edited is already taken off the balance; its own
+        // quantity is still its to use.
+        setPartyStockAll(
+          rows.map((r) =>
+            editing?.is_consignment &&
+            Number(r.supplier_id) === Number(editing.supplier_id) &&
+            Number(r.product_id) === Number(editing.oil_type_id)
+              ? { ...r, balance: (Number(r.balance) || 0) + (Number(editing.ordered_qty) || 0) }
+              : r
+          )
+        )
+      })
       .catch(() => { if (active) setPartyStockAll([]) })
     return () => { active = false }
   }, [formPage, directMode, editing])
@@ -7155,6 +7174,9 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
                                       __WEB__ && '!text-[13px] !font-extrabold'
                                     )}
                                   >
+                                    {/* Part of a lot: say how much of it is on this invoice. */}
+                                    {part &&
+                                      `${formatNum(g.rows.reduce((t, r) => t + (lotIds.includes(Number(r.id)) ? Number(r.qty) || 0 : 0), 0))} of `}
                                     {formatNum(g.qty)} {g.uom}
                                   </span>
                                   {g.rows.length > 1 && (
@@ -7304,7 +7326,7 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
                       <div className="grid gap-2">
                         {bgLines.map((line, index) => {
                           const bg = bargains.find((b) => String(b.id) === String(line.bargain_id))
-                          const bal = bg ? Number(bg.balance_qty) || 0 : 0
+                          const bal = bg ? bgBalance(bg) : 0
                           const qty = Number(line.qty) || 0
                           return (
                             <div
@@ -7330,9 +7352,9 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
                                   <SelectContent>
                                     {directBargains.map((b) => (
                                       <SelectItem key={b.id} value={String(b.id)}>
-                                        {b.bargain_no} · {formatDate(b.bargain_date)} · bal {formatNum(b.balance_qty)}{' '}
+                                        {b.bargain_no} · {formatDate(b.bargain_date)} · bal {formatNum(bgBalance(b))}{' '}
                                         {b.uom} @ {formatINR(b.rate_per_uom)}
-                                        {Number(b.balance_qty) + 1e-6 >= totalQty ? ' · covers it' : ''}
+                                        {bgBalance(b) + 1e-6 >= totalQty ? ' · covers it' : ''}
                                       </SelectItem>
                                     ))}
                                   </SelectContent>

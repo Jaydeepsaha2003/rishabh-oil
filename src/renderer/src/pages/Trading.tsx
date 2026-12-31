@@ -1299,6 +1299,31 @@ export function Trading({
   // The deal the detail drawer is open on. Website only: the desktop register
   // opens a deal in place, underneath its own row.
   const [detailDeal, setDetailDeal] = useState<Row | null>(null)
+  // CHECK OFF, as on the ledger: a click ticks the row instead of opening it.
+  // Colour only, nothing saved to the books. Kept for the session, so the ticks
+  // hold through opening a deal, another page or a refresh. Null is off.
+  const [ticks, setTicksState] = useState<Set<number> | null>(() => {
+    try {
+      const v = sessionStorage.getItem('trading-ticks')
+      return v ? new Set<number>(JSON.parse(v)) : null
+    } catch {
+      return null
+    }
+  })
+  const setTicks = (v: Set<number> | null): void => {
+    try {
+      if (v) sessionStorage.setItem('trading-ticks', JSON.stringify([...v]))
+      else sessionStorage.removeItem('trading-ticks')
+    } catch {
+      // private window: the ticks just are not remembered
+    }
+    setTicksState(v)
+  }
+  const toggleTick = (id: number): void => {
+    const x = new Set(ticks)
+    if (!x.delete(id)) x.add(id)
+    setTicks(x)
+  }
   // The register reads a trade as a margin; Payments reads the same trades
   // as bills — what is still owed on each side and how it is being settled.
   // Kept for the session, so coming back from a voucher lands on the same view.
@@ -2022,6 +2047,15 @@ export function Trading({
       title: `${formatDate(d.deal_date)} · ${String(d.product_code || d.product_name || '')}`.trim(),
       subtitle: `${d.supplier_name || '—'} → ${d.customer_name || '—'} · ${formatNum(d.purchase_qty)} ${d.purchase_uom || 'MT'}`
     })
+
+  // Only the ticked deals on screen are counted; a filter hides, it does not untick.
+  const tickedDeals = ticks ? filteredDeals.filter((d) => ticks.has(Number(d.id))) : []
+  const sumTicked = (k: string): number => Math.round(tickedDeals.reduce((t, d) => t + n(d[k]), 0) * 1000) / 1000
+  const tickSum = (label: string, v: string, fg = '#0A1F17'): React.JSX.Element => (
+    <span className="whitespace-nowrap">
+      {label} <b className="ml-0.5 text-[13px] tabular-nums" style={{ color: fg }}>{v}</b>
+    </span>
+  )
 
   const totalMargin = filteredDeals.reduce((s, d) => s + n(d.margin), 0)
   const totalPurchase = filteredDeals.reduce((s, d) => s + n(d.purchase_taxable), 0)
@@ -3428,8 +3462,8 @@ export function Trading({
       </div>
       )}
 
-      <div className={cn('relative w-72', __WEB__ && '!flex !w-full !items-center !gap-2.5')}>
-        <div className={cn(__WEB__ && 'relative min-w-[240px] flex-1')}>
+      <div className={cn('relative flex w-96 items-center gap-2', __WEB__ && '!flex !w-full !items-center !gap-2.5')}>
+        <div className={cn('relative flex-1', __WEB__ && 'min-w-[240px]')}>
           <Search className={cn('pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground', __WEB__ && '!left-3 !h-4 !w-4 !text-[#5A6B62]')} />
           <Input
             value={search}
@@ -3440,6 +3474,19 @@ export function Trading({
         </div>
         {dealTagOptions.length > 0 && (
           <MultiSelectFilter options={dealTagOptions} value={dealTagSel} onApply={setDealTagSel} allLabel="All tags" label="Tags" className="h-[42px] shrink-0" />
+        )}
+        {!ticks && filteredDeals.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setTicks(new Set())}
+            title="Click rows to tick them off as you check them — nothing is saved, cleared on Stop"
+            className={cn(
+              'flex h-9 shrink-0 items-center gap-1.5 rounded-[4px] border border-[#BFE3CB] bg-[#F4FBF6] px-3 text-[12px] font-extrabold text-[#0B6B45] hover:bg-[#E9F5EE]',
+              __WEB__ && '!h-[42px]'
+            )}
+          >
+            <Check className="h-4 w-4" /> Check off
+          </button>
         )}
         {/* Products this book trades, as a segmented control rather than a
             dropdown: two or three is the usual number, they fit, and a count
@@ -3538,6 +3585,7 @@ export function Trading({
             <TableBody>
               {filteredDeals.map((d, i) => {
                 const open = expanded.has(Number(d.id))
+                const ticked = !!ticks?.has(Number(d.id))
                 const pl: Row[] = Array.isArray(d.purchase_lines) ? d.purchase_lines : []
                 const sl: Row[] = Array.isArray(d.sale_lines) ? d.sale_lines : []
                 // The sale side grouped by buyer. Empty only for a deal with
@@ -3556,10 +3604,15 @@ export function Trading({
                     // here, and an open row goes white to join the panel below.
                     __WEB__ && '!border-b-[#EAF0E9] !border-l-[3px] [&>td]:!py-2.5',
                     __WEB__ && (n(d.margin) < 0 ? '!border-l-[#B3261E]' : '!border-l-[#12855A]'),
-                    __WEB__ && (open ? '!bg-white hover:!bg-white' : '!bg-white hover:!bg-[#F7FAF6]')
+                    __WEB__ && (open ? '!bg-white hover:!bg-white' : '!bg-white hover:!bg-[#F7FAF6]'),
+                    ticked && '[&>td]:!bg-[#D9F2E1]'
                   )}
-                  onClick={() => (__WEB__ ? setDetailDeal(d) : toggleExpanded(Number(d.id)))}
-                  onClickCapture={(e) => otherCoClick(e, d)}
+                  onClick={() => (ticks ? toggleTick(Number(d.id)) : __WEB__ ? setDetailDeal(d) : toggleExpanded(Number(d.id)))}
+                  onClickCapture={(e) => {
+                    // Ticking another company's deal is not opening it; its own buttons still are.
+                    if (ticks && !(e.target as HTMLElement).closest('button:not([data-tick])')) return
+                    otherCoClick(e, d)
+                  }}
                   title={allCos && Number(d.company_id) !== Number(coCtx.companyId) ? `${d.company_name} — click to open it in that company` : undefined}
                 >
                   <TableCell className={cn('py-1.5 text-[13px] tabular-nums text-[#1a2c56]', __WEB__ && '!text-[13px] !font-bold !text-[#0A1F17]')}>
@@ -3568,7 +3621,36 @@ export function Trading({
                           unfolds under the row. The website's caret points
                           right at a panel that slides in from the right, so
                           it stays where it is. */}
-                      {open && !__WEB__ ? <ChevronDown className="h-3.5 w-3.5 shrink-0" /> : <ChevronRight className={cn('h-3.5 w-3.5 shrink-0 text-muted-foreground', __WEB__ && '!h-[18px] !w-[18px] !text-[#5A6B62]')} />}
+                      {ticks && (
+                        <button
+                          type="button"
+                          data-tick
+                          role="checkbox"
+                          aria-checked={ticked}
+                          aria-label="Tick this deal"
+                          className={cn(
+                            'flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[3px] border',
+                            ticked ? 'border-[#12855A] bg-[#12855A] text-white' : 'border-[#9FC2AC] bg-white'
+                          )}
+                        >
+                          {ticked && <Check className="h-3 w-3" />}
+                        </button>
+                      )}
+                      {ticks ? (
+                        <button
+                          type="button"
+                          title="Open this deal"
+                          aria-label="Open this deal"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            if (__WEB__) setDetailDeal(d)
+                            else toggleExpanded(Number(d.id))
+                          }}
+                          className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[3px] hover:bg-[#EAF0E9]"
+                        >
+                          <ChevronRight className={cn('h-[18px] w-[18px] text-[#5A6B62]', open && 'rotate-90')} />
+                        </button>
+                      ) : open && !__WEB__ ? <ChevronDown className="h-3.5 w-3.5 shrink-0" /> : <ChevronRight className={cn('h-3.5 w-3.5 shrink-0 text-muted-foreground', __WEB__ && '!h-[18px] !w-[18px] !text-[#5A6B62]')} />}
                       {formatDate(d.deal_date)}
                       {allCos && (
                         <CompanyTag id={d.company_id} name={d.company_name} />
@@ -3846,6 +3928,41 @@ export function Trading({
           </div>
         )}
       </div>
+      {/* What the ticked deals come to. At the foot, so it stays in sight down
+          a long list and never shifts the rows being clicked. */}
+      {ticks && (
+        <div className="sticky bottom-2 z-20 mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-[5px] border border-[#BFE3CB] bg-[#E9F5EE] px-3.5 py-2.5 text-[12px] font-bold text-[#5A6B62] shadow-[0_8px_24px_-8px_rgba(10,31,23,.35)]">
+          <span className="flex items-center gap-1.5 text-[13px] font-extrabold text-[#0B6B45]">
+            <Check className="h-4 w-4" /> {tickedDeals.length} of {filteredDeals.length} ticked
+          </span>
+          {tickedDeals.length > 0 ? (
+            <>
+              {tickSum('Qty', formatNum(sumTicked('purchase_qty')))}
+              {tickSum('Purchase', formatINR(sumTicked('purchase_taxable')))}
+              {tickSum('Sale', formatINR(sumTicked('sale_amount')))}
+              {tickSum('Margin', formatINR(sumTicked('margin')), sumTicked('margin') < 0 ? '#B3261E' : '#0B6B45')}
+            </>
+          ) : (
+            <span className="font-semibold">Click a row to tick it · press › to open a deal · nothing is saved</span>
+          )}
+          <span className="flex-1" />
+          <button
+            type="button"
+            onClick={() => setTicks(new Set())}
+            disabled={!ticks.size}
+            className="h-8 rounded-[4px] border border-[#BFE3CB] bg-white px-3 text-[12px] font-bold text-[#33473E] disabled:opacity-50"
+          >
+            Clear ticks
+          </button>
+          <button
+            type="button"
+            onClick={() => setTicks(null)}
+            className="h-8 rounded-[4px] bg-[#0B3D2E] px-3 text-[12px] font-extrabold text-[#C7F03F] hover:bg-[#0A3327]"
+          >
+            Stop checking
+          </button>
+        </div>
+      )}
       </>)}
 
       {/* The deal, opened from its row.

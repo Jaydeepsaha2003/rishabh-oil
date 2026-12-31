@@ -1315,12 +1315,20 @@ export async function updateOrder(id: number, v: Row): Promise<{ id: number }> {
   // parcels only exist in the latter — resolving them against the active
   // company found none of them, and re-picked nothing.
   const lotCompany = n(cur.rows[0]?.company_id) || getActiveCompanyId()
-  const picks = toLotPicks(v.consignment_lot_ids)
   // Put back what this invoice was holding BEFORE working out what it now
   // takes: a part-withdrawal it made is merged back into its parcel by the
   // release, and a plan drawn up before that would be reading parcel sizes
   // that are about to change under it.
-  if (wasConsignment) await releaseConsignmentLots(id)
+  const home = wasConsignment ? await releaseConsignmentLots(id) : new Map<number, number>()
+  // The form names the slices this invoice held, and the release has just merged
+  // those back into their parcels, so follow each to where it went. Whole lots
+  // first, then the part-used one, then new ticks: an unchanged save draws the
+  // same amounts again.
+  const rank = (lot: number): number => (!home.has(lot) ? 2 : home.get(lot) === lot ? 0 : 1)
+  const picks = toLotPicks(v.consignment_lot_ids)
+    .sort((a, b) => rank(a.id) - rank(b.id))
+    .map((x) => ({ ...x, id: home.get(x.id) ?? x.id }))
+    .filter((x, i, all) => all.findIndex((y) => y.id === x.id) === i)
   // Re-picked tankers redefine where the quantity comes from — checked before
   // any write, and the quantity itself stays the one that was typed.
   let drawPlan: DrawPlan | null = null

@@ -903,30 +903,36 @@ export async function autoAssignConsignmentLots(
 }
 
 // Free every lot an invoice held (on edit or delete) so they become pending again.
-export async function releaseConsignmentLots(orderId: number): Promise<void> {
+// Returns where each held row ended up: itself, or the parcel its slice merged into.
+export async function releaseConsignmentLots(orderId: number): Promise<Map<number, number>> {
   const c = getClient()
   // A slice this invoice took out of a parcel goes back INTO that parcel, not
   // back into the pending list as a parcel of its own — otherwise editing one
   // invoice twice would leave a lot standing as five fragments of itself.
-  const slices = toPlain(
+  const held = toPlain(
     await c.execute({
-      sql: 'SELECT id, qty, split_from FROM consignment_stock WHERE order_id = ? AND split_from IS NOT NULL',
+      sql: 'SELECT id, split_from FROM consignment_stock WHERE order_id = ?',
       args: [orderId]
     })
   )
-  for (const sl of slices) {
-    const parent = await c.execute({
-      sql: 'SELECT id, qty FROM consignment_stock WHERE id = ? LIMIT 1',
-      args: [n(sl.split_from)]
+  const home = new Map<number, number>()
+  for (const h of held) {
+    const id = n(h.id)
+    home.set(id, id)
+    if (!h.split_from) continue
+    // Never into a parcel another invoice has since taken: that would restate
+    // the other invoice's quantity.
+    const merged = await c.execute({
+      sql: `UPDATE consignment_stock
+            SET qty = ROUND(qty + (SELECT x.qty FROM consignment_stock x WHERE x.id = ?), 3)
+            WHERE id = ? AND (order_id IS NULL OR order_id = ?)`,
+      args: [id, n(h.split_from), orderId]
     })
-    if (!parent.rows.length) continue
-    await c.execute({
-      sql: 'UPDATE consignment_stock SET qty = ? WHERE id = ?',
-      args: [round3(n(toPlain(parent)[0].qty) + n(sl.qty)), n(sl.split_from)]
-    })
-    await c.execute({ sql: 'DELETE FROM consignment_stock WHERE id = ?', args: [n(sl.id)] })
+    if (!merged.rowsAffected) continue
+    await c.execute({ sql: 'DELETE FROM consignment_stock WHERE id = ?', args: [id] })
+    home.set(id, n(h.split_from))
   }
-  // A slice whose parent is gone cannot be merged; it is freed like any other
+  // A slice whose parent is gone or taken cannot be merged; it is freed like any other
   // parcel below, which keeps its quantity in the register either way.
   await c.execute({
     sql: `UPDATE consignment_stock
@@ -934,6 +940,7 @@ export async function releaseConsignmentLots(orderId: number): Promise<void> {
           WHERE order_id = ?`,
     args: [orderId]
   })
+  return home
 }
 
 
