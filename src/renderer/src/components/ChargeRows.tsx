@@ -134,7 +134,8 @@ export function ChargeLedgerPicker({ value, onPick, companyId }: { value: string
         </button>
       </PopoverTrigger>
       <PopoverContent align="start" container={dialogOf(trigger.current)} className="w-[min(480px,calc(100vw-32px))] p-0">
-        <Command>
+        {/* Every word typed must be there: the default loose match offered LC WITH HDFC for "LC WITH CSB". */}
+        <Command filter={(v, q) => (q.toLowerCase().split(/\s+/).every((w) => v.toLowerCase().includes(w)) ? 1 : 0)}>
           <CommandInput placeholder="Search ledger or group…" value={query} onValueChange={setQuery} />
           <CommandList className="max-h-[340px]">
             <CommandEmpty>

@@ -42,6 +42,8 @@ export async function ownedVoucherIds(): Promise<Set<number>> {
     queries.push('SELECT journal_id AS entry_id FROM bd_refund_vouchers WHERE journal_made = 1 AND journal_id IS NOT NULL')
     queries.push('SELECT receipt_id AS entry_id FROM bd_refund_vouchers WHERE receipt_made = 1')
   }
+  // The bank payment an LC wrote for its own upfront interest; one merely ticked stays the books' own.
+  if (schema.rows.some((r) => r.table_name === 'lc_interest_entries' && r.column_name === 'made')) queries.push('SELECT entry_id FROM lc_interest_entries WHERE made = 1')
   if (queries.length) for (const row of (await c.execute(queries.join(' UNION '))).rows) if (Number(row.entry_id)) ids.add(Number(row.entry_id))
   return ids
 }
@@ -99,6 +101,10 @@ export async function voucherOwner(entryId: number): Promise<VoucherOwner | null
     if ((hit = await first(t, sources[t], 'bd_id'))) return { kind: 'bd', id: hit, label: await bdNo(hit) }
   }
   if ((hit = await first('letters_of_credit', sources.letters_of_credit, 'id'))) return { kind: 'lc', id: hit, label: await lcNo(hit) }
+  if (has('lc_interest_entries', 'made')) {
+    const r = (await c.execute({ sql: 'SELECT lc_id FROM lc_interest_entries WHERE entry_id = ? AND made = 1', args: [id] })).rows[0]
+    if (r) return { kind: 'lc', id: Number(r.lc_id), label: await lcNo(Number(r.lc_id)) }
+  }
   for (const t of ['lc_issuances', 'lc_repayments', 'lc_payment_ins']) {
     if ((hit = await first(t, sources[t], 'lc_id'))) return { kind: 'lc', id: hit, label: await lcNo(hit) }
   }

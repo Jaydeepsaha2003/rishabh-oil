@@ -168,7 +168,7 @@ export function bankLedgerName(name: unknown, accountNo: unknown): string {
   return last4 ? `${nm} A/C · ${last4}` : `${nm} A/C`
 }
 
-async function bankAccountFor(lc: Row): Promise<string> {
+export async function bankAccountFor(lc: Row): Promise<string> {
   const id = n(lc.our_bank_id)
   if (!id) return 'BANK A/C'
   const r = await getClient().execute({ sql: 'SELECT name, account_no FROM banks WHERE id = ?', args: [id] })
@@ -275,6 +275,56 @@ export async function postLcFees(lcId: number): Promise<void> {
   })
 }
 
+// A REPLACED VOUCHER'S SUCCESSOR TAKES ITS PLACE — same id, same number. The
+// old one is already dropped; returns the id the voucher now has.
+async function takeVoucherPlace(oldId: number, newId: number): Promise<number> {
+  const c = getClient()
+  if (!oldId || oldId === newId || (await c.execute({ sql: 'SELECT 1 FROM journal_entries WHERE id = ?', args: [oldId] })).rows.length) return newId
+  await c.execute({
+    sql: `INSERT INTO journal_entries (id, company_id, entry_date, vch_type, vch_no, narration, order_id, sale_id, payment_id)
+          SELECT ?, company_id, entry_date, vch_type, vch_no, narration, order_id, sale_id, payment_id FROM journal_entries WHERE id = ?`,
+    args: [oldId, newId]
+  })
+  await c.execute({ sql: 'UPDATE journal_lines SET entry_id = ? WHERE entry_id = ?', args: [oldId, newId] })
+  // The number is kept only while the type is: a payment turned journal takes a JV number.
+  await c
+    .execute({ sql: 'DELETE FROM voucher_numbers WHERE entry_id = ? AND prefix <> (SELECT prefix FROM voucher_numbers WHERE entry_id = ?)', args: [oldId, newId] })
+    .catch(() => {})
+  const keptNo = (await c.execute({ sql: 'SELECT 1 FROM voucher_numbers WHERE entry_id = ?', args: [oldId] }).catch(() => ({ rows: [] }))).rows.length
+  if (keptNo) await c.execute({ sql: 'DELETE FROM voucher_numbers WHERE entry_id = ?', args: [newId] }).catch(() => {})
+  else await c.execute({ sql: 'UPDATE voucher_numbers SET entry_id = ? WHERE entry_id = ?', args: [oldId, newId] }).catch(() => {})
+  await c.execute({ sql: 'DELETE FROM journal_entries WHERE id = ?', args: [newId] })
+  return oldId
+}
+
+// The bank payment an LC wrote itself for interest posted as two entries
+// (bank → holding ledger → interest). Ticked bank entries are never touched.
+async function madeUpfrontPayment(lcId: number): Promise<number> {
+  const r = await getClient()
+    .execute({ sql: 'SELECT entry_id FROM lc_interest_entries WHERE lc_id = ? AND made = 1', args: [lcId] })
+    .catch((e) => {
+      if (/no such (table|column)/i.test(String((e as Error)?.message || e))) return { rows: [] }
+      throw e
+    })
+  return n((r.rows[0] as unknown as Row | undefined)?.entry_id)
+}
+
+export async function dropMadeUpfrontPayment(lcId: number): Promise<void> {
+  const id = await madeUpfrontPayment(lcId)
+  if (!id) return
+  await dropEntry(id)
+  await getClient().execute({ sql: 'DELETE FROM lc_interest_entries WHERE entry_id = ?', args: [id] })
+}
+
+/** The ledgers picked for one LC's upfront interest; an empty one follows the usual ledger. */
+export function upfrontLedgers(lc: Row): { bank?: string; via?: string; interest?: string; charges?: string; paid_on?: string } {
+  try {
+    return JSON.parse(String(lc.upfront_ledgers || '{}')) || {}
+  } catch {
+    return {}
+  }
+}
+
 // Posts the Dr Interest + Dr Charges / Cr Bank entry for interest and charges
 // that were paid upfront (see interest_upfront / postLcOpening above) —
 // deferred until you actually reconcile the matching bank statement line,
@@ -287,7 +337,8 @@ export async function postLcUpfrontInterest(lcId: number, dateIn?: string): Prom
   const res = await c.execute({ sql: 'SELECT * FROM letters_of_credit WHERE id = ?', args: [lcId] })
   if (!res.rows.length) throw new Error('LC not found')
   const lc = toPlain(res)[0]
-  const bankAcc = await bankAccountFor(lc)
+  const own = upfrontLedgers(lc)
+  const bankAcc = own.bank || (await bankAccountFor(lc))
   // The voucher being replaced — its id and number stay with the LC's interest
   // (PAY/18 stays PAY/18), so a correction never renumbers what the bank book,
   // Tally and the desk already know it by.
@@ -299,6 +350,29 @@ export async function postLcUpfrontInterest(lcId: number, dateIn?: string): Prom
   // the charges stand, and the interest is what the debit leaves.
   // Bank entries tied to it (lcUpfront.ts) already took the money: their net is
   // the figure, and this voucher only moves it off the ledgers they sit on.
+  // POSTED AS TWO ENTRIES: the LC writes the bank payment too, onto the ledger
+  // picked to hold it, and it is then tied exactly as a ticked one is.
+  if (own.via) {
+    const took = n(lc.upfront_debited) > 0 ? round2(n(lc.upfront_debited)) : round2(lcInterest(lc) + charges)
+    const madeId = await madeUpfrontPayment(lcId)
+    await dropEntry(madeId || null)
+    if (took > 0.004) {
+      const grp = (await c.execute({ sql: 'SELECT acc_group FROM ledger_accounts WHERE name = ?', args: [String(await resolveAccountName(own.via, n(lc.company_id) || undefined)).trim().toUpperCase()] })).rows[0]
+      const pay = await postJournal({
+        date: String(own.paid_on || dateIn || todayISO()).slice(0, 10),
+        vchType: 'PAYMENT',
+        vchNo: String(lc.lc_no || ''),
+        narration: `LC ${lc.lc_no} — upfront interest and charges ${took.toFixed(2)} taken by the bank`,
+        companyId: n(lc.company_id) || undefined,
+        lines: [
+          { account: own.via, group: String((grp as unknown as Row | undefined)?.acc_group || 'Current Liabilities'), dr: took },
+          { account: bankAcc, group: 'Bank Accounts', cr: took }
+        ]
+      })
+      const payId = await takeVoucherPlace(madeId, pay.id)
+      await c.execute({ sql: 'INSERT OR REPLACE INTO lc_interest_entries (entry_id, lc_id, made) VALUES (?, ?, 1)', args: [payId, lcId] })
+    } else if (madeId) await c.execute({ sql: 'DELETE FROM lc_interest_entries WHERE entry_id = ?', args: [madeId] })
+  } else await dropMadeUpfrontPayment(lcId)
   const side = await (await import('./lcUpfront')).lcInterestBankSide(lcId)
   const debited = side ? side.net : round2(n(lc.upfront_debited))
   const interest = debited > 0 ? round2(Math.max(0, debited - charges)) : lcInterest(lc)
@@ -321,31 +395,14 @@ export async function postLcUpfrontInterest(lcId: number, dateIn?: string): Prom
       (lcInterestBaseIsCustom(lc) ? ` (interest on ${lcInterestBasis(lc)})` : ''),
     companyId: n(lc.company_id) || undefined,
     lines: [
-      { account: L.interest, group: 'Indirect Expenses', dr: interest },
-      { account: L.charges, group: 'Indirect Expenses', dr: charges },
+      { account: own.interest || L.interest, group: 'Indirect Expenses', dr: interest },
+      { account: own.charges || L.charges, group: 'Indirect Expenses', dr: charges },
       ...(side
         ? side.contra.map((x) => ({ account: String(x.name), group: String(x.group), dr: x.amount < 0 ? -x.amount : 0, cr: x.amount > 0 ? x.amount : 0 }))
         : [{ account: bankAcc, group: 'Bank Accounts', cr: total }])
     ]
   })
-  // THE NEW VOUCHER TAKES THE OLD ONE'S PLACE — same id, same number.
-  if (oldId && oldId !== je.id && !(await c.execute({ sql: 'SELECT 1 FROM journal_entries WHERE id = ?', args: [oldId] })).rows.length) {
-    await c.execute({
-      sql: `INSERT INTO journal_entries (id, company_id, entry_date, vch_type, vch_no, narration, order_id, sale_id, payment_id)
-            SELECT ?, company_id, entry_date, vch_type, vch_no, narration, order_id, sale_id, payment_id FROM journal_entries WHERE id = ?`,
-      args: [oldId, je.id]
-    })
-    await c.execute({ sql: 'UPDATE journal_lines SET entry_id = ? WHERE entry_id = ?', args: [oldId, je.id] })
-    // The number is kept only while the type is: a payment turned journal takes a JV number.
-    await c
-      .execute({ sql: 'DELETE FROM voucher_numbers WHERE entry_id = ? AND prefix <> (SELECT prefix FROM voucher_numbers WHERE entry_id = ?)', args: [oldId, je.id] })
-      .catch(() => {})
-    const keptNo = (await c.execute({ sql: 'SELECT 1 FROM voucher_numbers WHERE entry_id = ?', args: [oldId] }).catch(() => ({ rows: [] }))).rows.length
-    if (keptNo) await c.execute({ sql: 'DELETE FROM voucher_numbers WHERE entry_id = ?', args: [je.id] }).catch(() => {})
-    else await c.execute({ sql: 'UPDATE voucher_numbers SET entry_id = ? WHERE entry_id = ?', args: [oldId, je.id] }).catch(() => {})
-    await c.execute({ sql: 'DELETE FROM journal_entries WHERE id = ?', args: [je.id] })
-    je.id = oldId
-  }
+  je.id = await takeVoucherPlace(oldId, je.id)
   await c.execute({ sql: 'UPDATE letters_of_credit SET interest_journal_entry_id = ? WHERE id = ?', args: [je.id, lcId] })
   // The fees now sit here, so the settlement voucher must let go of them.
   // Without this they would be charged twice: once on this voucher and once on
@@ -512,6 +569,7 @@ export async function dropLcUpfrontInterest(lcId: number): Promise<void> {
   const res = await c.execute({ sql: 'SELECT interest_journal_entry_id FROM letters_of_credit WHERE id = ?', args: [lcId] })
   if (res.rows.length && res.rows[0].interest_journal_entry_id) {
     await dropEntry(n(res.rows[0].interest_journal_entry_id))
+    await dropMadeUpfrontPayment(lcId)
     await c.execute({ sql: 'UPDATE letters_of_credit SET interest_journal_entry_id = NULL WHERE id = ?', args: [lcId] })
     // Nothing carries the fees now, so the settlement voucher takes them back.
     // Un-matching a bank line should move an expense, never delete it.

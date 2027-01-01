@@ -858,6 +858,7 @@ async function entryOwners(cid: number): Promise<Map<number, Instrument>> {
     await add('lc', `SELECT ${col} AS eid, id AS iid, lc_no AS ref FROM ${LC} WHERE company_id = ? AND ${col} IS NOT NULL`)
   }
   await add('lc', `SELECT i.journal_entry_id AS eid, l.id AS iid, l.lc_no AS ref FROM lc_issuances i JOIN ${LC} l ON l.id = i.lc_id WHERE l.company_id = ? AND i.journal_entry_id IS NOT NULL`)
+  await add('lc', `SELECT x.entry_id AS eid, l.id AS iid, l.lc_no AS ref FROM lc_interest_entries x JOIN ${LC} l ON l.id = x.lc_id WHERE l.company_id = ? AND x.made = 1`)
   await add('lc', `SELECT p.journal_entry_id AS eid, l.id AS iid, l.lc_no AS ref FROM lc_payment_ins p JOIN ${LC} l ON l.id = p.lc_id WHERE l.company_id = ? AND p.journal_entry_id IS NOT NULL`)
   await add('lc', `SELECT r.journal_entry_id AS eid, l.id AS iid, l.lc_no AS ref FROM lc_repayments r JOIN ${LC} l ON l.id = r.lc_id WHERE l.company_id = ? AND r.journal_entry_id IS NOT NULL`)
 

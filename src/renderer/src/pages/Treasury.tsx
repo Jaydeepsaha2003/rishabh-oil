@@ -2838,7 +2838,8 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled, o
   // set in — and clamped so neither extreme runs away with the table.
   const lcNoColWidth = useMemo(() => {
     const longest = lcsFiltered.reduce((m, l) => Math.max(m, String(l.lc_no || '').length), 0)
-    return Math.round(Math.min(244, Math.max(138, 36 + longest * 8.2)))
+    // 68: the chevron and padding (36) plus the two warning dots that can follow the number.
+    return Math.round(Math.min(244, Math.max(138, 68 + longest * 8.2)))
   }, [lcsFiltered])
   // The desk's own labels on these letters — one fetch for the list.
   const lcTags = useTagMap('lc', lcsFiltered.map((l) => Number(l.id)))

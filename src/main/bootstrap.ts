@@ -3671,7 +3671,11 @@ const REQUIRED_COLUMNS: { table: string; column: string; type: string }[] = [
   { table: 'orders', column: 'tds_manual', type: 'REAL' },
   // The parcel a part-withdrawal was cut from, so releasing the invoice can
   // put the two halves back together (see applyConsignmentDraw).
-  { table: 'consignment_stock', column: 'split_from', type: 'INTEGER' }
+  { table: 'consignment_stock', column: 'split_from', type: 'INTEGER' },
+  // An LC's upfront interest posted as two entries: the ledgers picked for it
+  // (JSON), and which tied bank payment the LC wrote itself (lcUpfront.ts).
+  { table: 'letters_of_credit', column: 'upfront_ledgers', type: 'TEXT' },
+  { table: 'lc_interest_entries', column: 'made', type: 'INTEGER' }
 ]
 
 async function ensureRequiredColumns(): Promise<void> {

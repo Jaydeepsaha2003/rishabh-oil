@@ -1745,6 +1745,7 @@ export async function deleteLC(id: number): Promise<{ id: number }> {
   await c.execute({ sql: 'DELETE FROM lc_linked_orders WHERE lc_id = ?', args: [id] })
   // Its FD liens go with it — left behind they held the FD "in force" for good.
   await c.execute({ sql: 'DELETE FROM fd_liens WHERE lc_id = ?', args: [id] }).catch(() => undefined)
+  await (await import('./treasury')).dropMadeUpfrontPayment(id)
   await c.execute({ sql: 'DELETE FROM lc_interest_entries WHERE lc_id = ?', args: [id] }).catch(() => undefined)
   await linkTradingDealsToLc(id, [])
   await c.execute({ sql: 'DELETE FROM letters_of_credit WHERE id = ?', args: [id] })

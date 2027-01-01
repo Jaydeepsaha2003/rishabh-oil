@@ -241,7 +241,7 @@ export async function dashboardStats(opts: { all?: boolean } = {}): Promise<Row>
  * packed cartons leave as Packed, not here; products kept off the stock sheet
  * are not counted). Of that, what went to our own other company and what was
  * a purchase return are shown apart and taken off. Fatty Acid is reported on
- * its own. Rows: { cat, fatty, kind: out | interco | return, qty }.
+ * its own. Rows, one per product: { pid, name, cat, fatty, kind: out | interco | return | packed, qty }.
  */
 export async function productionTillDate(opts: { all?: boolean; from: string; to: string }): Promise<Row[]> {
   const ids = opts.all ? await allCompanyIds() : [getActiveCompanyId()]
@@ -270,27 +270,23 @@ export async function productionTillDate(opts: { all?: boolean; from: string; to
   })
   const part = new Map<string, number>()
   for (const r of toPlain(res)) part.set(`${Number(r.pid)}|${String(r.kind)}`, Number(r.qty) || 0)
-  const acc = new Map<string, { cat: string; fatty: number; kind: string; qty: number }>()
-  const add = (cat: string, fatty: number, kind: string, qty: number): void => {
-    if (!qty) return
-    const k = `${cat}|${fatty}|${kind}`
-    const cur = acc.get(k) || { cat, fatty, kind, qty: 0 }
-    cur.qty += qty
-    acc.set(k, cur)
-  }
+  const out: Row[] = []
   for (const r of levels) {
     if (String(r.uom || 'MT').toUpperCase() !== 'MT') continue
     const cat = String(r.category || 'raw').toLowerCase()
     const fatty = isFatty(r.name) ? 1 : 0
+    const add = (kind: string, qty: number): void => {
+      if (qty) out.push({ pid: Number(r.id), name: String(r.name || ''), cat, fatty, kind, qty: Math.round(qty * 1000) / 1000 })
+    }
     // Oil packed into SKUs in the period — the register's Packed column.
-    add(cat, fatty, 'packed', Number(r.packed_out) || 0)
+    add('packed', Number(r.packed_out) || 0)
     const sold = Number(r.sold) || 0
     if (!sold) continue
     const ic = part.get(`${Number(r.id)}|interco`) || 0
     const rt = part.get(`${Number(r.id)}|return`) || 0
-    add(cat, fatty, 'interco', ic)
-    add(cat, fatty, 'return', rt)
-    add(cat, fatty, 'out', sold - ic - rt)
+    add('interco', ic)
+    add('return', rt)
+    add('out', sold - ic - rt)
   }
-  return [...acc.values()].map((x) => ({ ...x, qty: Math.round(x.qty * 1000) / 1000 }))
+  return out
 }

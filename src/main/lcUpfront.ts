@@ -40,11 +40,48 @@ async function bankSides(where: string, args: (string | number)[]): Promise<Row[
   return [...by.values()]
 }
 
-const linkedEntries = (lcId: number): Promise<Row[]> =>
-  bankSides('je.id IN (SELECT entry_id FROM lc_interest_entries WHERE lc_id = ?)', [lcId]).catch((e) => {
+/** The bank entries tied to an LC's interest; `made` marks the payment the LC wrote itself. */
+async function linkedEntries(lcId: number): Promise<Row[]> {
+  try {
+    const list = await bankSides('je.id IN (SELECT entry_id FROM lc_interest_entries WHERE lc_id = ?)', [lcId])
+    if (!list.length) return list
+    const made = new Set(
+      (await getClient().execute({ sql: 'SELECT entry_id FROM lc_interest_entries WHERE lc_id = ? AND made = 1', args: [lcId] })).rows.map((r) => n((r as unknown as Row).entry_id))
+    )
+    return list.map((e) => ({ ...e, made: made.has(n(e.entry_id)) }))
+  } catch (e) {
     if (/no such table/i.test(String((e as Error)?.message || e))) return [] // nothing tied in this database yet
     throw e
-  })
+  }
+}
+
+/** The four ledgers of the entry, as picked on this LC or as they usually are. */
+async function ledgersOf(l: Row): Promise<Row> {
+  const { bankAccountFor, upfrontLedgers } = await import('./treasury')
+  const { lcLedgerNames } = await import('./lcLedgers')
+  const { resolveAccountName } = await import('./ledgerMap')
+  const co = n(l.company_id) || undefined
+  const named = async (x: string): Promise<string> => String((await resolveAccountName(x, co)) || x).trim().toUpperCase()
+  const L = await lcLedgerNames()
+  const own = upfrontLedgers(l)
+  const usual = { bank: await named(await bankAccountFor(l)), interest: await named(L.interest), charges: await named(L.charges) }
+  // The holding ledger offered: this LC's bank's parking ledger, else any parking ledger.
+  const park = (
+    await getClient().execute({
+      sql: "SELECT name FROM ledger_accounts WHERE name LIKE '%PARKING%' ORDER BY instr(name, ?) > 0 DESC, name LIMIT 1",
+      args: [String(l.bank || '').trim().toUpperCase() || '~']
+    })
+  ).rows[0] as unknown as Row | undefined
+  return {
+    usual,
+    two: !!own.via,
+    paid_on: own.paid_on || '',
+    bank: own.bank || usual.bank,
+    interest: own.interest || usual.interest,
+    charges: own.charges || usual.charges,
+    via: own.via || String(park?.name || '')
+  }
+}
 
 /** What the tied bank entries come to and the ledgers they sit on; null when none are tied. */
 export async function lcInterestBankSide(lcId: number): Promise<{ net: number; contra: Row[] } | null> {
@@ -97,7 +134,9 @@ export async function lcUpfrontInterest(id: number): Promise<Row> {
     // Typed by hand, no bank entry tied.
     typed: !entries.length && n(l.upfront_debited) > 0,
     voucher: v ? { id: n(v.id), date: v.date, type: v.vch_type, code: v.code } : null,
-    entries
+    entries,
+    company_id: n(l.company_id),
+    ledgers: await ledgersOf(l)
   }
 }
 
@@ -111,7 +150,7 @@ export async function lcUpfrontChoices(id: number, range: { from?: string; to?: 
   const elsewhere = new Set(
     (await getClient().execute({ sql: 'SELECT entry_id FROM lc_interest_entries WHERE lc_id <> ?', args: [n(id)] }).catch(() => ({ rows: [] }))).rows.map((r) => n((r as unknown as Row).entry_id))
   )
-  const mine = await linkedEntries(n(id))
+  const mine = (await linkedEntries(n(id))).filter((e) => !e.made)
   const free = list.filter((e) => Math.abs(n(e.amount)) > 0.004 && (e.contra as Row[]).length > 0 && !owned.has(n(e.entry_id)) && !elsewhere.has(n(e.entry_id)))
   return [...mine, ...free.filter((e) => !mine.some((m) => m.entry_id === e.entry_id))]
 }
@@ -120,6 +159,7 @@ export async function lcUpfrontChoices(id: number, range: { from?: string; to?: 
  * Set the interest to what the bank took — on a closed LC too: it is only this
  * voucher, never the settlement or the repayment. With `entry_ids` the figure
  * is their net; without, `debited` (blank = back to the worked-out figure).
+ * `two` posts it as two entries: bank → the ledger picked to hold it → interest.
  */
 export async function saveLcUpfrontInterest(id: number, v: Row): Promise<{ id: number }> {
   return withDbTransaction(async () => {
@@ -140,11 +180,30 @@ export async function saveLcUpfrontInterest(id: number, v: Row): Promise<{ id: n
     if (!(charges >= 0)) throw new Error('Bank charges cannot be negative')
     const ids = [...new Set((Array.isArray(v.entry_ids) ? v.entry_ids : []).map(n).filter(Boolean))] as number[]
 
-    await c.execute('CREATE TABLE IF NOT EXISTS lc_interest_entries (entry_id INTEGER PRIMARY KEY, lc_id INTEGER NOT NULL)')
+    await c.execute('CREATE TABLE IF NOT EXISTS lc_interest_entries (entry_id INTEGER PRIMARY KEY, lc_id INTEGER NOT NULL, made INTEGER)')
     const owned = await ownedVoucherIds()
-    const { lcLedgerNames } = await import('./lcLedgers')
-    const L = await lcLedgerNames()
-    const expense = [L.interest, L.charges].map((x) => x.trim().toUpperCase())
+    // THE LEDGERS: kept on the LC only where they differ from the usual ones,
+    // so a change of the usual ledger or of the LC's bank still reaches it.
+    const now = await ledgersOf(l)
+    const two = !!v.two && !ids.length
+    const asked = (v.ledgers || {}) as Row
+    const pick = (k: string): string => String(asked[k] || now[k] || '').trim().toUpperCase()
+    const led: Row = { bank: pick('bank'), interest: pick('interest'), charges: pick('charges'), via: two ? pick('via') : '' }
+    if (two && !led.via) throw new Error('Pick the ledger the payment goes through')
+    const paidOn = two ? iso(v.paid_on) : ''
+    if (two && !paidOn) throw new Error('Enter the date the bank took the money')
+    if (paidOn > new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10)) throw new Error('The date the bank took the money cannot be in the future')
+    const banks = await moneyGroupsSql(true)
+    for (const k of ['bank', 'via', 'interest', 'charges']) {
+      if (!led[k] || (k === 'bank' && ids.length)) continue
+      const a = (await c.execute({ sql: `SELECT acc_group IN ${banks} AS money FROM ledger_accounts WHERE name = ?`, args: [led[k]] })).rows[0] as unknown as Row | undefined
+      // The usual ledger may not be made yet: posting makes it, as it always has.
+      if (!a && led[k] !== now.usual[k]) throw new Error(`There is no ledger called ${led[k]} — create it in Accounting → Masters first`)
+      if (a && k === 'bank' && !n(a.money)) throw new Error(`${led[k]} is not a bank or cash ledger — pick the one the money left from`)
+      if (a && k !== 'bank' && n(a.money)) throw new Error(`${led[k]} is a bank or cash ledger — pick another ledger there`)
+    }
+    if (two && [led.interest, led.charges].includes(led.via)) throw new Error(`${led.via} is on both entries, so nothing would stay booked as interest. Pick a different ledger to go through`)
+    const expense = [led.interest, led.charges]
     const picked = ids.length ? await bankSides(`je.id IN (${ids.map(() => '?').join(',')})`, ids) : []
     if (picked.length !== ids.length) throw new Error('One of those bank entries no longer exists — open this window again')
     for (const e of picked) {
@@ -162,9 +221,15 @@ export async function saveLcUpfrontInterest(id: number, v: Row): Promise<{ id: n
     if (!(total >= 0) || (!total && l.preclosed_date)) throw new Error('Enter the amount the bank debited')
     if (total > 0 && total < charges) throw new Error('The bank charges are more than the bank took')
 
-    await c.execute({ sql: 'DELETE FROM lc_interest_entries WHERE lc_id = ?', args: [n(id)] })
+    // The payment the LC wrote itself is kept or removed by the posting below.
+    await c.execute({ sql: 'DELETE FROM lc_interest_entries WHERE lc_id = ? AND COALESCE(made, 0) = 0', args: [n(id)] })
     for (const e of ids) await c.execute({ sql: 'INSERT INTO lc_interest_entries (entry_id, lc_id) VALUES (?, ?)', args: [e, n(id)] })
-    await c.execute({ sql: 'UPDATE letters_of_credit SET charges = ?, upfront_debited = ? WHERE id = ?', args: [charges, total > 0 ? total : null, n(id)] })
+    const keep: Row = two ? { via: led.via, paid_on: paidOn } : {}
+    for (const k of ['bank', 'interest', 'charges']) if (led[k] && led[k] !== now.usual[k] && !(k === 'bank' && ids.length)) keep[k] = led[k]
+    await c.execute({
+      sql: 'UPDATE letters_of_credit SET charges = ?, upfront_debited = ?, upfront_ledgers = ? WHERE id = ?',
+      args: [charges, total > 0 ? total : null, Object.keys(keep).length ? JSON.stringify(keep) : null, n(id)]
+    })
     await (await import('./treasury')).postLcUpfrontInterest(n(id), date)
     return { id: n(id) }
   })

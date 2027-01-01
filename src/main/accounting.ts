@@ -838,6 +838,7 @@ async function docLinks(): Promise<{ lc: Map<number, { id: number; no: string }>
   for (const sql of [
     'SELECT lc_id, journal_entry_id AS je FROM lc_issuances ORDER BY rowid',
     'SELECT lc_id, journal_entry_id AS je FROM lc_payment_ins ORDER BY rowid',
+    'SELECT lc_id, entry_id AS je FROM lc_interest_entries WHERE made = 1',
     'SELECT lc_id, journal_entry_id AS je, fee_journal_entry_id AS je2 FROM lc_repayments ORDER BY rowid'
   ]) {
     const rs = await safe(sql)

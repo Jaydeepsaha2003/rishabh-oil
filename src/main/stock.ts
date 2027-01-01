@@ -962,6 +962,52 @@ export async function stockPartyBreakdown(
     const e = ensure(Number(r.pid)) as Record<string, Row[]>
     ;(e.bought ??= []).push({ party: `${multi ? `${r.company || '—'} · ` : ''}${String(r.party)} (bought from its stock with us)`, qty: Number(r.qty) || 0 })
   }
+  // The same movements entry by entry, for the Combined view's two share rows:
+  // the MNC's in / taken back / sold to us, and our own sales of that product.
+  {
+    const inB = bounds('x.deposit_date')
+    const outB = bounds('x.out_date')
+    const moves = await c.execute({
+      sql: `SELECT * FROM (
+              SELECT 'in' AS kind, x.product_id AS pid, x.deposit_date AS d, COALESCE(NULLIF(TRIM(x.tanker_no), ''), x.note, '') AS ref, x.qty AS qty, co.name AS company
+                FROM consignment_stock x LEFT JOIN companies co ON co.id = x.company_id
+               WHERE COALESCE(x.is_opening, 0) = 0 AND x.company_id IN (${ph}) ${inB.sql}
+              UNION ALL
+              SELECT 'out', x.product_id, x.out_date, COALESCE(x.note, ''), x.qty, co.name
+                FROM consignment_outs x LEFT JOIN companies co ON co.id = x.company_id
+               WHERE x.company_id IN (${ph}) ${outB.sql}
+              UNION ALL
+              SELECT 'bought', o.oil_type_id, o.order_date, COALESCE(o.invoice_no, ''), o.received_qty, co.name
+                FROM orders o LEFT JOIN companies co ON co.id = o.company_id
+               WHERE o.status = 'received' AND COALESCE(o.affects_stock, 1) = 1 AND o.company_id IN (${ph}) ${recB.sql}
+                 AND ${MNC_POOLED('o')}
+              UNION ALL
+              SELECT 'sale', s.product_id, s.sale_date, COALESCE(s.invoice_no, '') || ' · ' || COALESCE(cu.name, s.customer, ''), SUM(s.qty), co.name
+                FROM sales s
+                LEFT JOIN customers cu ON cu.id = s.customer_id
+                LEFT JOIN companies co ON co.id = s.company_id
+                LEFT JOIN packagings pk ON pk.id = s.packaging_id
+               WHERE s.status = 'done' AND COALESCE(s.affects_stock, 1) = 1 AND s.company_id IN (${ph})
+                 AND s.product_id IN (SELECT product_id FROM consignment_stock)
+                 AND NOT (COALESCE(s.sale_type, 'LOOSE') = 'PACKED' AND pk.product_id IS NOT NULL)
+                 ${dispB.sql}
+               GROUP BY s.product_id, s.company_id, s.sale_date, s.invoice_no, COALESCE(cu.name, s.customer, '')
+            ) WHERE qty <> 0 ORDER BY d DESC`,
+      args: [...cidList, ...inB.args, ...cidList, ...outB.args, ...cidList, ...recB.args, ...cidList, ...dispB.args]
+    })
+    // The company is named only where a product's entries sit in more than one.
+    const cos = new Map<number, Set<string>>()
+    for (const r of moves.rows) cos.set(Number(r.pid), (cos.get(Number(r.pid)) || new Set<string>()).add(String(r.company || '')))
+    for (const r of moves.rows) {
+      const e = ensure(Number(r.pid)) as Record<string, Row[]>
+      ;(e.moves ??= []).push({
+        kind: String(r.kind),
+        date: String(r.d || '').slice(0, 10),
+        ref: [String(r.ref || '').replace(/^ · | · $/g, ''), (cos.get(Number(r.pid))?.size || 0) > 1 ? String(r.company || '') : ''].filter(Boolean).join(' · '),
+        qty: Number(r.qty) || 0
+      })
+    }
+  }
 
   // A PACKED sale of a finished good leaves from the SKU shelf, not from the
   // bulk tank — the oil came out of the tank earlier, as packing, and is

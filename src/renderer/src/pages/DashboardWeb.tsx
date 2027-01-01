@@ -106,6 +106,8 @@ export function DashboardWeb(props: DashProps): React.JSX.Element {
       return new Set()
     }
   })
+  // The product tick list under Total dispatches, open or folded.
+  const [prodPick, setProdPick] = useState(false)
   const setProdOffSaved = (x: Set<string>): void => {
     setProdOff(x)
     try {
@@ -552,8 +554,29 @@ export function DashboardWeb(props: DashProps): React.JSX.Element {
   // The client's sum, as a statement: dispatches by category, less what was only
   // passed on, equals production. Fatty Acid is kept out of it and shown apart.
   const productionCard = (mobile: boolean): React.JSX.Element => {
-    type PR = { cat: string; fatty: number; kind: string; qty: number }
-    const rows = (prod || []) as PR[]
+    type PR = { pid: number; name: string; cat: string; fatty: number; kind: string; qty: number }
+    const allRows = (prod || []) as PR[]
+    // A product unticked in the list leaves every line of the card: its
+    // dispatch, what was packed, its transfers and its returns.
+    const pKey = (id: number): string => `p:${id}`
+    const rows = allRows.filter((r) => !prodOff.has(pKey(r.pid)))
+    const products = (['raw', 'intermediate', 'finished'] as const).flatMap((c) => {
+      const m = new Map<number, { pid: number; name: string; cat: string; sent: number; packed: number }>()
+      for (const r of allRows) {
+        if (Number(r.fatty) || r.cat !== c) continue
+        const p = m.get(r.pid) || { pid: r.pid, name: r.name, cat: c, sent: 0, packed: 0 }
+        if (r.kind === 'packed') p.packed += Number(r.qty)
+        else p.sent += Number(r.qty)
+        m.set(r.pid, p)
+      }
+      return [...m.values()].sort((a, b) => b.sent - a.sent || b.packed - a.packed)
+    })
+    const ticked = products.filter((p) => !prodOff.has(pKey(p.pid))).length
+    const tickAll = (on: boolean): void => {
+      const x = new Set([...prodOff].filter((k) => !k.startsWith('p:')))
+      if (!on) for (const p of products) x.add(pKey(p.pid))
+      setProdOffSaved(x)
+    }
     const sumOf = (f: (r: PR) => boolean): number => Math.round(rows.filter(f).reduce((s, r) => s + Number(r.qty || 0), 0) * 1000) / 1000
     // The eye on each line: a category switched off leaves the sum altogether
     // (its transfers and returns with it); a "less" line switched off is not taken off.
@@ -744,6 +767,55 @@ export function DashboardWeb(props: DashProps): React.JSX.Element {
             {line('Intermediate dispatched', byCat('intermediate'), { sub: true, eye: 'intermediate', go: () => open('Intermediate dispatched', { cats: ['intermediate'] }), tip: 'Open these sales' })}
             {line('Finished dispatched', byCat('finished'), { sub: true, eye: 'finished', go: () => open('Finished dispatched', { cats: ['finished'] }), tip: 'Open these sales' })}
             {line('Total dispatches', total, { go: () => open('Total dispatches', { cats: [...cats] }), tip: 'Open every sale counted here' })}
+            {products.length > 0 && (
+              <div style={{ borderTop: `1px solid ${t.hair}` }}>
+                <button
+                  type="button"
+                  onClick={() => setProdPick((v) => !v)}
+                  aria-expanded={prodPick}
+                  className="flex w-full items-center gap-1.5 px-2.5 py-2 text-left text-[11px] font-extrabold hover:opacity-80"
+                  style={{ color: t.accent }}
+                >
+                  <ChevronDown className="h-3.5 w-5 flex-none transition-transform" style={{ transform: prodPick ? 'none' : 'rotate(-90deg)' }} />
+                  Choose products
+                  <span className="font-bold" style={{ color: ticked < products.length ? t.red : t.faint }}>
+                    {ticked < products.length ? `${products.length - ticked} of ${products.length} left out` : `all ${products.length} counted`}
+                  </span>
+                </button>
+                {prodPick && (
+                  <div className="px-2.5 pb-2.5">
+                    <div className="mb-1 flex items-center gap-3 pl-[26px] text-[10.5px] font-extrabold" style={{ color: t.accent }}>
+                      <button type="button" onClick={() => tickAll(true)} className="hover:underline">Tick all</button>
+                      <button type="button" onClick={() => tickAll(false)} className="hover:underline">Untick all</button>
+                      <span className="ml-auto font-semibold" style={{ color: t.faint }}>dispatched, MT</span>
+                    </div>
+                    <div className="max-h-[260px] overflow-y-auto">
+                      {products.map((p, i) => {
+                        const on = !prodOff.has(pKey(p.pid))
+                        return (
+                          <React.Fragment key={p.pid}>
+                            {p.cat !== products[i - 1]?.cat && (
+                              <div className="pb-0.5 pl-[26px] pt-1.5 text-[10px] font-bold capitalize" style={{ color: t.faint }}>
+                                {p.cat}
+                                {prodOff.has(p.cat) && ' · left out by its eye above'}
+                              </div>
+                            )}
+                            <label className="flex cursor-pointer items-center gap-2 py-1 text-[11.5px] font-semibold hover:opacity-80" style={{ color: on ? t.ink2 : t.faint }}>
+                              <input type="checkbox" checked={on} onChange={() => flipProd(pKey(p.pid))} className="ml-0.5 h-4 w-4 flex-none" style={{ accentColor: t.accent }} />
+                              <span className={cn('min-w-0 flex-1 break-words', !on && 'line-through')}>
+                                {p.name}
+                                {p.packed > 0 && <span className="text-[10px]" style={{ color: t.faint }}> + {formatNum(Math.round(p.packed * 1000) / 1000)} packed</span>}
+                              </span>
+                              <span className={cn('doc-ref whitespace-nowrap font-bold', !on && 'line-through')}>{formatNum(Math.round(p.sent * 1000) / 1000)}</span>
+                            </label>
+                          </React.Fragment>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
             {line('Add: Packed into SKUs', packedIn, { sign: '+ ', fg: t.green, eye: 'packed', go: () => open('Packed into SKUs', { cats: ['finished'] }), tip: "Oil packed into cartons / pouches — the Stock page's Packed column" })}
             {line('Less: Inter-company transfer', interco, { sign: '− ', fg: t.red, eye: 'interco', go: () => open('Inter-company transfer', { cats: [...cats], scope: 'interco' }), tip: 'Open the sales to our own companies' })}
             {line('Less: Purchase return', ret, { sign: '− ', fg: t.red, eye: 'return', go: () => open('Purchase return', { cats: [...cats], scope: 'return' }), tip: 'Open the purchase returns' })}

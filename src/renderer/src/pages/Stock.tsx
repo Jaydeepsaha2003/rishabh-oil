@@ -904,23 +904,117 @@ function FactoryPicker({
   )
 }
 
-/** Under a product in the Combined view: how much of the tank is ours and how much the MNC's. */
-function ShareRows({ row, ranged }: { row: Row; ranged: boolean }): React.JSX.Element {
-  const cols = [...(ranged ? ['opening', 'opening_adj'] : []), 'received', 'produced', 'recirculated', 'consumed', 'packed_out', 'sold']
+/** Entries for a share row's hover, newest first; a long list keeps the last 12 and sums the rest, so it still adds up. */
+function moveLines(moves: Row[], kind: string, label: string): Row[] {
+  const all = moves.filter((m) => m.kind === kind)
+  const shown = all.length > 14 ? all.slice(0, 12) : all
+  const rest = all.slice(shown.length)
+  return [
+    ...shown.map((m) => ({ party: [formatDate(m.date), m.ref, label].filter(Boolean).join(' · '), qty: m.qty })),
+    ...(rest.length ? [{ party: `${rest.length} earlier entries${label ? ` · ${label}` : ''}`, qty: rest.reduce((t, m) => t + (Number(m.qty) || 0), 0) }] : [])
+  ]
+}
+
+/** Under a product in the Combined view: how much of the tank is ours and how much the MNC's, each figure with its working on hover. */
+function ShareRows({ row, ranged, breakdown, openDate }: { row: Row; ranged: boolean; breakdown?: Row; openDate: string }): React.JSX.Element {
+  const uom = String(row.uom || 'MT')
+  const mncName = String(row.mnc_names || 'the MNC')
+  const b = (breakdown || {}) as Record<string, Row[]>
+  const moves = b.moves || []
+  const held = Number(row.mnc_held_open) || 0
+  const bought = Number(row.mnc_bought) || 0
+  const out = Number(row.mnc_out) || 0
+  const on = openDate ? ` on ${formatDate(openDate)}` : ''
+  const wash = '!py-[4px] text-[12px] font-semibold'
+  const grey = '!text-[#5A6B62]'
+  const signed = (v: number): string => `${v < 0 ? '−' : '+'} ${formatNum(Math.abs(v))}`
   return (
     <>
-      {((row.parts || []) as Row[]).map((p) => (
-        <TableRow key={p.party} title={p.note || undefined} className="!border-b-[#E4ECE3] !bg-[#F4F8FD] hover:!bg-[#F4F8FD]">
-          <TableCell className="!py-[4px] !pl-7 text-[11.5px] font-bold text-[#1B4E82]">↳ {p.party}</TableCell>
-          {cols.map((k) => (
-            <TableCell key={k} className="!py-[4px] text-right text-[12px] font-semibold tabular-nums text-[#5A6B62]">
-              {Math.abs(Number(p[k]) || 0) > 1e-9 ? formatNum(p[k]) : '—'}
+      {((row.parts || []) as Row[]).map((p, i) => {
+        const own = i === 0
+        const num = (k: string): number => Number(p[k]) || 0
+        const figure = (k: string, caption: string, parties: Row[], note?: string): React.JSX.Element => (
+          <PartyCell key={k} uom={uom} value={num(k)} parties={parties} tone={grey} wash={wash} caption={caption} note={note} />
+        )
+        const steps: [string, number][] = [
+          ['Receipt', num('received')],
+          ['Produced', num('produced')],
+          ['Consumed', -num('consumed')],
+          ['Packed', -num('packed_out')],
+          ...(own
+            ? ([['Dispatch', -num('sold')]] as [string, number][])
+            : ([['Taken back by it', -out], ['Bought by us', -bought]] as [string, number][]))
+        ]
+        // Whatever else the row's closing carries (a count correction, a hand adjustment), so the lines always add up.
+        const adj = Math.round((num('stock') - num('opening') - steps.reduce((t, [, v]) => t + v, 0)) * 1000) / 1000
+        const neg = num('stock') < -1e-9
+        return (
+          <TableRow key={p.party} className="!border-b-[#E4ECE3] !bg-[#F4F8FD] hover:!bg-[#F4F8FD]">
+            <TableCell className="!py-[4px] !pl-7 text-[11.5px] font-bold text-[#1B4E82]">↳ {p.party}</TableCell>
+            {ranged && (
+              <TableCell className={cn('text-right tabular-nums', wash, grey)}>
+                {Math.abs(num('opening')) > 1e-9 || held ? (
+                  <CellWithWorkings
+                    value={formatNum(num('opening'))}
+                    title={`Opening${on} · ${p.party}`}
+                    lines={
+                      own
+                        ? [
+                            { left: 'All oil in the tanks', right: formatNum(row.opening) },
+                            { left: `Less ${mncName}'s oil`, right: `− ${formatNum(held)}` }
+                          ]
+                        : [{ left: 'Its oil in our tanks that morning', right: formatNum(held) }]
+                    }
+                    footer={own ? `= ${formatNum(num('opening'))} ${uom} ours` : 'All it had brought in by then, less what it took back and what we bought'}
+                  />
+                ) : (
+                  '—'
+                )}
+              </TableCell>
+            )}
+            {ranged && (
+              <TableCell className={cn('text-right tabular-nums', wash, grey)}>{Math.abs(num('opening_adj')) > 1e-9 ? formatNum(num('opening_adj')) : '—'}</TableCell>
+            )}
+            {own
+              ? figure('received', 'Our receipts', [...(b.receipt || []).filter((x) => !x.mnc), ...moveLines(moves, 'bought', `bought from ${mncName}`)], bought ? 'Oil bought from its stock was already in our tanks: it becomes ours, the tank total does not change.' : undefined)
+              : figure('received', 'Brought in by it', moveLines(moves, 'in', ''))}
+            {figure('produced', 'Produced by', own ? b.produced || [] : [])}
+            {figure('recirculated', 'Recirculated', own ? (b.recirculated || []).map((x) => ({ ...x, party: [formatDate(String(x.date || '')), x.plant, x.recipe].filter(Boolean).join(' · ') })) : [], own ? 'Recirculation entry effect not taken into account' : undefined)}
+            {figure('consumed', 'Consumed by', own ? b.consumed || [] : [])}
+            {figure('packed_out', 'Packed into', own ? b.packed || [] : [])}
+            {own
+              ? figure('sold', 'Our dispatches', [...moveLines(moves, 'sale', ''), ...(b.dispatch || []).filter((x) => x.isReturn)])
+              : figure(
+                  'sold',
+                  'Left its stock',
+                  [...moveLines(moves, 'out', 'taken back'), ...moveLines(moves, 'bought', 'bought by us')],
+                  `${formatNum(out)} taken back by it + ${formatNum(bought)} bought by us = ${formatNum(num('sold'))} ${uom}. What we bought stayed in the tank, so it is not in the product's own Dispatch.`
+                )}
+            <TableCell className={cn('!py-[4px] text-right text-[12.5px] font-bold tabular-nums', neg ? 'text-[#B3261E]' : 'text-[#0A1F17]')}>
+              <CellWithWorkings
+                value={formatNum(num('stock'))}
+                title={`Closing · ${p.party}`}
+                lines={[
+                  { left: `Opening${on}`, right: formatNum(num('opening')) },
+                  ...steps.filter(([, v]) => Math.abs(v) > 1e-9).map(([left, v]) => ({ left, right: signed(v) })),
+                  ...(Math.abs(adj) > 0.0005 ? [{ left: 'Adjusted', right: signed(adj) }] : [])
+                ]}
+                footer={`= ${formatNum(num('stock'))} ${uom}`}
+                extra={
+                  neg ? (
+                    <div className="mt-1 max-w-[300px] whitespace-normal text-[10.5px] leading-snug text-rose-200">
+                      {own
+                        ? `${formatNum(Math.abs(num('stock')))} ${uom} more went out as ours than we had. Either a purchase from ${mncName} is not entered yet, or one of our dispatches was its oil.`
+                        : `${formatNum(Math.abs(num('stock')))} ${uom} more left its stock than it had with us. Check its deposits and what was booked as taken back or bought.`}
+                    </div>
+                  ) : undefined
+                }
+              />
             </TableCell>
-          ))}
-          <TableCell className={cn('!py-[4px] text-right text-[12.5px] font-bold tabular-nums', Number(p.stock) < -1e-9 ? 'text-[#B3261E]' : 'text-[#0A1F17]')}>{formatNum(p.stock)}</TableCell>
-          {__WEB__ && <TableCell />}
-        </TableRow>
-      ))}
+            {__WEB__ && <TableCell />}
+          </TableRow>
+        )
+      })}
     </>
   )
 }
@@ -1660,7 +1754,7 @@ function StockTable({ rows: allRows, breakdown, label = 'stock', range, onRange,
                                 </span>
                               </TableCell>
                             </TableRow>
-                            <ShareRows row={r} ranged={ranged} />
+                            <ShareRows row={r} ranged={ranged} breakdown={breakdown[r.id as number]} openDate={range.from || openingFrom} />
                             </Fragment>
                           )
                         })}
@@ -1839,7 +1933,7 @@ function StockTable({ rows: allRows, breakdown, label = 'stock', range, onRange,
                         {formatNum(r.stock)}
                       </TableCell>
                     </TableRow>
-                    <ShareRows row={r} ranged={ranged} />
+                    <ShareRows row={r} ranged={ranged} breakdown={breakdown[r.id as number]} openDate={range.from || openingFrom} />
                     </Fragment>
                   ))}
                   {/* The section's own total, in the pale sage the handoff

@@ -3,6 +3,7 @@ import { toast } from 'sonner'
 import { Loader2, Pencil, X } from 'lucide-react'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { DatePicker } from '@/components/ui/date-picker'
+import { ChargeLedgerPicker } from '@/components/ChargeRows'
 import { errText, formatDate, formatINR } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
@@ -72,6 +73,9 @@ export function LcUpfrontInterestDialog({ lcId, onClose, onSaved }: { lcId: numb
   const [range, setRange] = useState({ from: '', to: '' })
   const [q, setQ] = useState('')
   const [f, setF] = useState({ date: '', charges: '', debited: '' })
+  const [two, setTwo] = useState(false)
+  const [paidOn, setPaidOn] = useState('')
+  const [led, setLed] = useState({ bank: '', via: '', interest: '', charges: '' })
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
@@ -81,7 +85,12 @@ export function LcUpfrontInterestDialog({ lcId, onClose, onSaved }: { lcId: numb
       .then((r) => {
         if (!live) return
         setD(r)
-        setPicked(r.entries as Row[])
+        // The payment the LC wrote itself is not a bank entry to tick.
+        setPicked((r.entries as Row[]).filter((e) => !e.made))
+        const l = (r.ledgers || {}) as Row
+        setTwo(!!l.two)
+        setLed({ bank: l.bank || '', via: l.via || '', interest: l.interest || '', charges: l.charges || '' })
+        setPaidOn(String(l.paid_on || r.paid_on || ''))
         setF({ date: String(r.voucher?.date || r.paid_on || ''), charges: String(n(r.charges)), debited: String(n(r.total)) })
       })
       .catch((e) => live && toast.error(errText(e)))
@@ -121,8 +130,8 @@ export function LcUpfrontInterestDialog({ lcId, onClose, onSaved }: { lcId: numb
   async function save(): Promise<void> {
     setBusy(true)
     try {
-      await window.api.lc.saveUpfrontInterest(lcId, { date: f.date, charges, debited: total, entry_ids: picked.map((e) => e.entry_id) })
-      toast.success('Interest saved and posted')
+      await window.api.lc.saveUpfrontInterest(lcId, { date: f.date, charges, debited: total, entry_ids: picked.map((e) => e.entry_id), two: double, paid_on: paidOn, ledgers: led })
+      toast.success(double ? 'Saved — both entries posted' : 'Interest saved and posted')
       onSaved?.()
       onClose()
     } catch (e) {
@@ -132,14 +141,32 @@ export function LcUpfrontInterestDialog({ lcId, onClose, onSaved }: { lcId: numb
     }
   }
 
-  // The voucher as it will be posted.
+  // The entries as they will be posted: every ledger that is ours to choose opens a picker.
+  type Line = [side: string, ledger: string, amount: number, pick?: 'bank' | 'via' | 'interest' | 'charges']
+  const ticked = picked.length > 0
+  const double = two && !ticked
   const credit = new Map<string, number>()
   for (const x of picked.flatMap((e) => (e.contra || []) as Row[])) credit.set(x.name, round2((credit.get(x.name) || 0) + n(x.amount)))
-  const lines: [string, string, number][] = [
-    ['Dr', 'Interest', interest],
-    ['Dr', 'Bank charges', charges],
-    ...(picked.length ? [...credit].map(([k, v]) => [v < 0 ? 'Dr' : 'Cr', k, Math.abs(v)] as [string, string, number]) : [['Cr', 'Our bank', total] as [string, string, number]])
+  const costs: Line[] = [
+    ['Dr', led.interest, interest, 'interest'],
+    ...(charges > 0 ? [['Dr', led.charges, charges, 'charges'] as Line] : [])
   ]
+  const entries: { title: string; date: string; lines: Line[] }[] = double
+    ? [
+        { title: 'Entry 1 · Payment — the bank takes the money', date: paidOn, lines: [['Dr', led.via, total, 'via'], ['Cr', led.bank, total, 'bank']] },
+        { title: 'Entry 2 · Journal — booked as interest', date: f.date, lines: [...costs, ['Cr', led.via, total, 'via']] }
+      ]
+    : [
+        {
+          title: `${ticked ? 'Journal' : 'Payment'} it will post`,
+          date: f.date,
+          lines: [...costs, ...(ticked ? [...credit].map(([k, v]) => [v < 0 ? 'Dr' : 'Cr', k, Math.abs(v)] as Line) : [['Cr', led.bank, total, 'bank'] as Line])]
+        }
+      ]
+  // The same money already in the books, unticked (the entries it was tied to, or
+  // one of the same amount): posting it again would take it from the bank twice.
+  const was = ((d?.entries || []) as Row[]).filter((e) => !e.made)
+  const already = ticked || !(total > 0) ? [] : was.length ? was : (list || []).filter((e) => Math.abs(n(e.amount) - total) <= 1).slice(0, 3)
 
   return (
     <Dialog open onOpenChange={(o) => !o && !busy && onClose()}>
@@ -194,7 +221,7 @@ export function LcUpfrontInterestDialog({ lcId, onClose, onSaved }: { lcId: numb
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className={cn('grid grid-cols-1 gap-3', double ? 'sm:grid-cols-4' : 'sm:grid-cols-3')}>
               <label>
                 <span className={lab}>{picked.length ? 'Total of the ticked entries' : 'Amount the bank took'}</span>
                 <input type="number" step="0.01" min="0" disabled={picked.length > 0} value={picked.length ? String(total) : f.debited} onChange={(e) => setF((p) => ({ ...p, debited: e.target.value }))} className={inp} />
@@ -203,27 +230,88 @@ export function LcUpfrontInterestDialog({ lcId, onClose, onSaved }: { lcId: numb
                 <span className={lab}>Of it, bank charges</span>
                 <input type="number" step="0.01" min="0" value={f.charges} onChange={(e) => setF((p) => ({ ...p, charges: e.target.value }))} className={inp} />
               </label>
+              {double && (
+                <div>
+                  <span className={lab}>Bank took it on</span>
+                  <DatePicker value={paidOn} onChange={setPaidOn} />
+                </div>
+              )}
               <div>
-                <span className={lab}>Date of the interest entry</span>
+                <span className={lab}>{double ? 'Interest entry date' : 'Date of the interest entry'}</span>
                 <DatePicker value={f.date} onChange={(v) => setF((p) => ({ ...p, date: v }))} />
               </div>
             </div>
 
-            <div className="rounded-[5px] border border-[#D6E2D6] bg-[#F7FBF4] px-3 py-2">
-              <div className="mb-1 text-[10.5px] font-extrabold uppercase tracking-[.07em] text-[#5A6B62]">{picked.length ? 'Journal' : 'Payment'} it will post</div>
-              {lines.map(([side, k, v], i) => (
-                <div key={i} className="flex items-baseline justify-between gap-3 py-0.5 text-[12.5px] font-bold text-[#0A1F17]">
-                  <span className="min-w-0 break-words"><span className={side === 'Dr' ? 'text-[#0B6B45]' : 'text-[#1B4E82]'}>{side}</span> {k}</span>
-                  <span className={cn('whitespace-nowrap tabular-nums', v < 0 && 'text-[#B3261E]')}>{formatINR(v)}</span>
+            {already.length > 0 && (
+              <div className="rounded-[4px] border border-[#F0C9C4] bg-[#FDF3F2] px-3 py-2 text-[12px] font-semibold text-[#8C2F26]">
+                <div className="font-extrabold">This payment may already be in the books. Posting it here would take it from the bank twice.</div>
+                {already.map((e) => (
+                  <div key={e.entry_id} className="mt-1.5 flex items-center gap-2">
+                    <span className="min-w-0 flex-1 break-words">
+                      {formatDate(String(e.entry_date))} · {String(e.code || e.vch_no || '')} · {contraOf(e)} · {formatINR(n(e.amount))}
+                    </span>
+                    <button type="button" onClick={() => setPicked(was.length ? was : [e])} className="h-8 flex-none rounded-[4px] border border-[#B3261E] bg-white px-2.5 text-[11.5px] font-extrabold text-[#B3261E] hover:bg-[#FDECEA]">
+                      Tick it instead
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {!ticked && (
+              <div role="radiogroup" aria-label="How to post it" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {(
+                  [
+                    [false, '1 entry', 'Straight from the bank to interest'],
+                    [true, '2 entries (double posting)', 'Bank → any ledger you pick → interest']
+                  ] as const
+                ).map(([v, t1, t2]) => (
+                  <button
+                    key={t1}
+                    type="button"
+                    role="radio"
+                    aria-checked={two === v}
+                    onClick={() => setTwo(v)}
+                    className={cn('rounded-[5px] border px-3 py-2 text-left', two === v ? 'border-[#0B3D2E] bg-[#EEF6E8] ring-1 ring-[#0B3D2E]' : 'border-[#C3D2C6] bg-white hover:bg-[#FAFCF9]')}
+                  >
+                    <span className="block text-[12.5px] font-extrabold text-[#0A1F17]">{t1}</span>
+                    <span className="block text-[11px] font-semibold text-[#5A6B62]">{t2}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {entries.map((en) => (
+              <div key={en.title} className="rounded-[5px] border border-[#D6E2D6] bg-[#F7FBF4] px-3 py-2">
+                <div className="mb-1 flex items-baseline justify-between gap-3 text-[10.5px] font-extrabold uppercase tracking-[.07em] text-[#5A6B62]">
+                  <span>{en.title}</span>
+                  <span className="whitespace-nowrap">{en.date ? formatDate(en.date) : 'no date'}</span>
                 </div>
-              ))}
-              <div className="mt-1 text-[11px] font-semibold text-[#5A6B62]">Worked out from the LC&apos;s terms: {formatINR(n(d.worked))} interest.{picked.length > 0 && ' The ticked bank entries stay as they are.'}</div>
+                {en.lines.map(([side, k, v, pick], i) => (
+                  <div key={i} className="flex items-center justify-between gap-3 py-1 text-[12.5px] font-bold text-[#0A1F17]">
+                    <span className={cn('w-5 flex-none', side === 'Dr' ? 'text-[#0B6B45]' : 'text-[#1B4E82]')}>{side}</span>
+                    {pick ? (
+                      <span className="flex min-w-0 flex-1 sm:max-w-[440px]">
+                        <ChargeLedgerPicker value={k} companyId={n(d.company_id) || undefined} onPick={(name) => setLed((p) => ({ ...p, [pick]: name }))} />
+                      </span>
+                    ) : (
+                      <span className="min-w-0 flex-1 break-words">{k}</span>
+                    )}
+                    <span className={cn('min-w-[110px] whitespace-nowrap text-right tabular-nums', v < 0 && 'text-[#B3261E]')}>{formatINR(v)}</span>
+                  </div>
+                ))}
+              </div>
+            ))}
+            <div className="text-[11px] font-semibold text-[#5A6B62]">
+              Worked out from the LC&apos;s terms: {formatINR(n(d.worked))} interest.
+              {ticked && ' The ticked bank entries stay as they are.'}
+              {double && led.via && ` ${led.via} goes up and comes back down by the same amount.`}
             </div>
           </div>
         )}
         <div className="flex justify-end gap-2 border-t border-[#E4ECE3] px-4 py-3">
           <button type="button" onClick={onClose} disabled={busy} className="h-10 rounded-[4px] border border-[#C3D2C6] px-4 text-[12.5px] font-bold text-[#33473E]">Cancel</button>
-          <button type="button" onClick={() => void save()} disabled={busy || !d || !(total > 0) || interest < 0 || !f.date} className="h-10 rounded-[4px] bg-[#0B3D2E] px-5 text-[12.5px] font-extrabold text-[#C7F03F] disabled:opacity-50">
+          <button type="button" onClick={() => void save()} disabled={busy || !d || !(total > 0) || interest < 0 || !f.date || (double && (!led.via || !paidOn))} className="h-10 rounded-[4px] bg-[#0B3D2E] px-5 text-[12.5px] font-extrabold text-[#C7F03F] disabled:opacity-50">
             {busy ? 'Saving…' : 'Save and post'}
           </button>
         </div>

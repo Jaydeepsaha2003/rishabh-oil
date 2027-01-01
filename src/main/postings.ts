@@ -621,6 +621,18 @@ export async function documentPostings(a: {
     posted.push({ ...p, role: roles.join(' · ') })
   }
   posted.sort((x, y) => (x.entry_date === y.entry_date ? x.id - y.id : x.entry_date < y.entry_date ? -1 : 1))
+  // An LC's upfront interest reads as one run — what the bank took (and gave
+  // back), then the interest voucher — from the day the first of them was made.
+  if (entity === 'lc') {
+    const isBank = (p: Posting): boolean => /^Interest (taken|given back) by the bank/.test(p.role)
+    const isInterest = (p: Posting): boolean => isBank(p) || roleById.get(p.id)?.includes('Interest') === true
+    const run = posted.filter(isInterest)
+    if (run.length) {
+      const rest = posted.filter((p) => !isInterest(p))
+      const at = rest.filter((p) => p.entry_date < run[0].entry_date).length
+      posted.splice(0, posted.length, ...rest.slice(0, at), ...run.filter(isBank), ...run.filter((p) => !isBank(p)), ...rest.slice(at))
+    }
+  }
 
   const settledOut: Posting[] = []
   for (const [jeId, amount] of settled) {
