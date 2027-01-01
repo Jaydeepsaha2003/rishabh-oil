@@ -1,5 +1,7 @@
 import { useCallback, useState } from 'react'
+import { ArrowDown, ArrowUp, Filter, X } from 'lucide-react'
 import { ColumnFilter } from '@/components/ui/column-filter'
+import { cn } from '@/lib/utils'
 
 // EXCEL-STYLE FILTERS ON EVERY COLUMN OF A TABLE, WITHOUT A HOOK PER TABLE.
 //
@@ -50,6 +52,8 @@ export type ColDef<T> = {
   get: (r: T) => unknown
   /** Order of the options: text A→Z (default), numbers / dates low→high, or as the rows run. */
   sort?: 'text' | 'num' | 'none'
+  /** What the rows are ordered by, where that is not the text shown (a month by its date). With sort 'num' the options follow it too. */
+  by?: (r: T) => string | number | null | undefined
 }
 
 const BLANK = '(blank)'
@@ -65,6 +69,8 @@ export type ColFilterResult<T> = {
   rows: T[]
   /** The header label with its funnel. */
   head: (key: string, label: string, opts?: { align?: 'start' | 'center' | 'end'; onDark?: boolean; bare?: boolean }) => React.ReactNode
+  /** The sort alone, for a column whose filter is the page's own. */
+  sortProps: (key: string) => { sortDir: 'asc' | 'desc' | null; onSort: (d: 'asc' | 'desc' | null) => void }
   /** Whether a row passes every column's funnel (for counting rows outside `rows`). */
   passes: (r: T) => boolean
   /** How many columns are narrowed right now. */
@@ -86,6 +92,12 @@ const numOf = (s: string): number => {
   return Number.isFinite(x) ? x : Number.NaN
 }
 
+const ordered = (a: string, b: string): number => {
+  const x = numOf(a)
+  const y = numOf(b)
+  return Number.isNaN(x) || Number.isNaN(y) ? a.localeCompare(b, undefined, { numeric: true }) : x - y
+}
+
 export function colFilter<T>(store: ColFilterStore, table: string, rows: T[], cols: ColDef<T>[]): ColFilterResult<T> {
   const sel = store.state[table] || {}
   const live = cols.filter((c) => (sel[c.key] || []).length)
@@ -100,21 +112,23 @@ export function colFilter<T>(store: ColFilterStore, table: string, rows: T[], co
   const sortCol = sortKey ? byKey.get(sortKey) : undefined
   const shown = sortCol
     ? filtered
-        .map((r, i) => ({ r, i, v: valuesOf(sortCol, r)[0] }))
+        .map((r, i) => ({ r, i, v: sortCol.by ? String(sortCol.by(r) ?? '') || BLANK : valuesOf(sortCol, r)[0] }))
         .sort((a, b) => {
           const ab = a.v === BLANK
           const bb = b.v === BLANK
           if (ab || bb) return ab === bb ? a.i - b.i : ab ? 1 : -1
           let d = 0
-          if (sortCol.sort === 'num') {
-            const x = numOf(a.v)
-            const y = numOf(b.v)
-            d = Number.isNaN(x) || Number.isNaN(y) ? a.v.localeCompare(b.v, undefined, { numeric: true }) : x - y
-          } else d = a.v.localeCompare(b.v, undefined, { numeric: true, sensitivity: 'base' })
+          if (sortCol.sort === 'num') d = ordered(a.v, b.v)
+          else d = a.v.localeCompare(b.v, undefined, { numeric: true, sensitivity: 'base' })
           return (sortDir === 'desc' ? -d : d) || a.i - b.i
         })
         .map((x) => x.r)
     : filtered
+
+  const sortProps: ColFilterResult<T>['sortProps'] = (key) => ({
+    sortDir: sortKey === key ? (sortDir === 'desc' ? 'desc' : 'asc') : null,
+    onSort: (d) => store.set(table, SORT, d ? [key, d] : [])
+  })
 
   const head: ColFilterResult<T>['head'] = (key, label, opts) => {
     const c = byKey.get(key)
@@ -130,10 +144,18 @@ export function colFilter<T>(store: ColFilterStore, table: string, rows: T[], co
       const x = numOf(s)
       return Number.isNaN(x) ? Number.POSITIVE_INFINITY : x
     }
+    // A label that does not read as its own order (a month) takes its rows'.
+    const rank = new Map<string, string>()
+    if (c.sort === 'num' && c.by)
+      for (const r of rows) {
+        const at = String(c.by(r) ?? '')
+        for (const v of valuesOf(c, r)) if (at && (!rank.has(v) || ordered(at, rank.get(v)!) < 0)) rank.set(v, at)
+      }
     const entries = [...counts.entries()]
     if (c.sort !== 'none') entries.sort((a, b) => {
       if (a[0] === BLANK) return 1
       if (b[0] === BLANK) return -1
+      if (rank.size) return !rank.has(a[0]) ? 1 : !rank.has(b[0]) ? -1 : ordered(rank.get(a[0])!, rank.get(b[0])!)
       return c.sort === 'num' ? num(a[0]) - num(b[0]) || a[0].localeCompare(b[0]) : a[0].localeCompare(b[0], undefined, { numeric: true })
     })
     return (
@@ -142,8 +164,7 @@ export function colFilter<T>(store: ColFilterStore, table: string, rows: T[], co
         options={entries.map(([value, count]) => ({ value, label: value, count }))}
         value={sel[key] || []}
         onApply={(v) => store.set(table, key, v)}
-        sortDir={sortKey === key ? (sortDir === 'desc' ? 'desc' : 'asc') : null}
-        onSort={(d) => store.set(table, SORT, d ? [key, d] : [])}
+        {...sortProps(key)}
         align={opts?.align}
         onDark={opts?.onDark}
         bare={opts?.bare}
@@ -155,6 +176,7 @@ export function colFilter<T>(store: ColFilterStore, table: string, rows: T[], co
     rows: shown,
     passes: (r: T) => passes(r),
     head,
+    sortProps,
     active: live.length,
     clear: () => {
       const keep = sel[SORT]
@@ -164,4 +186,79 @@ export function colFilter<T>(store: ColFilterStore, table: string, rows: T[], co
     sorted: sortCol && sortKey ? { key: sortKey, dir: sortDir === 'desc' ? 'desc' : 'asc' } : null,
     clearSort: () => store.set(table, SORT, [])
   }
+}
+
+/** What is sorted and filtered right now, one chip each; pressing a chip lets go of it. */
+export function ClearFiltersButton({ onClick, className }: { onClick: () => void; className?: string }): React.JSX.Element {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        'flex h-8 flex-none items-center gap-1.5 rounded-[4px] border border-[#C9DCCF] bg-white px-2.5 text-[11.5px] font-extrabold text-[#B3261E] hover:bg-[#FDF3F2]',
+        className
+      )}
+    >
+      <X className="h-3.5 w-3.5" /> Clear filters
+    </button>
+  )
+}
+
+export function ColFilterChips<T>({
+  store,
+  table,
+  cf,
+  labels,
+  className,
+  onClearAll
+}: {
+  store: ColFilterStore
+  table: string
+  cf: ColFilterResult<T>
+  /** Column key → how the column is headed. */
+  labels: Record<string, string>
+  className?: string
+  /** The page has filters of its own on: one button clears those with these. */
+  onClearAll?: () => void
+}): React.JSX.Element | null {
+  const picked = Object.entries(store.state[table] || {}).filter(([k, v]) => labels[k] && v.length)
+  if (!cf.sorted && !picked.length && !onClearAll) return null
+  return (
+    <div className={cn('flex flex-wrap items-center gap-1.5', className)}>
+      {cf.sorted && (
+        <button
+          type="button"
+          onClick={cf.clearSort}
+          title="Back to the register's own order"
+          className="flex h-8 items-center gap-1.5 rounded-[4px] border border-[#C3D2C6] bg-white px-2.5 text-[11.5px] font-bold text-[#33473E] hover:bg-[#F7FAF6]"
+        >
+          {cf.sorted.dir === 'asc' ? <ArrowUp className="h-3.5 w-3.5" /> : <ArrowDown className="h-3.5 w-3.5" />}
+          Sorted by {labels[cf.sorted.key]}
+          <X className="h-3.5 w-3.5 text-[#5A6B62]" />
+        </button>
+      )}
+      {picked.map(([k, v]) => (
+        <button
+          key={k}
+          type="button"
+          onClick={() => store.set(table, k, [])}
+          title={`Clear this filter: ${v.slice(0, 15).join(', ')}${v.length > 15 ? '…' : ''}`}
+          className="flex h-8 max-w-[280px] items-center gap-1.5 rounded-[4px] border border-[#0B3D2E] bg-[#EEF6E8] px-2.5 text-[11.5px] font-bold text-[#0B3D2E] hover:bg-[#E2EFDA]"
+        >
+          <Filter className="h-3 w-3 flex-none fill-current" />
+          <span className="truncate">
+            {labels[k]}: {v.length === 1 ? v[0] : `${v.length} picked`}
+          </span>
+          <X className="h-3.5 w-3.5 flex-none" />
+        </button>
+      ))}
+      {onClearAll ? (
+        <ClearFiltersButton onClick={onClearAll} />
+      ) : picked.length > 1 && (
+        <button type="button" onClick={cf.clear} className="h-8 px-1.5 text-[11.5px] font-bold text-[#B3261E] hover:underline">
+          Clear all
+        </button>
+      )}
+    </div>
+  )
 }

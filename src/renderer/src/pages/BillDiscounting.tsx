@@ -76,6 +76,7 @@ import { useLiveRefresh } from '@/lib/useLiveRefresh'
 import { exportBdRegister } from '@/lib/bdExcel'
 import { RecordHistory, useRecordHistory } from '@/components/RecordHistory'
 import { BdReceiptParts } from '@/components/BdReceiptParts'
+import { ClearFiltersButton } from '@/lib/colFilters'
 import { useTableSort } from '@/lib/tableSort'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -3542,6 +3543,21 @@ Its bank voucher is removed too.`)) return
               </button>
             )}
           </span>
+        )}
+        {/* The stage and the dates stay: the tab you are on, and All dates has its own button. */}
+        {(duePeriod !== 'all' || typeFilter || invFilter !== 'all' || bdQuery || partyFilter.length > 0 || bdNoFilter.length > 0 || bdSort.key) && (
+          <ClearFiltersButton
+            className="h-[42px] px-3"
+            onClick={() => {
+              setDuePeriod('all')
+              setTypeFilter(null)
+              setInvFilter('all')
+              setBdQuery('')
+              setPartyFilter([])
+              setBdNoFilter([])
+              bdSort.sortBy('', 'asc')
+            }}
+          />
         )}
         <div className={cn('ml-auto flex gap-1 rounded-md border border-[#d9d2b8] bg-white p-0.5', __WEB__ && '!rounded-[4px] !border-[#DCE7DB] !bg-[#EAF0E9] !p-[3px]')}>
           <Button size="icon" variant={view === 'cards' ? 'default' : 'ghost'} className="h-7 w-7" title="Card view" onClick={() => setView('cards')}>

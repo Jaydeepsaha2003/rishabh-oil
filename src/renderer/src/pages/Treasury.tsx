@@ -72,7 +72,7 @@ import { HistoryDialog, useHistoryDialog } from '@/components/HistoryDialog'
 import { BillDiscounting, type BdFocusAction } from './BillDiscounting'
 import { PaymentTracker } from '@/components/PaymentTracker'
 import { LimitHistory, type LimitTarget } from '@/components/LimitHistory'
-import { ColumnFilter } from '@/components/ui/column-filter'
+import { colFilter, ColFilterChips, useColFilterStore } from '@/lib/colFilters'
 import { canAccess } from '@/lib/modules'
 import { loadUser } from '@/lib/session'
 import { hasLcCreditAccess, parsePerms } from '@/lib/userRights'
@@ -439,12 +439,23 @@ const LC_ACT_2ND =
 // opens each group; the middle two groups sit on a barely-there white wash and
 // the money pair on a lime one, so Open amount and Payment rec read as the
 // answer the row exists to give.
+// How the register's columns are named on the chips that say what is filtered.
+const LC_COLS: Record<string, string> = {
+  bank: 'LC no · bank',
+  party: 'Supplier',
+  mat: 'Validity',
+  days: 'Days left',
+  usance: 'Int. days',
+  premature: 'Premature',
+  amount: 'Open amount',
+  payment: 'Payment rec'
+}
 const LC_RULE = '!border-l !border-l-[#C7F03F]/20'
 const LC_COL_WASH = '!bg-white/[0.03]'
 const LC_MONEY = '!bg-[#C7F03F]/[0.09]'
 const LC_HEAD =
   __WEB__
-    ? '!border-b-0 !bg-[#0B3D2E] hover:!bg-[#0B3D2E] [&>th]:!h-auto [&>th]:!bg-[#0B3D2E] [&>th]:!py-3 [&>th]:!text-[10.5px] [&>th]:!font-semibold [&>th]:!tracking-[.06em] [&>th]:!text-white [&_button]:!text-[10.5px] [&_button]:!font-semibold [&_button]:!uppercase [&_button]:!tracking-[.06em] [&_button]:!text-white'
+    ? '!border-b-0 !bg-[#0B3D2E] hover:!bg-[#0B3D2E] [&>th]:!h-auto [&>th]:!bg-[#0B3D2E] [&>th]:!py-3 [&>th]:!text-[10.5px] [&>th]:!font-semibold [&>th]:!tracking-[.06em] [&>th]:!text-white [&_button]:!text-[10.5px] [&_button]:!font-semibold [&_button]:!uppercase [&_button]:!tracking-[.06em]'
     : ''
 const LC_TOTAL =
   __WEB__
@@ -1623,7 +1634,7 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled, o
     // other company's account, and Save refused it with "that bank belongs to
     // a different company" — about a value the user never chose.
     setActiveBanks([])
-    setLcBankCol([])
+    lcColF.set('treasury:lc', 'bank', [])
     setLcForm((p) =>
       p
         ? {
@@ -2686,13 +2697,6 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled, o
       }),
     [lcs]
   )
-  // Column filters, kept separate from the bar above the table so each can be
-  // built from the rows the OTHER filters leave — a column's own options must
-  // not shift under the cursor while it is being ticked.
-  const [lcBankCol, setLcBankCol] = useState<string[]>([])
-  const [lcPartyCol, setLcPartyCol] = useState<string[]>([])
-  const [lcMatCol, setLcMatCol] = useState<string[]>([])
-
   const lcsBase = useMemo(() => {
     let rows = lcsWithDue
     if (lcStageFilter) rows = rows.filter((l) => String(l.stage || 'application') === lcStageFilter)
@@ -2777,50 +2781,54 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled, o
     return d.toLocaleString('en-IN', { month: 'short', year: 'numeric' })
   }
 
-  // Options come from the rows the other two column filters leave, so ticking
-  // one column never removes a value another column is still offering.
-  const colOptions = useMemo(() => {
-    // Counted as well as collected, so the filter panel can show how many LCs
-    // sit behind each value — the same walk already visits every row.
-    const uniq = (rows: Row[], get: (l: Row) => string, label?: (v: string) => string) => {
-      const counts = new Map<string, number>()
-      for (const r of rows) {
-        const v = get(r)
-        counts.set(v, (counts.get(v) || 0) + 1)
-      }
-      return [...counts.keys()]
-        .filter((v) => v !== '')
-        .sort()
-        .map((v) => ({ value: v, label: label ? label(v) : v, count: counts.get(v) || 0 }))
-    }
-    const byParty = (rows: Row[]) =>
-      lcPartyCol.length ? rows.filter((l) => lcPartyCol.includes(String(l.supplier_name || ''))) : rows
-    const byBank = (rows: Row[]) =>
-      lcBankCol.length ? rows.filter((l) => lcBankCol.includes(String(l.bank || ''))) : rows
-    const byMat = (rows: Row[]) => (lcMatCol.length ? rows.filter((l) => lcMatCol.includes(matMonth(l))) : rows)
-    return {
-      bank: uniq(byMat(byParty(lcsBase)), (l) => String(l.bank || '')),
-      party: uniq(byMat(byBank(lcsBase)), (l) => String(l.supplier_name || '')),
-      mat: uniq(byParty(byBank(lcsBase)), matMonth, monthLabel)
-    }
-  }, [lcsBase, lcBankCol, lcPartyCol, lcMatCol])
-
-  const lcsFiltered = useMemo(() => {
-    let rows = lcsBase
-    if (lcBankCol.length) rows = rows.filter((l) => lcBankCol.includes(String(l.bank || '')))
-    if (lcPartyCol.length) rows = rows.filter((l) => lcPartyCol.includes(String(l.supplier_name || '')))
-    if (lcMatCol.length) rows = rows.filter((l) => lcMatCol.includes(matMonth(l)))
+  const lcFound = useMemo(() => {
     const q = lcSearch.trim().toLowerCase()
-    if (q) {
-      rows = rows.filter((l) =>
-        [l.lc_no, l.bank, l.bank_name, l.supplier_name, l.fd_no].some((f) =>
-          String(f || '').toLowerCase().includes(q)
-        )
+    if (!q) return lcsBase
+    return lcsBase.filter((l) =>
+      [l.lc_no, l.bank, l.bank_name, l.supplier_name, l.fd_no].some((f) =>
+        String(f || '').toLowerCase().includes(q)
       )
+    )
+  }, [lcsBase, lcSearch])
+
+  // A filter and a sort on every column. One in parts reads by its nearest
+  // part still open; a figure this user sees as **** is **** here too, and
+  // sorts nowhere.
+  const lcColF = useColFilterStore()
+  const lcCf = useMemo(() => {
+    const daysOf = (l: Row): number | null => {
+      if (l.preclosed_date) return null
+      if (!isPartsLc(l)) return daysTo(l.expiry_date)
+      const open = lcPartsOf(l).filter((p) => !p.repaid_date).map((p) => daysTo(p.maturity_date)).filter((d): d is number => d != null)
+      return open.length ? Math.min(...open) : null
     }
-    return rows
+    const daysBand = (l: Row): string => {
+      const d = daysOf(l)
+      if (d == null) return l.preclosed_date || isPartsLc(l) ? 'Repaid' : ''
+      return d < 0 ? 'Overdue' : d <= 7 ? 'Within 7 days' : d <= 30 ? '8 to 30 days' : d <= 90 ? '31 to 90 days' : 'Over 90 days'
+    }
+    const premature = (l: Row): number => n(l.preclose_premature_interest)
+    const hidden = (l: Row): boolean => !seeLcCredit && String(l.preclose_interest_route || '') !== 'pay_to_party'
+    const payable = (l: Row): number => n(l.paid_to_party ?? l.paid_expected)
+    return colFilter<Row>(lcColF, 'treasury:lc', lcFound, [
+      { key: 'bank', get: (l) => l.bank, by: (l) => l.lc_no },
+      { key: 'party', get: (l) => l.supplier_name },
+      // By maturity MONTH — a tick list of single days would be as long as the register.
+      { key: 'mat', get: (l) => monthLabel(matMonth(l)), by: (l) => l.expiry_date, sort: 'num' },
+      { key: 'days', get: daysBand, by: daysOf, sort: 'num' },
+      { key: 'usance', get: (l) => (isPartsLc(l) ? lcPartsOf(l).map((p) => p.days || '') : n(l.usance_days) || ''), sort: 'num' },
+      {
+        key: 'premature',
+        get: (l) => (premature(l) > 0.004 ? (hidden(l) ? '****' : formatINR(premature(l))) : ''),
+        by: (l) => (premature(l) > 0.004 && !hidden(l) ? premature(l) : null),
+        sort: 'num'
+      },
+      { key: 'amount', get: (l) => formatINR(l.amount), sort: 'num' },
+      { key: 'payment', get: (l) => formatINR(payable(l)), by: payable, sort: 'num' }
+    ])
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lcsBase, lcBankCol, lcPartyCol, lcMatCol, lcSearch])
+  }, [lcColF.state, lcFound, seeLcCredit])
+  const lcsFiltered = lcCf.rows
 
   // The LC no column carried a fixed 170px whatever was in it, which is two
   // wasted columns' worth on a bank that numbers its credits LC-30 and not
@@ -3869,6 +3877,28 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled, o
               )}
             </div>
 
+            {/* The stage tab, bank and company stay: they are where you are, not a filter on it. */}
+            {tab === 'lc' && (
+              <ColFilterChips
+                store={lcColF}
+                table="treasury:lc"
+                cf={lcCf}
+                labels={LC_COLS}
+                onClearAll={
+                  lcCf.active > 0 || lcCf.sorted || lcSearch || lcDuePeriod !== 'all' || lcStageFilter || lcPurposeFilter
+                    ? () => {
+                        lcCf.clear()
+                        lcCf.clearSort()
+                        setLcSearch('')
+                        setLcDuePeriod('all')
+                        setLcStageFilter(null)
+                        setLcPurposeFilter(null)
+                      }
+                    : undefined
+                }
+              />
+            )}
+
             {!__WEB__ && lcView === 'cards' ? (
               <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
                 <Card className={cn('flex items-center justify-center border-dashed p-6', __WEB__ && '!rounded-[4px] !border-[#A9BFB2] !bg-white !shadow-none')}>
@@ -4166,7 +4196,7 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled, o
                   // twice each, and the 36px it gives back is a column's worth
                   // of LC number.
                   __WEB__ &&
-                    '!min-w-[1020px] !table-fixed [&_td]:!px-1.5 [&_th]:!px-1.5 [&_td:first-child]:!pl-2 [&_td:first-child]:!pr-1 [&_th:first-child]:!pl-2 [&_th:first-child]:!pr-1'
+                    '!min-w-[1130px] !table-fixed [&_td]:!px-1.5 [&_th]:!px-1.5 [&_td:first-child]:!pl-2 [&_td:first-child]:!pr-1 [&_th:first-child]:!pl-2 [&_th:first-child]:!pr-1'
                 )}
               >
                 <TableHeader className="sticky top-0 z-10">
@@ -4177,37 +4207,35 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled, o
                       className="h-9 whitespace-nowrap text-[10px] font-bold uppercase tracking-widest text-[#1a2c56]"
                       style={__WEB__ ? { width: `${lcNoColWidth}px` } : undefined}
                     >
-                      <ColumnFilter label="LC no · bank" options={colOptions.bank} value={lcBankCol} onApply={setLcBankCol} />
+                      {lcCf.head('bank', 'LC no · bank', { onDark: __WEB__ })}
                     </TableHead>
                     <TableHead className={cn('h-9 whitespace-nowrap text-[10px] font-bold uppercase tracking-widest text-[#1a2c56]', __WEB__ && '!w-[142px]')}>
-                      <ColumnFilter label="Supplier" options={colOptions.party} value={lcPartyCol} onApply={setLcPartyCol} />
+                      {lcCf.head('party', 'Supplier', { onDark: __WEB__ })}
                     </TableHead>
-                    <TableHead className={cn('h-9 whitespace-nowrap text-[10px] font-bold uppercase tracking-widest text-[#1a2c56]', __WEB__ && cn('!w-[104px]', LC_RULE, LC_COL_WASH))}>
-                      {/* By maturity MONTH — a tick list of individual days
-                          would be as long as the register itself. */}
-                      <ColumnFilter label="Validity" options={colOptions.mat} value={lcMatCol} onApply={setLcMatCol} />
+                    <TableHead className={cn('h-9 whitespace-nowrap text-[10px] font-bold uppercase tracking-widest text-[#1a2c56]', __WEB__ && cn('!w-[108px]', LC_RULE, LC_COL_WASH))}>
+                      {lcCf.head('mat', 'Validity', { onDark: __WEB__ })}
                     </TableHead>
-                    <TableHead className={cn('h-9 whitespace-nowrap text-[10px] font-bold uppercase tracking-widest text-[#1a2c56]', __WEB__ && cn('!w-[84px]', LC_COL_WASH))}>Days left</TableHead>
-                    <TableHead className={cn('h-9 whitespace-nowrap text-right text-[10px] font-bold uppercase tracking-widest text-[#1a2c56]', __WEB__ && cn('!w-[64px]', LC_RULE, LC_COL_WASH))}>Int. days</TableHead>
+                    <TableHead className={cn('h-9 whitespace-nowrap text-[10px] font-bold uppercase tracking-widest text-[#1a2c56]', __WEB__ && cn('!w-[100px]', LC_COL_WASH))}>{lcCf.head('days', 'Days left', { onDark: __WEB__ })}</TableHead>
+                    <TableHead className={cn('h-9 whitespace-nowrap text-right text-[10px] font-bold uppercase tracking-widest text-[#1a2c56]', __WEB__ && cn('!w-[96px]', LC_RULE, LC_COL_WASH))}>{lcCf.head('usance', 'Int. days', { onDark: __WEB__, align: 'end' })}</TableHead>
                     <TableHead
-                      className={cn('h-9 whitespace-nowrap text-right text-[10px] font-bold uppercase tracking-widest text-[#1a2c56]', __WEB__ && cn('!w-[84px]', LC_COL_WASH))}
+                      className={cn('h-9 whitespace-nowrap text-right text-[10px] font-bold uppercase tracking-widest text-[#1a2c56]', __WEB__ && cn('!w-[112px]', LC_COL_WASH))}
                       title="Interest for the days between preclosure and the LC's original maturity — the stretch that never happened"
                     >
                       {/* "Premature int." never fitted its column. The word on
                           its own is what the handoff uses, and the hover still
                           carries the full explanation. */}
-                      {__WEB__ ? 'Premature' : 'Premature int.'}
+                      {lcCf.head('premature', __WEB__ ? 'Premature' : 'Premature int.', { onDark: __WEB__, align: 'end' })}
                     </TableHead>
                     <TableHead className={cn('h-9 w-[150px] min-w-[150px] whitespace-nowrap text-right text-[10px] font-bold uppercase tracking-widest text-[#1a2c56]', __WEB__ && cn('!w-[134px] !min-w-0', LC_RULE, LC_MONEY))}>
-                      Open amount
+                      {lcCf.head('amount', 'Open amount', { onDark: __WEB__, align: 'end' })}
                     </TableHead>
                     <TableHead
-                      className={cn('h-9 w-[165px] min-w-[165px] whitespace-nowrap text-right text-[10px] font-bold uppercase tracking-widest text-[#1a2c56]', __WEB__ && cn('!w-[142px] !min-w-0', LC_MONEY))}
+                      className={cn('h-9 w-[165px] min-w-[165px] whitespace-nowrap text-right text-[10px] font-bold uppercase tracking-widest text-[#1a2c56]', __WEB__ && cn('!w-[148px] !min-w-0', LC_MONEY))}
                       title="What reaches the beneficiary — the open amount less the interest and commission the bank keeps"
                     >
                       {/* Lime, like the balance column on every other register:
                           this is the figure the register exists to report. */}
-                      <span className={cn(__WEB__ && '!text-[#C7F03F]')}>Payment rec</span>
+                      <span className={cn(__WEB__ && '!text-[#C7F03F]')}>{lcCf.head('payment', 'Payment rec', { onDark: __WEB__, align: 'end' })}</span>
                     </TableHead>
                     <TableHead className={cn('h-9 whitespace-nowrap text-right text-[10px] font-bold uppercase tracking-widest text-[#1a2c56]', __WEB__ && cn('!w-[176px]', LC_RULE))}>
                       <span className={cn(__WEB__ && '!text-white')}>Actions</span>

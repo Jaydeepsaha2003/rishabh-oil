@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { ArrowDown, ArrowDownLeft, ArrowUp, ArrowUpRight, ExternalLink, Filter, Search, X } from 'lucide-react'
+import { ArrowDownLeft, ArrowUpRight, ExternalLink, Search, X } from 'lucide-react'
 import { DatePicker } from '@/components/ui/date-picker'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { colFilter, useColFilterStore } from '@/lib/colFilters'
+import { colFilter, ColFilterChips, useColFilterStore } from '@/lib/colFilters'
 import { exportRowsToExcel, NUM_MONEY } from '@/lib/excel'
 import { formatDate, formatINR, todayISO } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -321,42 +321,7 @@ export function PayReceiptRegister({
         {bank !== '__all' && !running && (
           <span className="text-[11.5px] font-semibold text-[#8A5300]">The running balance shows on All, with the search and filters cleared.</span>
         )}
-        <div className="ml-auto flex flex-wrap items-center gap-1.5">
-          {cf.sorted && (
-            <button
-              type="button"
-              onClick={cf.clearSort}
-              title="Back to date order"
-              className="flex h-8 items-center gap-1.5 rounded-[4px] border border-[#C3D2C6] bg-white px-2.5 text-[11.5px] font-bold text-[#33473E] hover:bg-[#F7FAF6]"
-            >
-              {cf.sorted.dir === 'asc' ? <ArrowUp className="h-3.5 w-3.5" /> : <ArrowDown className="h-3.5 w-3.5" />}
-              Sorted by {COL_LABEL[cf.sorted.key]}
-              <X className="h-3.5 w-3.5 text-[#5A6B62]" />
-            </button>
-          )}
-          {Object.entries(picked || {})
-            .filter(([k, v]) => COL_LABEL[k] && v.length)
-            .map(([k, v]) => (
-              <button
-                key={k}
-                type="button"
-                onClick={() => colF.set(table, k, [])}
-                title={`Clear this filter: ${v.slice(0, 15).join(', ')}${v.length > 15 ? '…' : ''}`}
-                className="flex h-8 max-w-[280px] items-center gap-1.5 rounded-[4px] border border-[#0B3D2E] bg-[#EEF6E8] px-2.5 text-[11.5px] font-bold text-[#0B3D2E] hover:bg-[#E2EFDA]"
-              >
-                <Filter className="h-3 w-3 flex-none fill-current" />
-                <span className="truncate">
-                  {COL_LABEL[k]}: {v.length === 1 ? v[0] : `${v.length} picked`}
-                </span>
-                <X className="h-3.5 w-3.5 flex-none" />
-              </button>
-            ))}
-          {cf.active > 1 && (
-            <button type="button" onClick={cf.clear} className="h-8 px-1.5 text-[11.5px] font-bold text-[#B3261E] hover:underline">
-              Clear all
-            </button>
-          )}
-        </div>
+        <ColFilterChips store={colF} table={table} cf={cf} labels={COL_LABEL} className="ml-auto" />
       </div>
 
       <div className="shrink-0 overflow-hidden rounded-[6px] border border-[#D6E2D6] bg-white">

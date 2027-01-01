@@ -592,7 +592,7 @@ function RejectedList({
                 <div className="text-[11.5px] font-semibold leading-snug text-[#5A6B62]">{s(w.items) || '—'}</div>
                 <div className="rounded-[4px] border border-[#F0E4CB] bg-[#FFFBF2] px-3 py-2.5">
                   <div className="text-[9px] font-extrabold uppercase tracking-[.11em] text-[#8A5300]">Reason</div>
-                  <div className="mt-1 text-[12px] font-bold leading-relaxed text-[#0A1F17]">{s(w.reason) || '—'}</div>
+                  <div className="mt-1 text-[12px] font-bold leading-relaxed text-[#0A1F17]">{s(w.waived_reason) || '—'}</div>
                 </div>
                 <div className="text-[11px] font-semibold tabular-nums text-[#5A6B62]">
                   marked {formatDate(w.waived_at)}

@@ -16,6 +16,7 @@ import { Label } from '@/components/ui/label'
 import { DatePicker } from '@/components/ui/date-picker'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { ColumnFilter } from '@/components/ui/column-filter'
+import { colFilter, ColFilterChips, useColFilterStore } from '@/lib/colFilters'
 import { Switch } from '@/components/ui/switch'
 import { InfoTip, Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
@@ -46,6 +47,30 @@ const GATE_STATUS_OPTIONS = [
   { value: 'done', label: 'Completed' },
   { value: 'pending', label: 'Pending weight' }
 ]
+
+// How the register's columns are named on the chips that say what is filtered.
+const GATE_COLS: Record<string, string> = {
+  no: 'Gate entry',
+  dir: 'In / Out',
+  type: 'Rec type',
+  date: 'Date',
+  vehicle: 'Vehicle',
+  party: 'Party',
+  dis: 'Dis Qty',
+  rec: 'Rec (net)',
+  diff: 'Difference',
+  status: 'Status'
+}
+const REJECTED_COLS: Record<string, string> = { no: 'Gate entry', dir: 'Dir', date: 'Date', vehicle: 'Vehicle', party: 'Party', reason: 'Reason', on: 'Rejected on' }
+const WAIVED_COLS: Record<string, string> = { invoice: 'Invoice', customer: 'Customer', items: 'Items', reason: 'Reason', on: 'Marked on' }
+const dirOf = (r: Row): string => (String(r.direction || 'in') === 'out' ? 'OUT' : 'IN')
+// Who a gate entry is for: the name written on a quick entry, else the customer or supplier.
+const gateParty = (r: Row): string =>
+  String((String(r.entry_kind) === 'simple' ? r.person : dirOf(r) === 'OUT' ? r.sale_customer : r.supplier_name) || '')
+const inAt = (r: Row): string => `${String(r.entry_date || '').slice(0, 10)} ${String(r.entry_time || '')}`.trim()
+const weighed = (r: Row): boolean => r.status !== 'pending'
+const gateDiff = (r: Row): number | null =>
+  !weighed(r) || Number(r.dispatch_na) === 1 ? null : Number(r.dispatch_qty || 0) - Number(r.received_qty || 0)
 
 const isMisc = (v: unknown): boolean => {
   const c = String(v || '').trim().toUpperCase()
@@ -168,8 +193,25 @@ function RejectedTabWeb({
   }
   const rejectedAll = rejected
   const waivedAll = waived
-  rejected = rejectedAll.filter(hit)
-  waived = waivedAll.filter(hit)
+  const colF = useColFilterStore()
+  const rjCf = colFilter<Row>(colF, 'gate:rejected', rejectedAll.filter(hit), [
+    { key: 'no', get: (r) => r.gate_entry_no },
+    { key: 'dir', get: dirOf },
+    { key: 'date', get: (r) => formatDate(r.entry_date), by: inAt, sort: 'num' },
+    { key: 'vehicle', get: (r) => r.tanker_no },
+    { key: 'party', get: gateParty },
+    { key: 'reason', get: (r) => r.rejected_reason },
+    { key: 'on', get: (r) => formatDate(r.rejected_at), by: (r) => r.rejected_at, sort: 'num' }
+  ])
+  const wvCf = colFilter<Row>(colF, 'gate:waived', waivedAll.filter(hit), [
+    { key: 'invoice', get: (w) => w.invoice_no || w.invoice_group },
+    { key: 'customer', get: (w) => w.customer },
+    { key: 'items', get: (w) => w.items },
+    { key: 'reason', get: (w) => w.waived_reason },
+    { key: 'on', get: (w) => formatDate(w.waived_at), by: (w) => w.waived_at, sort: 'num' }
+  ])
+  rejected = rjCf.rows
+  waived = wvCf.rows
   const showRej = openRej || words.length > 0
   const showWaived = openWaived || words.length > 0
   const today = todayISO()
@@ -189,7 +231,7 @@ function RejectedTabWeb({
   }
 
   const RJ_GRID =
-    'grid grid-cols-[minmax(130px,1fr)_72px_150px_minmax(180px,1.3fr)_minmax(230px,1.7fr)_140px_132px] items-center'
+    'grid grid-cols-[minmax(130px,1fr)_92px_150px_minmax(180px,1.3fr)_minmax(230px,1.7fr)_140px_132px] items-center'
   const WV_GRID =
     'grid grid-cols-[minmax(140px,1fr)_minmax(170px,1.3fr)_minmax(200px,1.4fr)_minmax(220px,1.6fr)_130px_140px] items-center'
 
@@ -256,6 +298,8 @@ function RejectedTabWeb({
             {waived.length} of {waivedAll.length} waived · {rejected.length} of {rejectedAll.length} rejected
           </span>
         )}
+        <ColFilterChips store={colF} table="gate:waived" cf={wvCf} labels={WAIVED_COLS} />
+        <ColFilterChips store={colF} table="gate:rejected" cf={rjCf} labels={REJECTED_COLS} />
       </div>
 
       {/* Waived invoices first: they are the ones somebody is most likely to
@@ -281,16 +325,16 @@ function RejectedTabWeb({
           waived.length === 0 ? (
             <div className="flex flex-col items-center gap-2 px-5 py-9">
               <CheckCircle2 className="h-[30px] w-[30px] text-[#C3D2C6]" />
-              <span className="text-[13px] font-bold text-[#5A6B62]">{words.length ? 'No waived invoice matches the search.' : 'Nothing waived — every dispatch is on the queue.'}</span>
+              <span className="text-[13px] font-bold text-[#5A6B62]">{words.length || wvCf.active ? 'No waived invoice matches the search and filters.' : 'Nothing waived — every dispatch is on the queue.'}</span>
             </div>
           ) : (
             <>
               <div className={cn(WV_GRID, 'min-h-[36px] bg-[#8A5300] text-[9.5px] font-extrabold uppercase tracking-[.11em] text-[#F0E0BE]')}>
-                <span className="px-2.5 pl-[18px] text-white">Invoice</span>
-                <span className="px-2.5">Customer</span>
-                <span className="px-2.5">Items</span>
-                <span className="px-2.5">Reason</span>
-                <span className="px-2.5">Marked on</span>
+                <span className="px-2.5 pl-[18px] text-white">{wvCf.head('invoice', 'Invoice', { onDark: true })}</span>
+                <span className="px-2.5">{wvCf.head('customer', 'Customer', { onDark: true })}</span>
+                <span className="px-2.5">{wvCf.head('items', 'Items', { onDark: true })}</span>
+                <span className="px-2.5">{wvCf.head('reason', 'Reason', { onDark: true })}</span>
+                <span className="px-2.5">{wvCf.head('on', 'Marked on', { onDark: true, align: 'end' })}</span>
                 <span className="px-2.5 pr-[18px] text-right text-white">Actions</span>
               </div>
               {waived.map((w) => (
@@ -319,7 +363,7 @@ function RejectedTabWeb({
                     </div>
                   </div>
                   <div className="min-w-0 px-2.5 py-2 text-[12px] font-semibold leading-relaxed text-[#33473E]">
-                    {String(w.reason || '—')}
+                    {String(w.waived_reason || '—')}
                   </div>
                   <div className="whitespace-nowrap px-2.5 text-[11.5px] font-semibold tabular-nums text-[#5A6B62]">
                     {formatDate(w.waived_at)}
@@ -361,17 +405,20 @@ function RejectedTabWeb({
           rejected.length === 0 ? (
             <div className="flex flex-col items-center gap-2 px-5 py-11">
               <CheckCircle2 className="h-[30px] w-[30px] text-[#C3D2C6]" />
-              <span className="text-[13px] font-bold text-[#5A6B62]">{words.length ? 'No rejected entry matches the search.' : 'Nothing rejected.'}</span>
+              <span className="text-[13px] font-bold text-[#5A6B62]">{words.length || rjCf.active ? 'No rejected entry matches the search and filters.' : 'Nothing rejected.'}</span>
             </div>
           ) : (
             <>
               <div className={cn(RJ_GRID, 'min-h-[36px] bg-[#8C2F26] text-[9.5px] font-extrabold uppercase tracking-[.11em] text-[#F5D3D0]')}>
-                <span className="px-2.5 pl-[18px] text-white">Gate entry</span>
-                <span className="px-2.5">Dir</span>
-                <span className="px-2.5">Date</span>
-                <span className="px-2.5">Vehicle · party</span>
-                <span className="px-2.5">Reason</span>
-                <span className="px-2.5">Rejected on</span>
+                <span className="px-2.5 pl-[18px] text-white">{rjCf.head('no', 'Gate entry', { onDark: true })}</span>
+                <span className="px-2.5">{rjCf.head('dir', 'Dir', { onDark: true })}</span>
+                <span className="px-2.5">{rjCf.head('date', 'Date', { onDark: true })}</span>
+                <span className="flex flex-wrap gap-x-2.5 px-2.5">
+                  {rjCf.head('vehicle', 'Vehicle', { onDark: true })}
+                  {rjCf.head('party', 'Party', { onDark: true })}
+                </span>
+                <span className="px-2.5">{rjCf.head('reason', 'Reason', { onDark: true })}</span>
+                <span className="px-2.5">{rjCf.head('on', 'Rejected on', { onDark: true, align: 'end' })}</span>
                 <span className="px-2.5 pr-[18px] text-right text-white">Actions</span>
               </div>
               {rejected.map((r) => {
@@ -533,7 +580,7 @@ export function GateEntry(): React.JSX.Element {
     () => Array.from(new Set(rows.map((r) => String(r.rec_type || '')).filter(Boolean))).sort(),
     [rows]
   )
-  const filteredRows = useMemo(() => {
+  const foundRows = useMemo(() => {
     const q = gSearch.trim().toLowerCase()
     return rows.filter((r) => {
       // Rejected entries have their own tab — a stuck, never-completed tanker
@@ -559,7 +606,37 @@ export function GateEntry(): React.JSX.Element {
         .includes(q)
     })
   }, [rows, gFrom, gTo, gCats, gDir, gKind, gStatus, gNote, gSearch])
+  // Every other column's filter, and the sort for all of them, over the whole
+  // register rather than the page on screen.
+  const gateColF = useColFilterStore()
+  const gateCf = useMemo(
+    () =>
+      colFilter<Row>(gateColF, 'gate:register', foundRows, [
+        { key: 'no', get: (r) => r.gate_entry_no },
+        { key: 'dir', get: dirOf },
+        { key: 'type', get: (r) => r.rec_type || 'OIL' },
+        { key: 'date', get: (r) => formatDate(r.entry_date), by: inAt, sort: 'num' },
+        { key: 'vehicle', get: (r) => r.tanker_no },
+        { key: 'party', get: gateParty },
+        { key: 'dis', get: (r) => dispatchLabel(r, r.uom), by: (r) => (Number(r.dispatch_na) === 1 || r.dispatch_qty == null ? null : Number(r.dispatch_qty)), sort: 'num' },
+        { key: 'rec', get: (r) => (weighed(r) ? `${formatNum(r.received_qty)} ${r.uom || ''}` : ''), by: (r) => (weighed(r) ? Number(r.received_qty || 0) : null), sort: 'num' },
+        {
+          key: 'diff',
+          get: (r) => {
+            const d = gateDiff(r)
+            return d == null ? '' : Math.abs(d) < 0.0005 ? 'No difference' : d > 0 ? 'Received less' : 'Received more'
+          },
+          by: gateDiff,
+          sort: 'num'
+        },
+        { key: 'status', get: (r) => (weighed(r) ? 'Completed' : 'Pending') }
+      ]),
+    [gateColF.state, foundRows] // eslint-disable-line react-hooks/exhaustive-deps
+  )
+  const filteredRows = gateCf.rows
   const paged = usePaged(filteredRows)
+  const gatePicked = gateColF.state['gate:register']
+  useEffect(() => paged.setPage(1), [gatePicked]) // eslint-disable-line react-hooks/exhaustive-deps
   // Summary tiles start closed: the register below carries the same rows,
   // and this tab is opened to find an entry far more often than to read a
   // total.
@@ -2744,7 +2821,7 @@ export function GateEntry(): React.JSX.Element {
                     column in the register carries the same filter, bound to the
                     same state, and this bar was running to a second row to hold
                     a duplicate of it. Clear below still resets it. */}
-                {(gFrom || gTo || gCats.length > 0 || gDir !== 'ALL' || gKind !== 'ALL' || gStatus.length > 0 || gNote.length > 0 || gSearch) && (
+                {(gFrom || gTo || gCats.length > 0 || gDir !== 'ALL' || gKind !== 'ALL' || gStatus.length > 0 || gNote.length > 0 || gateCf.active > 0 || gSearch) && (
                   <>
                     <div className={cn('h-5 shrink-0 border-l border-[#d9d2b8]', __WEB__ && '!hidden')} />
                     <button
@@ -2752,7 +2829,7 @@ export function GateEntry(): React.JSX.Element {
                       className={cn('shrink-0 text-[10px] font-semibold uppercase tracking-wide text-rose-700 hover:text-rose-900', __WEB__ && '!px-2 !text-[11.5px] !font-extrabold !tracking-[.05em] !text-[#0B6B45] hover:!text-[#0B3D2E]')}
                       // Clearing the dates has to put the mode back too, or the
                       // control would still read "Day" over an unfiltered list.
-                      onClick={() => { setGMode('all'); setGFrom(''); setGTo(''); setGCats([]); setGDir('ALL'); setGKind('ALL'); setGStatus([]); setGNote([]); setGSearch('') }}
+                      onClick={() => { setGMode('all'); setGFrom(''); setGTo(''); setGCats([]); setGDir('ALL'); setGKind('ALL'); setGStatus([]); setGNote([]); setGSearch(''); gateCf.clear() }}
                     >
                       Clear
                     </button>
@@ -3518,6 +3595,13 @@ export function GateEntry(): React.JSX.Element {
               </span>
             )}
           </div>
+          <ColFilterChips
+            store={gateColF}
+            table="gate:register"
+            cf={gateCf}
+            labels={GATE_COLS}
+            className="border-b border-b-[#D6E2D6] bg-[#FBFDFA] px-4 py-2"
+          />
           <Dialog open={!!viewNote} onOpenChange={(o) => !o && setViewNote(null)}>
             <DialogContent readOnly className="max-h-[85vh] overflow-y-auto sm:max-w-xl">
               <DialogHeader>
@@ -3589,7 +3673,7 @@ export function GateEntry(): React.JSX.Element {
                   '!bg-[#EAF0E9] [&_th]:!h-9 [&_th]:!text-[10.5px] [&_th]:!font-extrabold [&_th]:!uppercase [&_th]:!tracking-[.1em] [&_th]:!text-[#33473E]'
               )}
             ><TableRow className={cn(__WEB__ && '!border-b-[#D6E2D6] hover:!bg-[#EAF0E9]')}>
-              <TableHead>Gate entry</TableHead>
+              <TableHead>{gateCf.head('no', 'Gate entry')}</TableHead>
               <TableHead>
                 <ColumnFilter
                   label="In / Out"
@@ -3597,6 +3681,7 @@ export function GateEntry(): React.JSX.Element {
                     { value: 'with', label: 'With a narration', count: rows.filter((r) => !r.rejected_at && hasNote(r)).length },
                     { value: 'without', label: 'No narration', count: rows.filter((r) => !r.rejected_at && !hasNote(r)).length }
                   ]}
+                  {...gateCf.sortProps('dir')}
                   value={gNote}
                   onApply={setGNote}
                 />
@@ -3612,19 +3697,26 @@ export function GateEntry(): React.JSX.Element {
                     label: c,
                     count: rows.filter((r) => String(r.rec_type || '') === c).length
                   }))}
+                  {...gateCf.sortProps('type')}
                   value={gCats}
                   onApply={setGCats}
                 />
               </TableHead>
-              <TableHead>Date</TableHead>
-              <TableHead>Vehicle · party</TableHead>
-              <TableHead className="text-right">Dis Qty</TableHead>
-              <TableHead className="text-right">Rec (net)</TableHead>
-              <TableHead className="text-right">Difference</TableHead>
+              <TableHead>{gateCf.head('date', 'Date')}</TableHead>
+              <TableHead>
+                <span className="inline-flex items-center gap-3">
+                  {gateCf.head('vehicle', 'Vehicle')}
+                  {gateCf.head('party', 'Party')}
+                </span>
+              </TableHead>
+              <TableHead className="text-right">{gateCf.head('dis', 'Dis Qty', { align: 'end' })}</TableHead>
+              <TableHead className="text-right">{gateCf.head('rec', 'Rec (net)', { align: 'end' })}</TableHead>
+              <TableHead className="text-right">{gateCf.head('diff', 'Difference', { align: 'end' })}</TableHead>
               <TableHead>
                 <ColumnFilter
                   label="Status"
                   options={GATE_STATUS_OPTIONS}
+                  {...gateCf.sortProps('status')}
                   value={gStatus}
                   onApply={setGStatus}
                 />
@@ -3635,7 +3727,7 @@ export function GateEntry(): React.JSX.Element {
               {loading ? (
                 <TableRow><TableCell colSpan={10} className="py-10 text-center text-muted-foreground">Loading…</TableCell></TableRow>
               ) : filteredRows.length === 0 ? (
-                <TableRow><TableCell colSpan={10} className="py-10 text-center text-muted-foreground">No gate entries yet.</TableCell></TableRow>
+                <TableRow><TableCell colSpan={10} className="py-10 text-center text-muted-foreground">{rows.length ? 'No gate entry matches the filters.' : 'No gate entries yet.'}</TableCell></TableRow>
               ) : (
                 paged.pageRows.map((row) => {
                   const done = row.status !== 'pending'

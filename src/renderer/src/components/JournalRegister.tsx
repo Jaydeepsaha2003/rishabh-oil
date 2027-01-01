@@ -3,6 +3,7 @@ import { ExternalLink, Search, X } from 'lucide-react'
 import { DatePicker } from '@/components/ui/date-picker'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { SearchSelect } from '@/components/SearchSelect'
+import { colFilter, ColFilterChips, useColFilterStore } from '@/lib/colFilters'
 import { exportRowsToExcel, NUM_MONEY } from '@/lib/excel'
 import { formatDate, formatINR, todayISO } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -18,6 +19,8 @@ const fyStart = (): string => {
   const y = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1
   return `${y}-04-01`
 }
+
+const COL_LABEL: Record<string, string> = { date: 'Date', voucher: 'Voucher', dr: 'Debit', cr: 'Credit', amount: 'Amount', narration: 'Narration' }
 
 // THE JOURNAL REGISTER — Tally's JV register. Every journal voucher in the
 // period, one line each: the ledgers debited, the ledgers credited, the
@@ -69,7 +72,6 @@ export function JournalRegister({
   useEffect(() => {
     void load()
   }, [load])
-  useEffect(() => setShown(300), [q, ledger, from, to])
 
   const entries = useMemo(
     () =>
@@ -91,7 +93,7 @@ export function JournalRegister({
   }, [data])
 
   // Text, or an amount typed with or without commas (1,23,050 · 123050).
-  const rows = useMemo(() => {
+  const found = useMemo(() => {
     const s = q.trim().toLowerCase()
     const num = s.replace(/[,\s₹]/g, '')
     const isNum = /^\d+(\.\d+)?$/.test(num)
@@ -103,6 +105,24 @@ export function JournalRegister({
       return [e.code, e.vch_no, e.narration, ...(e.lines as Row[]).map((l) => l.account)].join(' ').toLowerCase().includes(s)
     })
   }, [entries, ledger, q])
+  // A filter and a sort on every column, kept per company.
+  const colF = useColFilterStore()
+  const table = `jvreg:${companyId || 0}`
+  const cf = useMemo(
+    () =>
+      colFilter(colF, table, found, [
+        { key: 'date', get: (e) => formatDate(e.date), sort: 'num' },
+        { key: 'voucher', get: (e) => e.code || e.vch_no },
+        { key: 'dr', get: (e) => (e.drs as Row[]).map((l) => l.account) },
+        { key: 'cr', get: (e) => (e.crs as Row[]).map((l) => l.account) },
+        { key: 'amount', get: (e) => formatINR(n(e.dr)), sort: 'num' },
+        { key: 'narration', get: (e) => e.narration }
+      ]),
+    [colF.state, table, found] // eslint-disable-line react-hooks/exhaustive-deps
+  )
+  const rows = cf.rows
+  const picked = colF.state[table]
+  useEffect(() => setShown(300), [q, ledger, from, to, picked])
   const total = rows.reduce((t, e) => t + n(e.dr), 0)
   // MISSING JV NUMBERS in the period (search and ledger left out): per prefix,
   // every number not on a journal. From the FY start the series runs from 1,
@@ -131,7 +151,7 @@ export function JournalRegister({
   }, [entries, from])
   const missingCount = gaps.reduce((t, g) => t + g.missing.length, 0)
   // ↑ ↓ pick a journal, Enter opens it.
-  const { sel, setSel } = useRowKeys(rows.length, (i) => onOpen(rows[i]), { resetOn: [q, ledger, from, to] })
+  const { sel, setSel } = useRowKeys(rows.length, (i) => onOpen(rows[i]), { resetOn: [q, ledger, from, to, picked] })
   useEffect(() => {
     if (sel >= shown) setShown(sel + 1)
   }, [sel, shown])
@@ -271,6 +291,8 @@ export function JournalRegister({
         ))}
       </div>
 
+      <ColFilterChips store={colF} table={table} cf={cf} labels={COL_LABEL} />
+
       <div className="relative shrink-0 overflow-hidden rounded-[6px] border border-[#D6E2D6] bg-white">
         {loading && !!data && (
           <div className="absolute right-3 top-2 z-10 flex items-center gap-1.5 rounded-full bg-[#C7F03F] px-2.5 py-0.5 text-[10.5px] font-extrabold text-[#0B3D2E] shadow">
@@ -281,12 +303,12 @@ export function JournalRegister({
           <table className="w-full min-w-[1050px] border-collapse text-[12.5px]">
             <thead className="bg-[#0B3D2E]">
               <tr>
-                <th className={th}>Date</th>
-                <th className={th}>Voucher</th>
-                <th className={th}>Debit</th>
-                <th className={th}>Credit</th>
-                <th className={cn(th, 'text-right')}>Amount</th>
-                <th className={th}>Narration</th>
+                <th className={th}>{cf.head('date', 'Date', { onDark: true })}</th>
+                <th className={th}>{cf.head('voucher', 'Voucher', { onDark: true })}</th>
+                <th className={th}>{cf.head('dr', 'Debit', { onDark: true })}</th>
+                <th className={th}>{cf.head('cr', 'Credit', { onDark: true })}</th>
+                <th className={cn(th, 'text-right')}>{cf.head('amount', 'Amount', { onDark: true, align: 'end' })}</th>
+                <th className={th}>{cf.head('narration', 'Narration', { onDark: true, align: 'end' })}</th>
                 <th className={th} />
               </tr>
             </thead>

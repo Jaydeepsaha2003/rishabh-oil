@@ -1614,6 +1614,8 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
       else n2.add(id)
       return n2
     })
+  // The same rule as a count: a shared lorry's parts are one tanker.
+  const lorryCount = (list: Row[]): number => new Set(list.map((t) => Number(t.split_group) || `t${t.id}`)).size
   const collapseLorries = (list: Row[]): Row[] => {
     const heads = new Map<number, Row[]>()
     const out: (Row | number)[] = []
@@ -8205,7 +8207,7 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
                     )}
                   >
                     {/* A shared lorry (two invoices, one tanker) counts once, as the table shows it. */}
-                    {new Set(visibleTankers.map((t) => Number(t.split_group) || `t${t.id}`)).size}
+                    {lorryCount(visibleTankers)}
                   </span>
                 )}
               </TabsTrigger>
@@ -8455,7 +8457,7 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
                       <ChevronDown className={cn('h-4 w-4 shrink-0 text-[#12855A] transition-transform', !kpiOpen && '-rotate-90')} />
                       Stage summary
                       <span className="ml-1 rounded-[2px] bg-[#EAF0E9] px-1.5 py-[2px] text-[11px] font-extrabold tracking-normal text-[#33473E]">
-                        {visibleTankers.length}
+                        {lorryCount(visibleTankers)}
                       </span>
                     </button>
                     {kpiOpen && (
@@ -8593,7 +8595,7 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
               {pivotSel && (
                 <div className="flex flex-wrap items-center gap-2 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-900">
                   <span>
-                    Showing <b>{visibleTankers.length}</b> tanker{visibleTankers.length === 1 ? '' : 's'} — <b>{pivotSel.oil}</b> · {PIVOT_STAGES.find((s) => s.key === pivotSel.stage)?.label || pivotSel.stage}
+                    Showing <b>{lorryCount(visibleTankers)}</b> tanker{lorryCount(visibleTankers) === 1 ? '' : 's'} — <b>{pivotSel.oil}</b> · {PIVOT_STAGES.find((s) => s.key === pivotSel.stage)?.label || pivotSel.stage}
                   </span>
                   <Button variant="outline" size="sm" className="h-7 border-sky-300 bg-white text-sky-900" onClick={() => setPivotSel(null)}>
                     Clear
@@ -8630,7 +8632,7 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
                       variant="success"
                       className={cn('text-[10px]', __WEB__ && '!rounded-[2px] !border-0 !bg-[#C7F03F]/20 !px-2 !py-0 !text-[11.5px] !font-extrabold !text-[#C7F03F]')}
                     >
-                      {inLoadedRangeTankers.length}
+                      {lorryCount(inLoadedRangeTankers)}
                     </Badge>
                     <GroupChevron open={tmInOpen} tone="#8FBFA8" />
                   </div>
@@ -8687,7 +8689,7 @@ export function Orders({ focusId, onFocusHandled, onBack, backLabel, onPurchaseR
                       variant="warning"
                       className={cn('text-[10px]', __WEB__ && '!rounded-[2px] !border-0 !bg-[#E9A23B]/20 !px-2 !py-0 !text-[11.5px] !font-extrabold !text-[#F0C083]')}
                     >
-                      {outOfRangeTankers.length}
+                      {lorryCount(outOfRangeTankers)}
                     </Badge>
                     <GroupChevron open={tmOutOpen} tone="#8FBFA8" />
                   </div>

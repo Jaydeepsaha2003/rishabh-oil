@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, ExternalLink, Search, X } from 'lucide-react'
 import { DatePicker } from '@/components/ui/date-picker'
+import { colFilter, ColFilterChips, useColFilterStore } from '@/lib/colFilters'
 import { exportRowsToExcel, NUM_MONEY } from '@/lib/excel'
 import { formatDate, formatINR, todayISO } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -16,6 +17,7 @@ const fyStart = (): string => {
   const y = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1
   return `${y}-04-01`
 }
+const COL_LABEL: Record<string, string> = { date: 'Bill date', bill: 'Bill no', transporter: 'Transporter', side: 'Side', freight: 'Freight', rcm: 'RCM', voucher: 'Voucher' }
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const monthLabel = (ym: string): string => `${MONTHS[Number(ym.slice(5, 7)) - 1] || ''} ${ym.slice(0, 4)}`
 
@@ -70,11 +72,29 @@ export function RcmRegister({
     void load()
   }, [load])
 
-  const shown = useMemo(() => {
+  const found = useMemo(() => {
     const s = q.trim().toLowerCase()
     if (!s) return rows
     return rows.filter((r) => [r.transporter_name, r.bill_no, r.vch_no].some((f) => String(f || '').toLowerCase().includes(s)))
   }, [rows, q])
+  // A filter and a sort on every column, kept per company; the figures and
+  // the month table follow what is left.
+  const colF = useColFilterStore()
+  const table = `rcmreg:${companyId || 0}`
+  const cf = useMemo(
+    () =>
+      colFilter(colF, table, found, [
+        { key: 'date', get: (r) => formatDate(r.bill_date), sort: 'num' },
+        { key: 'bill', get: (r) => r.bill_no },
+        { key: 'transporter', get: (r) => r.transporter_name },
+        { key: 'side', get: (r) => (r.side === 'sales' ? 'Outward' : 'Inward') },
+        { key: 'freight', get: (r) => formatINR(r.taxable), sort: 'num' },
+        { key: 'rcm', get: (r) => (n(r.rcm_amount) > 0.004 ? formatINR(r.rcm_amount) : 'Not posted'), by: (r) => n(r.rcm_amount), sort: 'num' },
+        { key: 'voucher', get: (r) => (r.journal_entry_id ? `${r.vch_type || ''} ${r.vch_no || ''}` : '') }
+      ]),
+    [colF.state, table, found] // eslint-disable-line react-hooks/exhaustive-deps
+  )
+  const shown = cf.rows
 
   // Month by month, for the return.
   const months = useMemo(() => {
@@ -209,6 +229,8 @@ export function RcmRegister({
         </div>
       </div>
 
+      <ColFilterChips store={colF} table={table} cf={cf} labels={COL_LABEL} />
+
       {/* Month by month — the lines for the return. */}
       {months.length > 0 && (
         <div className="shrink-0 overflow-hidden rounded-[6px] border border-[#D6E2D6] bg-white">
@@ -252,13 +274,13 @@ export function RcmRegister({
           <table className="w-full min-w-[1000px] border-collapse text-[12.5px]">
             <thead className="bg-[#0B3D2E]">
               <tr>
-                <th className={th}>Bill date</th>
-                <th className={th}>Bill no</th>
-                <th className={th}>Transporter</th>
-                <th className={th}>Side</th>
-                <th className={cn(th, 'text-right')}>Freight</th>
-                <th className={cn(th, 'text-right')}>RCM</th>
-                <th className={th}>Voucher</th>
+                <th className={th}>{cf.head('date', 'Bill date', { onDark: true })}</th>
+                <th className={th}>{cf.head('bill', 'Bill no', { onDark: true })}</th>
+                <th className={th}>{cf.head('transporter', 'Transporter', { onDark: true })}</th>
+                <th className={th}>{cf.head('side', 'Side', { onDark: true })}</th>
+                <th className={cn(th, 'text-right')}>{cf.head('freight', 'Freight', { onDark: true, align: 'end' })}</th>
+                <th className={cn(th, 'text-right')}>{cf.head('rcm', 'RCM', { onDark: true, align: 'end' })}</th>
+                <th className={th}>{cf.head('voucher', 'Voucher', { onDark: true })}</th>
                 <th className={th} />
               </tr>
             </thead>
@@ -272,7 +294,9 @@ export function RcmRegister({
               ) : !shown.length ? (
                 <tr>
                   <td colSpan={8} className="py-10 text-center text-[13px] font-semibold text-[#8CA396]">
-                    No freight bill from an unregistered transporter in this period. Book one under Fr. Inward / Outward Working.
+                    {rows.length
+                      ? 'No bill matches the search and filters.'
+                      : 'No freight bill from an unregistered transporter in this period. Book one under Fr. Inward / Outward Working.'}
                   </td>
                 </tr>
               ) : (
