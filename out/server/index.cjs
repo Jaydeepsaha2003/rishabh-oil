@@ -4415,6 +4415,7 @@ __export(fixedDeposits_exports, {
   deleteFdLien: () => deleteFdLien,
   fdCreditChoices: () => fdCreditChoices,
   fdPinSet: () => fdPinSet,
+  fdTdsPct: () => fdTdsPct,
   lcFdLiens: () => lcFdLiens,
   lcSecurityNeed: () => lcSecurityNeed,
   linkFdMovement: () => linkFdMovement,
@@ -4426,6 +4427,7 @@ __export(fixedDeposits_exports, {
   reopenFd: () => reopenFd,
   saveFd: () => saveFd,
   setFdPin: () => setFdPin,
+  setFdTdsPct: () => setFdTdsPct,
   settleLcFds: () => settleLcFds,
   trimFdLien: () => trimFdLien,
   undoFdMovement: () => undoFdMovement,
@@ -4854,6 +4856,15 @@ async function myPin() {
 async function fdPinSet() {
   return { set: !!(await myPin()).pin };
 }
+async function fdTdsPct() {
+  return { pct: n5(await getSetting(tdsKey())) };
+}
+async function setFdTdsPct(v) {
+  const pct = Number(v.pct);
+  if (!Number.isFinite(pct) || pct < 0 || pct >= 100) throw new Error("The TDS % must be from 0 to below 100");
+  await setSetting(tdsKey(), String(round23(pct)));
+  return { pct: round23(pct) };
+}
 async function setFdPin(v) {
   const me = await myPin();
   if (me.pin && !verifyPassword(String(v.old_pin ?? ""), me.pin)) throw new Error("The old PIN is wrong");
@@ -5024,7 +5035,7 @@ async function unsettleLcFds(repaymentId) {
     await c.execute({ sql: "UPDATE fd_liens SET released_date = NULL, on_close = NULL, setoff_amount = NULL, repayment_id = NULL WHERE id = ?", args: [n5(l.id)] });
   }
 }
-var n5, round23, iso2, daysBetween, ready2, LIEN_SQL, addDays, snap, fourDigits;
+var n5, round23, iso2, daysBetween, ready2, LIEN_SQL, addDays, snap, fourDigits, tdsKey;
 var init_fixedDeposits = __esm({
   "src/main/fixedDeposits.ts"() {
     init_db();
@@ -5033,6 +5044,7 @@ var init_fixedDeposits = __esm({
     init_currentUser();
     init_auth();
     init_ledgerGroups();
+    init_repos();
     n5 = (v) => Number.isFinite(Number(v)) ? Number(v) : 0;
     round23 = (v) => Math.round(v * 100) / 100;
     iso2 = (v) => String(v || "").slice(0, 10);
@@ -5055,6 +5067,7 @@ var init_fixedDeposits = __esm({
       if (!/^\d{4}$/.test(p)) throw new Error("The PIN is 4 digits");
       return p;
     };
+    tdsKey = () => `fd_tds_pct_${getActiveCompanyId()}`;
   }
 });
 
@@ -48551,21 +48564,25 @@ function checkDate(d) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error("Pick a date for the plan");
   return day;
 }
-async function getProductionPlan(date) {
+async function getProductionPlan(date, to) {
   await ensureTable3();
-  const day = checkDate(date);
+  const from = checkDate(date);
+  const upto = to ? checkDate(to) : from;
+  const today = todayISO();
+  const day = today < from ? from : today > upto ? upto : today;
   const { fid, cids } = await scope();
   const ph = cids.map(() => "?").join(", ");
   const c = getClient();
   const planWhere = fid ? "pp.factory_id = ?" : `pp.factory_id IS NULL AND pp.company_id IN (${ph})`;
   const planArgs = fid ? [fid] : cids;
   const plan = await c.execute({
-    sql: `SELECT pp.product_id, pp.planned_qty, pp.note, pr.name AS product_name, pr.category AS product_category
+    sql: `SELECT pp.product_id, SUM(pp.planned_qty) AS planned_qty, MAX(pp.note) AS note, pr.name AS product_name, pr.category AS product_category
             FROM production_plans pp
             LEFT JOIN products pr ON pr.id = pp.product_id
-           WHERE ${planWhere} AND pp.plan_date = ?
+           WHERE ${planWhere} AND pp.plan_date BETWEEN ? AND ?
+           GROUP BY pp.product_id
            ORDER BY pr.name`,
-    args: [...planArgs, day]
+    args: [...planArgs, from, upto]
   });
   const prodWhere = fid ? `(p.factory_id = ? OR (p.factory_id IS NULL AND p.company_id IN (${ph})))` : `p.company_id IN (${ph})`;
   const prodArgs = fid ? [fid, ...cids] : cids;
@@ -48576,10 +48593,10 @@ async function getProductionPlan(date) {
             FROM production p
             LEFT JOIN products pr ON pr.id = p.product_id
            WHERE ${prodWhere}
-             AND substr(p.prod_date, 1, 10) = ?
+             AND substr(p.prod_date, 1, 10) BETWEEN ? AND ?
              AND COALESCE(p.kind, 'batch') <> 'recirculation'
            GROUP BY p.product_id`,
-    args: [...prodArgs, day]
+    args: [...prodArgs, from, upto]
   });
   const actual = /* @__PURE__ */ new Map();
   for (const r of made.rows) actual.set(n54(r.product_id), r);
@@ -48614,7 +48631,7 @@ async function getProductionPlan(date) {
   } catch {
     canEdit = false;
   }
-  return { date: day, rows: rows2, canEdit };
+  return { date: day, from, to: upto, rows: rows2, canEdit };
 }
 async function saveProductionPlan(date, rowsIn) {
   await ensureTable3();
@@ -50165,7 +50182,7 @@ function registerIpc() {
   handle("productMerge:preview", (_e, { fromId, toId }) => previewProductMerge(fromId, toId));
   handle("productMerge:apply", (_e, { fromId, toId }) => applyProductMerge(fromId, toId));
   handle("productMerge:list", () => listProductMerges());
-  handle("productionPlan:get", (_e, { date }) => getProductionPlan(date));
+  handle("productionPlan:get", (_e, { date, to }) => getProductionPlan(date, to));
   handle("productionPlan:save", (_e, { date, rows: rows2 }) => saveProductionPlan(date, rows2));
   handle("vouchers:summary", async (_e, args) => {
     const { voucherSummary: voucherSummary2 } = await Promise.resolve().then(() => (init_accounting(), accounting_exports));
@@ -50965,6 +50982,8 @@ function registerIpc() {
   handle("fd:delete", async (_e, { id }) => (await Promise.resolve().then(() => (init_fixedDeposits(), fixedDeposits_exports))).deleteFd(Number(id)));
   handle("fd:move", async (_e, { values }) => (await Promise.resolve().then(() => (init_fixedDeposits(), fixedDeposits_exports))).moveFdCompany(values));
   handle("fd:setPin", async (_e, { values }) => (await Promise.resolve().then(() => (init_fixedDeposits(), fixedDeposits_exports))).setFdPin(values));
+  handle("fdTds:get", async () => (await Promise.resolve().then(() => (init_fixedDeposits(), fixedDeposits_exports))).fdTdsPct());
+  handle("fd:setTdsPct", async (_e, { values }) => (await Promise.resolve().then(() => (init_fixedDeposits(), fixedDeposits_exports))).setFdTdsPct(values));
   handle("fd:pinStatus", async () => (await Promise.resolve().then(() => (init_fixedDeposits(), fixedDeposits_exports))).fdPinSet());
   handle("fd:addLien", async (_e, { values }) => (await Promise.resolve().then(() => (init_fixedDeposits(), fixedDeposits_exports))).addFdLien(values));
   handle("fd:releaseLien", async (_e, { id, date }) => (await Promise.resolve().then(() => (init_fixedDeposits(), fixedDeposits_exports))).releaseFdLien(Number(id), date));
