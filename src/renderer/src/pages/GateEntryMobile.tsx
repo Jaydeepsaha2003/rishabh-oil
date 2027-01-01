@@ -65,9 +65,10 @@ const round3 = (v: number): number => Math.round(v * 1000) / 1000
 const isNa = (v: unknown): boolean => String(v ?? '').trim().toUpperCase() === 'NA'
 
 // Who the entry is against, whichever side of the gate it is. The desktop
-// register resolves the same three in the same order.
+// register resolves the same three in the same order. A quick entry has no
+// party master behind it: its name is the one typed under Person.
 const partyOf = (r: Row): string =>
-  s(r.supplier_name) || s(r.gate_customer_name) || s(r.sale_customer) || '—'
+  s(r.supplier_name) || s(r.gate_customer_name) || s(r.sale_customer) || s(r.person) || '—'
 
 const dirOf = (r: Row): 'in' | 'out' => (String(r.direction || 'in') === 'out' ? 'out' : 'in')
 
@@ -895,6 +896,8 @@ function EditEntry({ row, onClose, onSaved }: { row: Row; onClose: () => void; o
   const [noWeigh, setNoWeigh] = useState(row.gross_weight == null && row.tare_weight == null)
   const [dispatch, setDispatch] = useState(row.dispatch_na ? 'NA' : row.dispatch_qty == null ? '' : String(row.dispatch_qty))
   const [note, setNote] = useState(s(row.note))
+  const simple = s(row.entry_kind) === 'simple'
+  const [person, setPerson] = useState(s(row.person))
   const [saving, setSaving] = useState(false)
 
   const g = gross === '' ? null : Number(gross)
@@ -925,6 +928,7 @@ function EditEntry({ row, onClose, onSaved }: { row: Row; onClose: () => void; o
         received_qty: noWeigh ? manualNet : undefined,
         dispatch_qty: isNa(dispatch) ? 0 : dispatch,
         dispatch_na: isNa(dispatch),
+        person,
         note: note || null
       })
       toast.success(`${tanker.trim()} saved`)
@@ -948,7 +952,7 @@ function EditEntry({ row, onClose, onSaved }: { row: Row; onClose: () => void; o
           ? shortage > 0
             ? `${formatNum(shortage)} ${uom} short of the dispatched quantity.`
             : `${formatNum(Math.abs(shortage))} ${uom} over the dispatched quantity.`
-          : net == null
+          : net == null && !simple
             ? 'An entry with no net stays in the queue as pending.'
             : ''
       }
@@ -958,7 +962,11 @@ function EditEntry({ row, onClose, onSaved }: { row: Row; onClose: () => void; o
     >
       <Card title="Vehicle and party">
         <FieldNum label="Vehicle" value={tanker} onChange={setTanker} text />
-        <Readout label="Party" value={partyOf(row)} />
+        {simple ? (
+          <FieldNum label="Person / party" value={person} onChange={setPerson} text />
+        ) : (
+          <Readout label="Party" value={partyOf(row)} />
+        )}
         {!!linkOf(row) && <Readout label={dirOf(row) === 'out' ? 'Invoices' : 'Bargain'} value={linkOf(row)} />}
         <div className="grid grid-cols-[1fr_112px] gap-2.5">
           <Readout label="Date" value={formatDate(row.entry_date)} />

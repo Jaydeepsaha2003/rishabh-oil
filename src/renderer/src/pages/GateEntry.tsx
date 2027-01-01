@@ -1462,6 +1462,16 @@ export function GateEntry(): React.JSX.Element {
                   </Select>
                 </div>
               )}
+              {editForm.entry_kind === 'simple' && (
+                <div className="sm:col-span-2 lg:col-span-3">
+                  <span className={EDIT_LABEL}>Person / party</span>
+                  <Input
+                    value={editForm.person || ''}
+                    onChange={(e) => setEditForm((p) => ({ ...p, person: e.target.value }))}
+                    className={EDIT_FIELD}
+                  />
+                </div>
+              )}
               {partyEditable(editForm) && (
                 <div className="sm:col-span-2 lg:col-span-3">
                   <span className={EDIT_LABEL}>
@@ -1692,7 +1702,7 @@ export function GateEntry(): React.JSX.Element {
                 <span className="text-[11.5px] font-semibold leading-relaxed text-[#33473E]">
                   The net is Gross − Tare and cannot be typed — correct the two weights and it follows.
                   An entry with no Gross was finished without weighment, so there the net is entered
-                  directly. Leaving everything empty keeps the entry pending.
+                  directly. {editForm.entry_kind === 'simple' ? 'A quick entry needs no weight.' : 'Leaving everything empty keeps the entry pending.'}
                 </span>
               </div>
             </div>
@@ -1716,17 +1726,19 @@ export function GateEntry(): React.JSX.Element {
           <div
             className={cn(
               'flex min-w-0 items-center gap-2 text-[12px] font-bold',
-              recd != null && recd > 0 ? 'text-[#0B6B45]' : 'text-[#8A5300]'
+              (recd != null && recd > 0) || editForm.entry_kind === 'simple' ? 'text-[#0B6B45]' : 'text-[#8A5300]'
             )}
           >
-            {recd != null && recd > 0 ? (
+            {(recd != null && recd > 0) || editForm.entry_kind === 'simple' ? (
               <Check className="h-[17px] w-[17px] flex-none" />
             ) : (
               <Scale className="h-[17px] w-[17px] flex-none" />
             )}
             {recd != null && recd > 0
               ? `Saving completes this entry at ${formatNum(recd)} ${editForm.uom || 'MT'}`
-              : 'No received quantity yet — this entry stays pending'}
+              : editForm.entry_kind === 'simple'
+                ? 'Quick entry — stays completed'
+                : 'No received quantity yet — this entry stays pending'}
           </div>
           <div className="ml-auto flex gap-2.5">
             <Button
@@ -1802,6 +1814,8 @@ export function GateEntry(): React.JSX.Element {
       tare_weight: row.tare_weight ?? '',
       uom: row.uom || 'MT',
       note: row.note || '',
+      entry_kind: row.entry_kind || '',
+      person: row.person || '',
       is_direct_mnc: !!row.is_direct_mnc,
       invoice_group: row.invoice_group || '',
       supplier_id: row.supplier_id ? String(row.supplier_id) : '',
@@ -4135,6 +4149,12 @@ export function GateEntry(): React.JSX.Element {
                     ))}
                   </SelectContent>
                 </Select>
+              </div>
+            )}
+            {editForm.entry_kind === 'simple' && (
+              <div className="flex flex-col gap-1.5">
+                <Label>Person / party</Label>
+                <Input value={editForm.person || ''} onChange={(e) => setEditForm((p) => ({ ...p, person: e.target.value }))} />
               </div>
             )}
             {partyEditable(editForm) && (

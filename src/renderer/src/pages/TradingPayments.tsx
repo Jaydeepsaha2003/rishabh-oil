@@ -9,7 +9,9 @@ import { useLiveRefresh } from '@/lib/useLiveRefresh'
 import { ExcelButton } from '@/components/ExcelButton'
 import { NUM_MONEY, NUM_QTY } from '@/lib/excel'
 import { TagChip, useTagMap } from '@/components/Tags'
+import { toast } from 'sonner'
 import { colFilter, useColFilterStore } from '@/lib/colFilters'
+import { CompanyTag, useCompany } from '@/lib/companyContext'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Row = Record<string, any>
@@ -88,6 +90,40 @@ function SettleBar({ row }: { row: Row }): React.JSX.Element {
   )
 }
 
+// ONE PAYMENT OVER SEVERAL BILLS: each bill it was set against, the balance
+// left on the payment after each, and what is not set against any bill yet.
+function SplitLines({ m }: { m: Row }): React.JSX.Element {
+  const sp = m.splits as { total: number; rest: number; bills: Array<{ bill: string; amount: number; here: boolean }> }
+  let left = sp.total
+  const lines = sp.bills.map((b) => ({ ...b, left: (left = Math.round((left - b.amount) * 100) / 100) }))
+  // shortcut: 8 bills listed, this bill always among them; the voucher has the rest.
+  const shown = lines.filter((b, i) => i < 8 || b.here)
+  const grid = 'grid grid-cols-[minmax(0,1fr)_auto_auto] gap-x-3'
+  return (
+    <div className="border-l-2 border-[#C7DDEA] pl-2 text-[11px] tabular-nums">
+      <div className="font-bold text-[#1B4E82]">
+        {m.advance_ref || [String(m.vch_type || '').toLowerCase().replace(/^./, (c) => c.toUpperCase()), m.vch_no].filter(Boolean).join(' ')} · whole amount {formatINR(sp.total)}
+      </div>
+      <div className={grid}>
+        {shown.map((b, i) => (
+          <React.Fragment key={i}>
+            <span className={cn('truncate', b.here ? 'font-extrabold text-[#0A1F17]' : 'text-[#5A6B62]')}>
+              {b.bill}
+              {b.here ? ' (this bill)' : ''}
+            </span>
+            <span className={cn('text-right', b.here ? 'font-extrabold text-[#0A1F17]' : 'text-[#33473E]')}>{formatINR(b.amount)}</span>
+            <span className="text-right text-[#5A6B62]">bal. {formatINR(b.left)}</span>
+          </React.Fragment>
+        ))}
+      </div>
+      {lines.length > shown.length && <div className="text-[#5A6B62]">+{lines.length - shown.length} more bills on this payment</div>}
+      <div className={cn('font-extrabold', sp.rest > 0.5 ? 'text-[#8A5A00]' : 'text-[#0B6B45]')}>
+        {sp.rest > 0.5 ? `Remaining ${formatINR(sp.rest)} — not set against any bill` : 'Remaining Nil'}
+      </div>
+    </div>
+  )
+}
+
 // Hover on a bill's paid / settled / pending cell: every payment against it, the
 // balance left after each, and what remains — as Bill-wise shows it in a ledger.
 function PayHover({ row, children }: { row: Row; children: React.ReactElement }): React.JSX.Element {
@@ -123,7 +159,8 @@ function PayHover({ row, children }: { row: Row; children: React.ReactElement })
             </div>
             {/* shortcut: 12 lines fit a hover card, the opened row lists them all. */}
             {moves.slice(0, 12).map(({ m, left: bal }, i) => (
-              <div key={i} className={cn(line, 'py-[3px] text-[12px] tabular-nums')}>
+              <React.Fragment key={i}>
+              <div className={cn(line, 'py-[3px] text-[12px] tabular-nums')}>
                 <span className="text-[#5A6B62]">{formatDate(m.date)}</span>
                 <span className="flex min-w-0 items-center gap-1.5">
                   {!m.instrument && (
@@ -137,6 +174,12 @@ function PayHover({ row, children }: { row: Row; children: React.ReactElement })
                 <span className="text-right font-bold">{formatINR(m.amount)}</span>
                 <span className="text-right text-[#5A6B62]">{formatINR(bal)}</span>
               </div>
+              {m.splits && (
+                <div className="pb-1.5 pl-[104px] pr-3">
+                  <SplitLines m={m} />
+                </div>
+              )}
+              </React.Fragment>
             ))}
             {moves.length > 12 && <div className="px-3 py-1 text-[11px] text-[#5A6B62]">+{moves.length - 12} more — click the row to see all</div>}
           </div>
@@ -202,8 +245,25 @@ export function TradingPayments({
   const [error, setError] = useState<string | null>(null)
   const [search, setSearch] = useSessionState('trading-pay-search', '')
   const [side, setSide] = useSessionState<Side>('trading-pay-side', 'all')
+  // ALL COMPANIES (header switch), as the Deals tab lists them.
+  const coCtx = useCompany()
+  const allCoIds = coCtx.companies.filter((c) => c.active).map((c) => Number(c.id))
+  const allCos = !!coCtx.allCompanies && allCoIds.length > 1
+  const allCoKey = allCos ? allCoIds.join(',') : ''
+  // Another company's bill is opened in its own company: switch, then open.
+  const openIn = (r: Row, here: () => void, target: 'trading' | 'lc' | 'bd' = 'trading', id = n(r.deal_id)): void => {
+    if (!allCos || n(r.company_id) === Number(coCtx.companyId)) return here()
+    if (id > 0) return void coCtx.openInCompany?.(target, id, n(r.company_id))
+    toast.info(`This chain is booked in ${r.company_name} — pick that company at the top to open it`)
+  }
   // Each group's tags: a deal's from the tag map, a chain's from the chain itself (coloured by the tag master).
-  const dealTags = useTagMap('trading', Array.from(new Set(rows.filter((r) => !r.chain_id && n(r.deal_id) > 0).map((r) => n(r.deal_id)))))
+  const dealCo = useMemo(() => new Map(rows.map((r) => [String(r.deal_id), n(r.company_id) || undefined])), [rows])
+  const dealTags = useTagMap(
+    'trading',
+    Array.from(new Set(rows.filter((r) => !r.chain_id && n(r.deal_id) > 0).map((r) => n(r.deal_id)))),
+    undefined,
+    allCos ? (r) => dealCo.get(r) : undefined
+  )
   const [tagMaster, setTagMaster] = useState<Row[]>([])
   useEffect(() => {
     window.api.tags
@@ -255,14 +315,14 @@ export function TradingPayments({
   const load = useCallback(async (background?: boolean) => {
     if (!background) setLoading(true)
     try {
-      setRows(await window.api.trading.payments())
+      setRows(await window.api.trading.payments(allCoKey ? allCoKey.split(',').map(Number) : undefined))
       setError(null)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [allCoKey])
   useEffect(() => {
     void load()
   }, [load])
@@ -552,6 +612,7 @@ export function TradingPayments({
           subtitle={range ? `${formatDate(range.from)} to ${formatDate(range.to)}` : undefined}
           rows={[...cfRows].sort((a, b) => String(b.deal_date || '').localeCompare(String(a.deal_date || '')) || n(a.deal_id) - n(b.deal_id))}
           columns={[
+            ...(allCos ? [{ header: 'Company', key: 'company_name', width: 22 }] : []),
             { header: 'Deal date', key: 'deal_date', width: 12, value: (r) => formatDate(r.deal_date) },
             { header: 'Product', key: 'product_code', width: 16, value: (r) => r.product_code || r.product_name || '' },
             { header: 'Side', key: 'side', width: 7, value: (r) => (r.side === 'purchase' ? 'Buy' : 'Sell') },
@@ -616,7 +677,7 @@ export function TradingPayments({
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                             <button
                               type="button"
-                              onClick={() => onOpenDeal?.(dealId)}
+                              onClick={() => openIn(f, () => onOpenDeal?.(dealId))}
                               className="text-[12.5px] font-extrabold text-[#0A1F17] underline-offset-2 hover:underline"
                               title="Open this deal"
                             >
@@ -682,6 +743,7 @@ export function TradingPayments({
                                     <div className="font-bold text-[#0A1F17]">{r.invoice_no || '—'}</div>
                                     <div className="text-[11px] tabular-nums text-[#5A6B62]">{formatDate(r.invoice_date)}</div>
                                   </div>
+                                  {allCos && <CompanyTag id={r.company_id} name={r.company_name} />}
                                 </div>
                               </td>
                               <td className="max-w-[240px] px-3" title={r.party_name}>
@@ -691,7 +753,7 @@ export function TradingPayments({
                                     title={`Open the ledger of ${r.party_name} — Esc comes back here`}
                                     onClick={(e) => {
                                       e.stopPropagation()
-                                      onOpenLedger(n(r.ledger_id))
+                                      openIn(r, () => onOpenLedger(n(r.ledger_id)))
                                     }}
                                     className="line-clamp-2 text-left font-semibold leading-snug text-[#0B6B45] underline decoration-[#BFE3CB] underline-offset-2 hover:decoration-[#0B6B45]"
                                   >
@@ -781,7 +843,7 @@ export function TradingPayments({
                                               <button
                                                 type="button"
                                                 disabled={!onOpenVoucher || !n(m.entry_id)}
-                                                onClick={() => onOpenVoucher?.(n(m.entry_id))}
+                                                onClick={() => openIn(r, () => onOpenVoucher?.(n(m.entry_id)))}
                                                 title="Open this voucher — Esc comes back here"
                                                 className="rounded-[2px] text-left hover:underline disabled:cursor-default disabled:no-underline"
                                               >
@@ -812,8 +874,8 @@ export function TradingPayments({
                                                   disabled={m.instrument ? !onOpenInstrument : !onOpenVoucher || !n(m.entry_id)}
                                                   onClick={() =>
                                                     m.instrument
-                                                      ? onOpenInstrument?.(m.instrument.kind, n(m.instrument.id))
-                                                      : onOpenVoucher?.(n(m.entry_id))
+                                                      ? openIn(r, () => onOpenInstrument?.(m.instrument.kind, n(m.instrument.id)), m.instrument.kind, n(m.instrument.id))
+                                                      : openIn(r, () => onOpenVoucher?.(n(m.entry_id)))
                                                   }
                                                   title={m.instrument ? `Open ${String(m.instrument.kind).toUpperCase()} ${m.instrument.ref} — Esc comes back here` : 'Open the voucher — Esc comes back here'}
                                                   className="inline-flex items-center gap-1.5 rounded-[3px] hover:opacity-80 disabled:cursor-default"
@@ -821,7 +883,18 @@ export function TradingPayments({
                                                   <span title={m.bank ? String(m.bank) : undefined}><ChannelChip kind={m.channel} text={m.instrument?.ref || (m.bank_last4 ? `··${String(m.bank_last4)}` : undefined)} /></span>
                                                   {m.channel === 'bank' && <Landmark className="h-3.5 w-3.5 text-[#5A6B62]" />}
                                                 </button>
-                                                {m.split && (
+                                                {m.splits ? (
+                                                  <Tooltip disableHoverableContent>
+                                                    <TooltipTrigger asChild>
+                                                      <span className="cursor-help rounded-[2px] bg-[#FFF4DE] px-1 py-px text-[9.5px] font-extrabold uppercase tracking-[.06em] text-[#8A5A00]">
+                                                        Split · {formatINR(Math.abs(n(m.amount)))} of {formatINR(n(m.splits.total))}
+                                                      </span>
+                                                    </TooltipTrigger>
+                                                    <TooltipContent side="top" collisionPadding={8} className="!w-[420px] !max-w-[95vw] !rounded-[8px] !border !border-[#DCE6DC] !bg-white !p-3 !shadow-[0_10px_30px_rgba(10,31,23,.18)]">
+                                                      <SplitLines m={m} />
+                                                    </TooltipContent>
+                                                  </Tooltip>
+                                                ) : m.split && (
                                                   <span
                                                     className="rounded-[2px] bg-[#FFF4DE] px-1 py-px text-[9.5px] font-extrabold uppercase tracking-[.06em] text-[#8A5A00]"
                                                     title={`Split — ${formatINR(Math.abs(n(m.amount)))} of this ${String(m.instrument?.kind || '').toUpperCase()}'s ${formatINR(n(m.line_amount))} went to this bill; the rest settled others`}
@@ -1193,7 +1266,8 @@ export function TradingPaymentsMobile({
                           <div className="text-[11.5px] font-semibold text-[#5A6B62]">No {buy ? 'payment' : 'receipt'} against this bill yet.</div>
                         ) : (
                           moves.map((m, i) => (
-                            <div key={i} className="flex items-center gap-2 border-b border-b-[#EAF0E9] py-1.5 last:border-b-0">
+                            <div key={i} className="border-b border-b-[#EAF0E9] py-1.5 last:border-b-0">
+                            <div className="flex items-center gap-2">
                               <div className="min-w-0 flex-1">
                                 <div className="flex flex-wrap items-center gap-1 text-[11.5px] font-bold text-[#33473E]">
                                   <span className="tabular-nums">{formatDate(m.date)}</span>
@@ -1208,6 +1282,12 @@ export function TradingPaymentsMobile({
                                 </div>
                               </div>
                               <span className="shrink-0 text-[12.5px] font-bold tabular-nums text-[#0A1F17]">{formatINR(m.amount)}</span>
+                            </div>
+                            {m.splits && (
+                              <div className="mt-1.5">
+                                <SplitLines m={m} />
+                              </div>
+                            )}
                             </div>
                           ))
                         )}

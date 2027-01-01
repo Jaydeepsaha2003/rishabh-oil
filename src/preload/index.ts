@@ -1295,7 +1295,7 @@ const api = {
     remove: (id: number): Promise<{ id: number }> => ipcRenderer.invoke('trading:delete', { id }),
     // Every trading invoice, both sides, with what is still open and what
     // settled the rest — LC, BD, bank or adjustment. Read-only.
-    payments: (): Promise<Row[]> => ipcRenderer.invoke('tradingPayments:list'),
+    payments: (companyIds?: number[]): Promise<Row[]> => ipcRenderer.invoke('tradingPayments:list', { companyIds }),
     // Chain trading: steps through several hands, each booked in its company.
     chains: (): Promise<Row[]> => ipcRenderer.invoke('tradingChains:list'),
     chainLinkable: (values: Row): Promise<Row[]> => ipcRenderer.invoke('tradingChainLinks:list', { values }),

@@ -920,7 +920,7 @@ export interface Api {
     create: (values: Row) => Promise<{ id: number }>
     update: (id: number, values: Row) => Promise<{ id: number }>
     remove: (id: number) => Promise<{ id: number }>
-    payments: () => Promise<Row[]>
+    payments: (companyIds?: number[]) => Promise<Row[]>
     chains: () => Promise<Row[]>
     chainLinkable: (values: Row) => Promise<Row[]>
     chainCreate: (values: Row) => Promise<{ id: number }>

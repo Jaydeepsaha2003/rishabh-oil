@@ -714,12 +714,15 @@ export async function updateGateEntry(id: number, v: Row): Promise<{ id: number 
   // field on a half-weighed entry silently mark it Completed with the full
   // gross carried over as the net.
   const received = gross == null && tare == null ? n(v.received_qty) : both ? (net as number) : 0
+  // A quick entry (entry_kind 'simple') is never weighed, so correcting one
+  // must not send it back to the weighbridge queue.
   const status = received > 0 ? 'completed' : 'pending'
   const dUp = parseDispatch(v.dispatch_na ? 'NA' : v.dispatch_qty)
   await getClient().execute({
     sql: `UPDATE gate_entries SET gate_entry_no = ?, ref_no = ?, entry_date = ?, entry_time = COALESCE(?, entry_time), tanker_id = ?, tanker_no = ?,
-          oil_type_id = ?, dispatch_qty = ?, dispatch_na = ?, received_qty = ?, uom = ?, status = ?, note = ?, sale_id = ?,
-          rec_type = ?, gross_weight = ?, tare_weight = ?, supplier_id = ?, customer_id = ?, is_direct_mnc = ? WHERE id = ?`,
+          oil_type_id = ?, dispatch_qty = ?, dispatch_na = ?, received_qty = ?, uom = ?,
+          status = CASE WHEN entry_kind = 'simple' THEN 'completed' ELSE ? END, note = ?, sale_id = ?,
+          person = CASE WHEN ? = 1 THEN ? ELSE person END, rec_type = ?, gross_weight = ?, tare_weight = ?, supplier_id = ?, customer_id = ?, is_direct_mnc = ? WHERE id = ?`,
     args: [
       String(v.gate_entry_no || '').trim(),
       v.ref_no ? String(v.ref_no).trim() : null,
@@ -735,6 +738,8 @@ export async function updateGateEntry(id: number, v: Row): Promise<{ id: number 
       status,
       v.note || null,
       v.sale_id ? n(v.sale_id) : null,
+      v.person !== undefined ? 1 : 0,
+      String(v.person ?? '').trim() || null,
       String(v.rec_type || 'OIL'),
       gross,
       tare,

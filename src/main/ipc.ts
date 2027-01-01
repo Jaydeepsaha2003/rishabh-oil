@@ -2565,7 +2565,7 @@ export function registerIpc(): void {
   handle('trading:list', (_e, args?: { forModule?: string; companyIds?: number[] }) => listTradingDeals(args?.forModule, args?.companyIds))
   // Named for the read pattern (…:list), so it skips the write gate and the
   // revision bump like every other register read.
-  handle('tradingPayments:list', () => listTradingPayments())
+  handle('tradingPayments:list', (_e, args?: { companyIds?: number[] }) => listTradingPayments(args?.companyIds))
   handle('trading:create', (_e, { values }: { values: Row }) => createTradingDeal(values))
   handle('trading:update', (_e, { id, values }: { id: number; values: Row }) => updateTradingDeal(id, values))
   handle('trading:delete', (_e, { id }: { id: number }) => deleteTradingDeal(id))

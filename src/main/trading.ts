@@ -141,7 +141,7 @@ async function advancesSetOnBills(companyId: number): Promise<Row[]> {
       args: [companyId]
     }),
     c.execute({
-      sql: `SELECT ba.ref_name, ba.account_id, je.id AS eid, je.vch_type, je.vch_no, je.entry_date, jl.dr + jl.cr AS line_amount
+      sql: `SELECT ba.ref_name, ba.account_id, ba.amount AS made_amount, je.id AS eid, je.vch_type, je.vch_no, je.entry_date, jl.dr + jl.cr AS line_amount
               FROM journal_bill_allocs ba
               JOIN journal_lines jl ON jl.id = ba.line_id
               JOIN journal_entries je ON je.id = jl.entry_id
@@ -156,7 +156,7 @@ async function advancesSetOnBills(companyId: number): Promise<Row[]> {
     const m = maker.get(key(r))
     return {
       ...r,
-      ...(m ? { eid: m.eid, vch_type: m.vch_type, vch_no: m.vch_no, entry_date: m.entry_date, line_amount: m.line_amount } : {}),
+      ...(m ? { eid: m.eid, vch_type: m.vch_type, vch_no: m.vch_no, entry_date: m.entry_date, line_amount: m.line_amount, adv_amount: m.made_amount } : {}),
       side: n(r.order_id) ? 'dr' : 'cr',
       sale_key: n(r.sale_id) ? saleRefKey(r) : null,
       advance_ref: String(r.ref_name).trim()
@@ -272,14 +272,16 @@ export async function listTradingDeals(forModule?: string, companyIds?: number[]
   const deals = toPlain(res)
   const dealIds = deals.map((d) => n(d.id)).filter(Boolean)
   const { orders, sales } = await dealLineIds(dealIds, deals)
-  const [orderRows, saleRows, receiptsByKey] = await Promise.all([
+  const [orderRows, saleRows, receipts] = await Promise.all([
     fetchOrderLines(Array.from(new Set(Array.from(orders.values()).flat()))),
     fetchSaleLines(Array.from(new Set(Array.from(sales.values()).flat()))),
-    saleReceiptsByKey(cid)
+    // Each deal's receipts from its own company's books.
+    Promise.all((cos.length ? cos : [cid]).map(async (x) => [x, await saleReceiptsByKey(x)] as const)).then((l) => new Map(l))
   ])
 
   return deals.map((d) => {
     const id = n(d.id)
+    const receiptsByKey = receipts.get(n(d.company_id)) ?? new Map<string, number>()
     const pLines = (orders.get(id) ?? []).map((oid) => orderRows.get(oid)).filter(Boolean) as Row[]
     const sLines = (sales.get(id) ?? []).map((sid) => saleRows.get(sid)).filter(Boolean) as Row[]
 
@@ -896,9 +898,21 @@ function pendingQty(qty: number, uom: string, amount: number, settled: number): 
   return { qty: r3(qty), uom, pending_qty: amount > 0.005 && qty > 0 ? r3((qty * pending) / amount) : 0 }
 }
 
-export async function listTradingPayments(): Promise<Row[]> {
+export async function listTradingPayments(companyIds?: number[]): Promise<Row[]> {
+  // "All companies" on the page: every company named, each read from its own books.
+  const cos = (companyIds || []).map((x) => Number(x)).filter((x) => Number.isInteger(x) && x > 0)
+  if (!cos.length) return tradingPaymentsOf(getActiveCompanyId())
+  const names = new Map(toPlain(await getClient().execute('SELECT id, name FROM companies')).map((r) => [n(r.id), r.name]))
+  const out: Row[] = []
+  for (const cid of cos) {
+    for (const r of await tradingPaymentsOf(cid)) out.push({ ...r, key: `${cid}|${r.key}`, company_id: cid, company_name: names.get(cid) ?? null })
+  }
+  // Newest deal first across the companies; each deal's own order holds.
+  return out.sort((a, b) => String(b.deal_date || '').localeCompare(String(a.deal_date || '')))
+}
+
+async function tradingPaymentsOf(cid: number): Promise<Row[]> {
   const from = await visibleFromFor('trading')
-  const cid = getActiveCompanyId()
   const c = getClient()
 
   const dealRes = await c.execute({
@@ -967,7 +981,10 @@ export async function listTradingPayments(): Promise<Row[]> {
   // travels with it: a purchase invoice number is the SUPPLIER's own number, and
   // two suppliers can both have issued a bill "1".
   const allocRes = await c.execute({
-    sql: `SELECT ba.id, ba.amount, ba.order_id, ba.ref_name, ba.sale_invoice_group,
+    sql: `SELECT ba.id, ba.amount, ba.order_id, ba.ref_name, ba.sale_invoice_group, ba.line_id, ba.account_id,
+                 COALESCE(bo.invoice_no,
+                   CASE WHEN ba.ref_name = ba.sale_invoice_group THEN (SELECT s.invoice_no FROM sales s WHERE s.invoice_group = ba.sale_invoice_group LIMIT 1) END,
+                   ba.ref_name) AS bill, COALESCE(vo.invoice_no, vs.invoice_no, je.vch_no) AS own_bill,
                  CASE WHEN jl.dr > 0 THEN 'dr' ELSE 'cr' END AS side,
                  jl.dr + jl.cr AS line_amount,
                  UPPER(TRIM(a.name)) AS acct, je.id AS eid, je.vch_type, je.vch_no, je.entry_date
@@ -975,7 +992,11 @@ export async function listTradingPayments(): Promise<Row[]> {
           JOIN journal_lines jl ON jl.id = ba.line_id
           JOIN journal_entries je ON je.id = jl.entry_id
           LEFT JOIN ledger_accounts a ON a.id = COALESCE(ba.account_id, jl.account_id)
-          WHERE ba.method = 'agst_ref' AND je.company_id = ?`,
+          LEFT JOIN orders bo ON bo.id = ba.order_id
+          LEFT JOIN orders vo ON vo.id = je.order_id
+          LEFT JOIN sales vs ON vs.id = je.sale_id
+          WHERE ba.method = 'agst_ref' AND je.company_id = ?
+          ORDER BY ba.id`,
     args: [cid]
   })
   const allocs = toPlain(allocRes)
@@ -990,6 +1011,28 @@ export async function listTradingPayments(): Promise<Row[]> {
     if (a.ref_name) push(byAcctRef as Map<string | number, Row[]>, `${a.acct}|${up(a.ref_name)}`, a)
     const key = up(a.sale_invoice_group || a.ref_name)
     if (key) push(byKey as Map<string | number, Row[]>, key, a)
+  }
+
+  // ONE PAYMENT OVER SEVERAL BILLS. Every bill a voucher's money was set
+  // against, and what is left of it — so a bill's hover can say where the rest
+  // of the payment went. An advance is followed the same way through its ADV no.
+  const byLine = new Map<number, Row[]>()
+  const byAdv = new Map<string, Row[]>()
+  for (const a of allocs) {
+    push(byLine as Map<string | number, Row[]>, n(a.line_id), a)
+    if (a.ref_name) push(byAdv as Map<string | number, Row[]>, `${n(a.account_id)}|${up(a.ref_name)}`, a)
+  }
+  const splitsOf = (a: Row): { total: number; rest: number; bills: Row[] } | null => {
+    const adv = !!a.advance_ref
+    // An advance whose own voucher was not found has no whole to split.
+    if (adv && !n(a.adv_amount)) return null
+    const list = adv
+      ? (byAdv.get(`${n(a.account_id)}|${up(a.advance_ref)}`) ?? []).filter((x) => x.side !== a.side)
+      : byLine.get(n(a.line_id)) ?? []
+    const total = round2(n(adv ? a.adv_amount : a.line_amount))
+    const bills = list.map((x) => ({ bill: String((adv ? x.own_bill : x.bill) || '—'), amount: round2(n(x.amount)), here: n(x.id) === n(a.id) }))
+    const rest = round2(total - bills.reduce((t, x) => t + x.amount, 0))
+    return bills.length > 1 || rest > 0.5 ? { total, rest, bills } : null
   }
 
   // Advances set off on a bill's own voucher, by the bill.
@@ -1129,7 +1172,8 @@ export async function listTradingPayments(): Promise<Row[]> {
           // The voucher's whole figure on this party: an LC/BD paying more
           // bills than this one is SPLIT across them.
           line_amount: n(a.line_amount) || null,
-          split: !!owner && n(a.line_amount) - Math.abs(amount) > 0.5
+          split: !!owner && n(a.line_amount) - Math.abs(amount) > 0.5,
+          splits: splitsOf(a)
         }
       })
       .sort((x, y) => String(x.date || '').localeCompare(String(y.date || '')))

@@ -179,7 +179,7 @@ export function GateEntriesDialog({
                 <div className={cn('grid gap-x-4 gap-y-2 px-3 py-2.5 sm:grid-cols-3 lg:grid-cols-4', web && '!gap-x-3.5 !gap-y-3 !px-3.5 !py-3')}>
                   <Fact web={web} icon={Truck} label="Vehicle" value={String(g.tanker_no || g.purchase_tanker_no || '—')} />
                   <Fact web={web} label="Product" value={String(g.oil_name || g.oil_code || '—')} />
-                  <Fact web={web} label={inbound ? 'Supplier' : 'Customer'} value={String(g.party_name || g.gate_customer_name || g.sale_customer || '—')} />
+                  <Fact web={web} label={inbound ? 'Supplier' : 'Customer'} value={String(g.party_name || g.gate_customer_name || g.sale_customer || g.person || '—')} />
                   <Fact web={web}
                     label={inbound ? 'Purchase invoice' : 'Sales invoice'}
                     value={String(
