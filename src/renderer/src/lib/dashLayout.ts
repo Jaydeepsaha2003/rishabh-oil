@@ -35,7 +35,7 @@ export const DASH_ITEMS: DashItem[] = [
   { key: 'pos.payin', label: 'Payment IN pending', group: 'position', kind: 'kpi', hint: 'LCs and BDs awaiting their Payment IN' },
   { key: 'pos.trade', label: 'Trading payments pending', group: 'position', kind: 'kpi', hint: 'Owed by buyers, owed to suppliers' },
   { key: 'pos.movement', label: 'Oil movement position', group: 'position', kind: 'card', hint: 'Every tanker still on the road, by stage' },
-  { key: 'pos.plan', label: 'Production plan vs actual', group: 'position', kind: 'card', hint: 'The day’s plan against what was made' },
+  { key: 'pos.plan', label: 'Production plan vs actual', group: 'position', kind: 'card', hint: 'The month’s plan, or one day’s, against what was made' },
   { key: 'pos.payinList', label: 'Payment IN pending — list', group: 'position', kind: 'card', hint: 'Each LC and BD, with its due date' },
   { key: 'pos.tradeList', label: 'Trading payments — list', group: 'position', kind: 'card', hint: 'Each deal, both sides' },
 

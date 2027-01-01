@@ -208,7 +208,7 @@ export interface Api {
     list: () => Promise<Row[]>
   }
   productionPlan: {
-    get: (date: string) => Promise<Row>
+    get: (date: string, to?: string) => Promise<Row>
     save: (date: string, rows: Row[]) => Promise<{ count: number }>
   }
   vouchers: {
@@ -722,6 +722,8 @@ export interface Api {
     addLien: (values: { fd_id: number; lc_id: number; amount: number; date?: string; note?: string }) => Promise<{ id: number }>
     move: (values: { id: number; company_id: number; pin: string }) => Promise<{ id: number; company_id: number }>
     setPin: (values: { pin: string; old_pin?: string }) => Promise<{ set: true }>
+    tdsPct: () => Promise<{ pct: number }>
+    setTdsPct: (pct: number) => Promise<{ pct: number }>
     pinStatus: () => Promise<{ set: boolean }>
     releaseLien: (id: number, date?: string) => Promise<{ id: number }>
     deleteLien: (id: number) => Promise<{ id: number }>

@@ -161,10 +161,13 @@ export function FixedDeposits({ lcs, onCount, onOpenLc }: { lcs: Row[]; onCount?
             {soon.length} maturing in 30 days · {formatINR(sum(soon, 'amount'))}
           </span>
         )}
+        <span className="ml-auto">
+          <FdTdsRate />
+        </span>
         <button
           type="button"
           onClick={() => setForm({ start_date: todayISO(), interest_payout: 'cumulative', bank_kind: 'own' })}
-          className="ml-auto flex h-[34px] items-center gap-1.5 rounded-[3px] bg-[#0B3D2E] px-3.5 text-[12px] font-extrabold text-[#C7F03F] hover:bg-[#0F4A38]"
+          className="flex h-[34px] items-center gap-1.5 rounded-[3px] bg-[#0B3D2E] px-3.5 text-[12px] font-extrabold text-[#C7F03F] hover:bg-[#0F4A38]"
         >
           <Plus className="h-4 w-4" /> New FD
         </button>
@@ -783,6 +786,80 @@ const dialogTop = (small: string, title: string): React.JSX.Element => (
 )
 const dialogBox = 'flex max-h-[94dvh] w-[96vw] max-w-[600px] flex-col gap-0 overflow-hidden p-0 [&>button]:!text-white'
 
+/** The TDS % on FD interest, for this company: shows it, and changes it in a small window. */
+function FdTdsRate({ onRate }: { onRate?: (pct: number) => void }): React.JSX.Element {
+  const { companies, companyId } = useCompany()
+  const [pct, setPct] = useState<number | null>(null)
+  const [edit, setEdit] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const got = useCallback(
+    (p: number): void => {
+      setPct(p)
+      onRate?.(p)
+    },
+    [onRate]
+  )
+  useEffect(() => {
+    window.api.fd
+      .tdsPct()
+      .then((r) => got(r.pct))
+      .catch((e) => toast.error(errText(e)))
+  }, [got, companyId])
+  async function save(): Promise<void> {
+    setBusy(true)
+    try {
+      const r = await window.api.fd.setTdsPct(n(edit))
+      got(r.pct)
+      setEdit(null)
+      toast.success(r.pct ? `TDS on FD interest set to ${r.pct}%` : 'TDS on FD interest switched off')
+    } catch (e) {
+      toast.error(errText(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <>
+      <button
+        type="button"
+        disabled={pct == null}
+        onClick={() => setEdit(pct ? String(pct) : '')}
+        title="The TDS % the bank cuts on FD interest — used to work out the TDS when an FD is closed or released"
+        className="flex h-[34px] items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-[#C9DCCF] bg-white px-3 text-[12px] font-extrabold text-[#33473E] hover:bg-[#F0F8F3] disabled:opacity-50"
+      >
+        <Pencil className="h-3.5 w-3.5" /> {pct ? `TDS ${pct}%` : 'Set TDS %'}
+      </button>
+      <Dialog open={edit != null} onOpenChange={(o) => !o && !busy && setEdit(null)}>
+        <DialogContent className="max-w-[380px] gap-0 overflow-hidden p-0 [&>button]:!text-white">
+          {dialogTop('Fixed deposits', 'TDS on FD interest')}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              void save()
+            }}
+          >
+            <div className="space-y-2 px-5 py-4">
+              <label>
+                <span className={lbl}>TDS % · {String(companies.find((c) => Number(c.id) === companyId)?.name || 'this company')}</span>
+                <input autoFocus inputMode="decimal" value={edit ?? ''} onChange={(e) => setEdit(e.target.value.replace(/[^0-9.]/g, ''))} placeholder="0" className={cn(inp, 'text-right tabular-nums')} />
+              </label>
+              <div className="text-[11.5px] font-semibold text-[#5A6B62]">Used when an FD is closed or released: TDS = interest × this %. FDs already closed do not change. Leave it blank or 0 to type the TDS yourself.</div>
+            </div>
+            <div className="flex justify-end gap-2 border-t border-[#E4ECE3] bg-[#FBFCFA] px-5 py-3">
+              <button type="button" onClick={() => setEdit(null)} className="h-9 rounded-[5px] border border-[#C9DCCF] bg-white px-4 text-[12px] font-extrabold text-[#33473E]">
+                Cancel
+              </button>
+              <button type="submit" disabled={busy} className="flex h-9 items-center gap-1.5 rounded-[5px] bg-[#0B3D2E] px-5 text-[12px] font-extrabold text-[#C7F03F] hover:bg-[#0F4A38] disabled:opacity-50">
+                {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />} Save
+              </button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </>
+  )
+}
+
 /**
  * Money back from an FD: part of it (the rest carries on) or the whole (closes
  * it), tied to the bank entries already in the books. With `movement`, only
@@ -801,7 +878,12 @@ function FdReleaseDialog({ fd, movement, onClose, onDone }: { fd: Row; movement?
   const [off, setOff] = useState<Set<number>>(new Set())
   const [busy, setBusy] = useState(false)
   const num = (s: string): string => s.replace(/[^0-9.]/g, '')
-  const expected = movement ? n(movement.expected) : r2(n(v.principal) + n(v.interest) - n(v.tds))
+  // TDS worked out at the company's %, until it is typed or a bank entry says what was cut.
+  const [rate, setRate] = useState(0)
+  const [auto, setAuto] = useState(true)
+  const autoOn = auto && rate > 0
+  const tds = autoOn ? String(r2((n(v.interest) * rate) / 100) || '') : v.tds
+  const expected = movement ? n(movement.expected) : r2(n(v.principal) + n(v.interest) - n(tds))
   const left = r2(n(fd.amount) - n(v.principal))
   function pick(ids: Set<number>, all: Row[]): void {
     setPicked(ids)
@@ -813,6 +895,7 @@ function FdReleaseDialog({ fd, movement, onClose, onDone }: { fd: Row; movement?
     const p = sum('principal')
     setDate(String((on.find((e) => n(e.principal) > 0) || on[0]).entry_date))
     setV((x) => ({ principal: p > 0 ? String(p) : x.principal, interest: String(Math.max(0, sum('interest')) || ''), tds: String(Math.max(0, sum('tds')) || '') }))
+    if (Math.abs(sum('interest')) + Math.abs(sum('tds')) > 0.004) setAuto(false)
     if (p > 0) setPart(p < n(fd.amount) - 0.004)
     // The bank gave back exactly what one LC held: that is the lien that came off.
     const same = liens.filter((l) => Math.abs(n(l.amount) - p) < 1)
@@ -822,7 +905,7 @@ function FdReleaseDialog({ fd, movement, onClose, onDone }: { fd: Row; movement?
     setBusy(true)
     try {
       if (movement) await window.api.fd.linkEntries({ movement_id: n(movement.id), entry_ids: [...picked] })
-      else await window.api.fd.release({ id: n(fd.id), date, principal: n(v.principal), interest: n(v.interest), tds: n(v.tds), entry_ids: [...picked], lien_ids: [...off] })
+      else await window.api.fd.release({ id: n(fd.id), date, principal: n(v.principal), interest: n(v.interest), tds: n(tds), entry_ids: [...picked], lien_ids: [...off] })
       toast.success(movement ? 'Bank entries saved' : left > 0.004 ? `${formatINR(n(v.principal))} of ${fd.fd_no} released — ${formatINR(left)} carries on` : `${fd.fd_no} closed`)
       onDone()
     } catch (e) {
@@ -902,9 +985,27 @@ function FdReleaseDialog({ fd, movement, onClose, onDone }: { fd: Row; movement?
               ).map(([k, label]) => (
                 <label key={k}>
                   <span className={lbl}>{label}</span>
-                  <input inputMode="decimal" readOnly={k === 'principal' && !part} value={v[k]} onChange={(e) => setV((x) => ({ ...x, [k]: num(e.target.value) }))} placeholder="0.00" className={cn(inp, 'text-right tabular-nums read-only:bg-[#F1F5EF]')} />
+                  <input inputMode="decimal" readOnly={k === 'principal' && !part} value={k === 'tds' ? tds : v[k]} onChange={(e) => { if (k === 'tds') setAuto(false); setV((x) => ({ ...x, [k]: num(e.target.value) })) }} placeholder="0.00" className={cn(inp, 'text-right tabular-nums read-only:bg-[#F1F5EF]')} />
                 </label>
               ))}
+            </div>
+          )}
+          {!movement && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className={cn('flex items-center gap-2 text-[12px] font-bold text-[#33473E]', rate > 0 ? 'cursor-pointer' : 'opacity-60')}>
+                <input
+                  type="checkbox"
+                  disabled={!(rate > 0)}
+                  checked={autoOn}
+                  onChange={(e) => {
+                    // Switched off, the worked-out figure stays in the box to be corrected.
+                    if (!e.target.checked) setV((x) => ({ ...x, tds }))
+                    setAuto(e.target.checked)
+                  }}
+                />
+                {rate > 0 ? `Work out TDS at ${rate}% of the interest` : 'Work out TDS — set the % first'}
+              </label>
+              <FdTdsRate onRate={setRate} />
             </div>
           )}
           <div className="space-y-1 rounded-[5px] border border-[#DCE6DC] bg-[#F7FAF6] px-3 py-2 text-[12px] font-semibold text-[#5A6B62]">

@@ -10,7 +10,7 @@
 // either can fail without blanking the other. Drawn with the board's own theme
 // tokens, so it sits on the dark wall-screen board and on the light one alike,
 // and on the desktop app, which passes the light palette.
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { setPageIntent } from '@/lib/pageIntent'
 import { createPortal } from 'react-dom'
 import {
@@ -72,6 +72,11 @@ function shiftDay(iso: string, by: number): string {
   return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`
 }
 
+function monthOf(iso: string): { from: string; to: string } {
+  const from = `${iso.slice(0, 7)}-01`
+  return { from, to: shiftDay(`${shiftDay(from, 31).slice(0, 7)}-01`, -1) }
+}
+
 // Days from today, negative once it has passed.
 function daysTo(iso: unknown): number | null {
   const d = s(iso).slice(0, 10)
@@ -125,6 +130,10 @@ export function DailyPosition({ t, dark, isMobile, cats, onNavigate, isOn = ALL_
   const [pos, setPos] = useState<Row | null>(null)
   const [failed, setFailed] = useState('')
   const [planDate, setPlanDate] = useState(todayISO())
+  // The card opens on this month; Day is one day of it, and the only view that is edited.
+  const [planView, setPlanView] = useState<'month' | 'day'>('month')
+  const { from: planFrom, to: planTo } = planView === 'month' ? monthOf(planDate) : { from: planDate, to: planDate }
+  const planReq = useRef(0)
   const [plan, setPlan] = useState<Row | null>(null)
   const [editing, setEditing] = useState(false)
 
@@ -136,24 +145,28 @@ export function DailyPosition({ t, dark, isMobile, cats, onNavigate, isOn = ALL_
       setFailed((e as Error).message || 'Could not read the position')
     }
   }, [allCompanies])
-  const loadPlan = useCallback(async (d: string) => {
+  const loadPlan = useCallback(async (from: string, to: string) => {
+    // Stepping quickly, only the last month or day asked for is shown.
+    const req = ++planReq.current
+    let got: Row
     try {
-      setPlan(await window.api.productionPlan.get(d))
+      got = await window.api.productionPlan.get(from, to)
     } catch {
-      setPlan({ date: d, rows: [], canEdit: false })
+      got = { date: from, from, to, rows: [], canEdit: false }
     }
+    if (req === planReq.current) setPlan(got)
   }, [])
 
   useEffect(() => {
     void load()
   }, [load])
   useEffect(() => {
-    void loadPlan(planDate)
-  }, [loadPlan, planDate])
+    void loadPlan(planFrom, planTo)
+  }, [loadPlan, planFrom, planTo])
   useLiveRefresh(
     useCallback(async () => {
-      await Promise.all([load(), loadPlan(planDate)])
-    }, [load, loadPlan, planDate])
+      await Promise.all([load(), loadPlan(planFrom, planTo)])
+    }, [load, loadPlan, planFrom, planTo])
   )
 
   // ------------------------------------------------------------- figures --
@@ -526,10 +539,13 @@ export function DailyPosition({ t, dark, isMobile, cats, onNavigate, isOn = ALL_
     </Card>
   )
 
-  // Production plan against what was actually recorded for the day.
-  const planRows = ((plan?.rows as Row[]) || []) as Row[]
+  // Production plan against what was actually recorded, for the month or the day.
+  // What is loaded may still be the month or day just left.
+  const planShown = plan?.from === planFrom && plan?.to === planTo
+  const planRows = (planShown ? (plan?.rows as Row[]) || [] : []) as Row[]
   const planTot = planRows.reduce((a, r) => a + n(r.planned_qty), 0)
   const actTot = planRows.reduce((a, r) => a + n(r.actual_qty), 0)
+  const planCols = isMobile ? 'minmax(0,1fr) 54px 64px 64px' : 'minmax(0,1fr) 68px 72px 72px'
   const planCard = (
     <Card className={isMobile ? 'flex-none px-3.5 py-3.5' : 'min-w-0 px-[18px] py-4'}>
       <Head
@@ -537,61 +553,90 @@ export function DailyPosition({ t, dark, isMobile, cats, onNavigate, isOn = ALL_
         title="Production plan vs actual"
         fg={t.blue}
         right={
-          plan?.canEdit ? (
+          planShown && plan?.canEdit ? (
             <button
               type="button"
-              onClick={() => setEditing(true)}
+              onClick={() => {
+                if (planView === 'month') {
+                  setPlanDate(s(plan?.date))
+                  setPlanView('day')
+                }
+                setEditing(true)
+              }}
               className="inline-flex h-8 items-center gap-1.5 rounded-[4px] px-2.5 text-[11.5px] font-extrabold"
               style={{ color: t.accent, background: t.accentSoft, border: `1px solid ${t.accentBd}` }}
             >
               <Pencil className="h-3.5 w-3.5" />{' '}
-              {planRows.some((r) => n(r.planned_qty) > 0) ? (isMobile ? 'Edit' : 'Edit plan') : isMobile ? 'Plan' : 'Plan the day'}
+              {planView === 'day' && planRows.some((r) => n(r.planned_qty) > 0) ? (isMobile ? 'Edit' : 'Edit plan') : isMobile ? 'Plan' : 'Plan the day'}
             </button>
           ) : null
         }
       />
-      <div className="mt-3 flex items-center gap-1.5">
+      <div className={`mt-3 flex items-center gap-1.5 ${isMobile ? 'flex-wrap' : ''}`}>
+        <div className={`flex h-8 flex-none overflow-hidden rounded-[4px] ${isMobile ? 'w-full' : ''}`} style={{ border: `1px solid ${t.hair}` }}>
+          {(['month', 'day'] as const).map((v) => (
+            <button
+              key={v}
+              type="button"
+              aria-pressed={planView === v}
+              onClick={() => {
+                // The month on screen opens at its own day: today, or its last.
+                if (v === 'day' && planView === 'month' && planShown) setPlanDate(s(plan?.date))
+                setPlanView(v)
+              }}
+              className={`px-2.5 text-[11.5px] font-extrabold ${isMobile ? 'flex-1' : ''}`}
+              style={planView === v ? { background: t.accentSoft, color: t.accent } : { background: t.inset, color: t.muted }}
+            >
+              {v === 'month' ? 'Month' : 'Day'}
+            </button>
+          ))}
+        </div>
         <button
           type="button"
-          aria-label="Previous day"
-          onClick={() => setPlanDate((d) => shiftDay(d, -1))}
-          className="flex h-8 w-8 items-center justify-center rounded-[4px]"
+          aria-label={`Previous ${planView}`}
+          onClick={() => setPlanDate((d) => (planView === 'month' ? shiftDay(monthOf(d).from, -1) : shiftDay(d, -1)))}
+          className="flex h-8 w-8 flex-none items-center justify-center rounded-[4px]"
           style={{ background: t.inset, border: `1px solid ${t.hair}`, color: t.ink2 }}
         >
           <ChevronLeft className="h-4 w-4" />
         </button>
         <label
-          className="relative flex h-8 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-[4px] text-[12px] font-extrabold"
+          className="relative flex h-8 min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-[4px] text-[12px] font-extrabold"
           style={{ background: t.inset, border: `1px solid ${t.hair}`, color: t.ink }}
         >
-          <CalendarDays className="h-3.5 w-3.5" style={{ color: t.muted }} />
-          <span className="doc-ref">{formatDate(planDate)}</span>
-          {planDate === todayISO() && <span style={{ color: t.accent }}>· today</span>}
+          <CalendarDays className="h-3.5 w-3.5 flex-none" style={{ color: t.muted }} />
+          <span className="doc-ref">
+            {planView === 'month' ? new Date(`${planFrom}T00:00:00`).toLocaleDateString('en-IN', { month: 'short', year: 'numeric' }) : formatDate(planDate)}
+          </span>
+          {planFrom <= todayISO() && todayISO() <= planTo && (
+            <span style={{ color: t.accent }}>· {planView === 'month' ? 'this month' : 'today'}</span>
+          )}
           <input
-            type="date"
-            value={planDate}
-            onChange={(e) => e.target.value && setPlanDate(e.target.value)}
+            key={planView}
+            type={planView === 'month' ? 'month' : 'date'}
+            value={planView === 'month' ? planDate.slice(0, 7) : planDate}
+            onChange={(e) => e.target.value && setPlanDate(planView === 'month' ? `${e.target.value}-01` : e.target.value)}
             className="absolute inset-0 cursor-pointer opacity-0"
-            aria-label="Plan date"
+            aria-label={planView === 'month' ? 'Plan month' : 'Plan date'}
           />
         </label>
         <button
           type="button"
-          aria-label="Next day"
-          onClick={() => setPlanDate((d) => shiftDay(d, 1))}
-          className="flex h-8 w-8 items-center justify-center rounded-[4px]"
+          aria-label={`Next ${planView}`}
+          onClick={() => setPlanDate((d) => shiftDay(planView === 'month' ? monthOf(d).to : d, 1))}
+          className="flex h-8 w-8 flex-none items-center justify-center rounded-[4px]"
           style={{ background: t.inset, border: `1px solid ${t.hair}`, color: t.ink2 }}
         >
           <ChevronRight className="h-4 w-4" />
         </button>
       </div>
       {planRows.length === 0 ? (
-        <Empty text={plan ? 'Nothing planned or produced on this day.' : 'Reading…'} />
+        <Empty text={planShown ? `Nothing planned or produced ${planView === 'month' ? 'in this month' : 'on this day'}.` : 'Reading…'} />
       ) : (
         <div className="mt-3 overflow-hidden rounded-[4px]" style={{ border: `1px solid ${t.hair}` }}>
           <div
-            className="grid px-2.5 py-2 text-[9.5px] font-extrabold uppercase tracking-[.1em]"
-            style={{ gridTemplateColumns: 'minmax(0,1fr) 64px 64px 64px', color: t.muted, background: dark ? '#0B2A20' : '#EEF4EC' }}
+            className="grid gap-x-1.5 px-2.5 py-2 text-[9.5px] font-extrabold uppercase tracking-[.1em]"
+            style={{ gridTemplateColumns: planCols, color: t.muted, background: dark ? '#0B2A20' : '#EEF4EC' }}
           >
             <span>Product</span>
             <span className="text-right">Plan</span>
@@ -608,7 +653,7 @@ export function DailyPosition({ t, dark, isMobile, cats, onNavigate, isOn = ALL_
                 className="px-2.5 py-2"
                 style={{ borderTop: `1px solid ${t.hair}`, background: r._total ? t.inset : undefined }}
               >
-                <div className="grid items-baseline text-[12px]" style={{ gridTemplateColumns: 'minmax(0,1fr) 64px 64px 64px' }}>
+                <div className="grid items-baseline gap-x-1.5 text-[12px]" style={{ gridTemplateColumns: planCols }}>
                   <span className="min-w-0 truncate font-bold" style={{ color: r._total ? t.ink : t.ink2, fontWeight: r._total ? 800 : 700 }}>
                     {s(r.product_name) || '—'}
                   </span>
@@ -636,7 +681,7 @@ export function DailyPosition({ t, dark, isMobile, cats, onNavigate, isOn = ALL_
         </div>
       )}
       <div className="mt-2 text-[10.5px] font-semibold leading-[1.45]" style={{ color: t.faint }}>
-        Gap = Actual − Plan, in MT. Actual is the production recorded for the day; recirculation is left out.
+        Gap = Actual − Plan, in MT. {planView === 'month' ? 'Every day of the month added up' : 'Actual is the production recorded for the day'}; recirculation is left out.
       </div>
     </Card>
   )
@@ -856,7 +901,8 @@ export function DailyPosition({ t, dark, isMobile, cats, onNavigate, isOn = ALL_
           )}
         </>
       )}
-      {editing && plan && (
+      {/* Only ever on a day's own plan: saving replaces that day, so the month's totals must not reach it. */}
+      {editing && planView === 'day' && planShown && plan?.canEdit && (
         <PlanEditor
           t={t}
           dark={dark}
@@ -866,7 +912,7 @@ export function DailyPosition({ t, dark, isMobile, cats, onNavigate, isOn = ALL_
           onClose={() => setEditing(false)}
           onSaved={async () => {
             setEditing(false)
-            await loadPlan(planDate)
+            await loadPlan(planDate, planDate)
           }}
         />
       )}

@@ -1204,7 +1204,7 @@ export function registerIpc(): void {
   handle('productMerge:preview', (_e, { fromId, toId }: { fromId: number; toId: number }) => previewProductMerge(fromId, toId))
   handle('productMerge:apply', (_e, { fromId, toId }: { fromId: number; toId: number }) => applyProductMerge(fromId, toId))
   handle('productMerge:list', () => listProductMerges())
-  handle('productionPlan:get', (_e, { date }: { date: string }) => getProductionPlan(date))
+  handle('productionPlan:get', (_e, { date, to }: { date: string; to?: string }) => getProductionPlan(date, to))
   handle('productionPlan:save', (_e, { date, rows }: { date: string; rows: Row[] }) => saveProductionPlan(date, rows))
   // The gateway's counts and turnover — read-only (the :summary ending).
   handle('vouchers:summary', async (_e, args?: { from?: string; to?: string; companyId?: number }) => {
@@ -2118,6 +2118,8 @@ export function registerIpc(): void {
   handle('fd:delete', async (_e, { id }: { id: number }) => (await import('./fixedDeposits')).deleteFd(Number(id)))
   handle('fd:move', async (_e, { values }: { values: { id: number; company_id: number; pin: string } }) => (await import('./fixedDeposits')).moveFdCompany(values))
   handle('fd:setPin', async (_e, { values }: { values: { pin: string; old_pin?: string } }) => (await import('./fixedDeposits')).setFdPin(values))
+  handle('fdTds:get', async () => (await import('./fixedDeposits')).fdTdsPct())
+  handle('fd:setTdsPct', async (_e, { values }: { values: { pct: number } }) => (await import('./fixedDeposits')).setFdTdsPct(values))
   handle('fd:pinStatus', async () => (await import('./fixedDeposits')).fdPinSet())
   handle('fd:addLien', async (_e, { values }: { values: Row }) => (await import('./fixedDeposits')).addFdLien(values as never))
   handle('fd:releaseLien', async (_e, { id, date }: { id: number; date?: string }) => (await import('./fixedDeposits')).releaseFdLien(Number(id), date))

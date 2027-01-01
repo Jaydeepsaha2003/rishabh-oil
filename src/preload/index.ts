@@ -285,7 +285,7 @@ const api = {
     list: (): Promise<Row[]> => ipcRenderer.invoke('productMerge:list')
   },
   productionPlan: {
-    get: (date: string): Promise<Row> => ipcRenderer.invoke('productionPlan:get', { date }),
+    get: (date: string, to?: string): Promise<Row> => ipcRenderer.invoke('productionPlan:get', { date, to }),
     save: (date: string, rows: Row[]): Promise<{ count: number }> =>
       ipcRenderer.invoke('productionPlan:save', { date, rows })
   },
@@ -1042,6 +1042,8 @@ const api = {
     remove: (id: number): Promise<{ id: number }> => ipcRenderer.invoke('fd:delete', { id }),
     move: (values: { id: number; company_id: number; pin: string }): Promise<{ id: number; company_id: number }> => ipcRenderer.invoke('fd:move', { values }),
     setPin: (values: { pin: string; old_pin?: string }): Promise<{ set: true }> => ipcRenderer.invoke('fd:setPin', { values }),
+    tdsPct: (): Promise<{ pct: number }> => ipcRenderer.invoke('fdTds:get'),
+    setTdsPct: (pct: number): Promise<{ pct: number }> => ipcRenderer.invoke('fd:setTdsPct', { values: { pct } }),
     pinStatus: (): Promise<{ set: boolean }> => ipcRenderer.invoke('fd:pinStatus'),
     addLien: (values: { fd_id: number; lc_id: number; amount: number; date?: string; note?: string }): Promise<{ id: number }> => ipcRenderer.invoke('fd:addLien', { values }),
     releaseLien: (id: number, date?: string): Promise<{ id: number }> => ipcRenderer.invoke('fd:releaseLien', { id, date }),

@@ -5477,7 +5477,7 @@ function PayPartyScreen({
       <Panel tone="green">
         <Lines
           rows={[
-            { k: 'LC amount', v: inrFull(lcAmount) },
+            { k: 'Open amount', v: inrFull(lcAmount) },
             { k: `Drawn · ${parts.length} ${parts.length === 1 ? 'part' : 'parts'}`, v: inrFull(drawn), fg: T.green },
             { k: closed ? 'Never drawn' : 'Still undrawn', v: inrFull(left), fg: left > 0.005 && !closed ? T.warnInk : T.inkFaint },
             { k: 'Owed to the bank', v: inrFull(owed), strong: true, big: true, fg: owed > 0.005 ? T.alert : T.inkFaint }

@@ -5,6 +5,7 @@ import { withDbTransaction } from './dbTransaction'
 import { getCurrentUser } from './currentUser'
 import { hashPassword, verifyPassword } from './auth'
 import { groupsUnder } from './ledgerGroups'
+import { getSetting, setSetting } from './repos'
 
 // ---------------------------------------------------------------------------
 // FIXED DEPOSITS, and the LCs they secure.
@@ -543,6 +544,18 @@ const fourDigits = (v: unknown): string => {
 /** Whether the signed-in user has set their FD PIN yet. */
 export async function fdPinSet(): Promise<{ set: boolean }> {
   return { set: !!(await myPin()).pin }
+}
+
+/** The TDS % banks cut on FD interest, set per company under Fixed deposits. 0 = not set. */
+const tdsKey = (): string => `fd_tds_pct_${getActiveCompanyId()}`
+export async function fdTdsPct(): Promise<{ pct: number }> {
+  return { pct: n(await getSetting(tdsKey())) }
+}
+export async function setFdTdsPct(v: { pct: number | string }): Promise<{ pct: number }> {
+  const pct = Number(v.pct)
+  if (!Number.isFinite(pct) || pct < 0 || pct >= 100) throw new Error('The TDS % must be from 0 to below 100')
+  await setSetting(tdsKey(), String(round2(pct)))
+  return { pct: round2(pct) }
 }
 
 /** Set (or change) the signed-in user's FD PIN. Changing needs the old one.

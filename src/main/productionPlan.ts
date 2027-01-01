@@ -10,7 +10,7 @@
 // Scoped like production: to the plant, not the company — both companies run
 // the same tanks, and a plan written under one is the plan for the floor. Its
 // own table, created on first use, so no existing row is touched by it.
-import { getClient } from './db'
+import { getClient, todayISO } from './db'
 import { getActiveCompanyId, companiesOfFactory, factoryOfCompanies } from './company'
 import { assertAllowed } from './access-gate'
 import { getCurrentUser } from './currentUser'
@@ -56,9 +56,14 @@ function checkDate(d: unknown): string {
   return day
 }
 
-export async function getProductionPlan(date: string): Promise<Row> {
+// One day, or every day from `date` to `to` added up per product (the month view).
+export async function getProductionPlan(date: string, to?: string): Promise<Row> {
   await ensureTable()
-  const day = checkDate(date)
+  const from = checkDate(date)
+  const upto = to ? checkDate(to) : from
+  // A plan is written for one day, so a range names the day its button plans: today, kept inside the range.
+  const today = todayISO()
+  const day = today < from ? from : today > upto ? upto : today
   const { fid, cids } = await scope()
   const ph = cids.map(() => '?').join(', ')
   const c = getClient()
@@ -66,12 +71,13 @@ export async function getProductionPlan(date: string): Promise<Row> {
   const planWhere = fid ? 'pp.factory_id = ?' : `pp.factory_id IS NULL AND pp.company_id IN (${ph})`
   const planArgs = fid ? [fid] : cids
   const plan = await c.execute({
-    sql: `SELECT pp.product_id, pp.planned_qty, pp.note, pr.name AS product_name, pr.category AS product_category
+    sql: `SELECT pp.product_id, SUM(pp.planned_qty) AS planned_qty, MAX(pp.note) AS note, pr.name AS product_name, pr.category AS product_category
             FROM production_plans pp
             LEFT JOIN products pr ON pr.id = pp.product_id
-           WHERE ${planWhere} AND pp.plan_date = ?
+           WHERE ${planWhere} AND pp.plan_date BETWEEN ? AND ?
+           GROUP BY pp.product_id
            ORDER BY pr.name`,
-    args: [...planArgs, day]
+    args: [...planArgs, from, upto]
   })
 
   // What the register holds for the day, per product, in MT. Recirculation is
@@ -87,10 +93,10 @@ export async function getProductionPlan(date: string): Promise<Row> {
             FROM production p
             LEFT JOIN products pr ON pr.id = p.product_id
            WHERE ${prodWhere}
-             AND substr(p.prod_date, 1, 10) = ?
+             AND substr(p.prod_date, 1, 10) BETWEEN ? AND ?
              AND COALESCE(p.kind, 'batch') <> 'recirculation'
            GROUP BY p.product_id`,
-    args: [...prodArgs, day]
+    args: [...prodArgs, from, upto]
   })
 
   const actual = new Map<number, Row>()
@@ -131,7 +137,7 @@ export async function getProductionPlan(date: string): Promise<Row> {
   } catch {
     canEdit = false
   }
-  return { date: day, rows, canEdit }
+  return { date: day, from, to: upto, rows, canEdit }
 }
 
 // The whole day's plan at once: what is sent IS the plan, so a product taken
