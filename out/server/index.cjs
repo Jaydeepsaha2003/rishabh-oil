@@ -6823,6 +6823,7 @@ var init_stockAdjust = __esm({
 var consignment_exports = {};
 __export(consignment_exports, {
   applyConsignmentDraw: () => applyConsignmentDraw,
+  assertMncStock: () => assertMncStock,
   assignConsignmentGroup: () => assignConsignmentGroup,
   assignConsignmentLots: () => assignConsignmentLots,
   autoAssignConsignmentLots: () => autoAssignConsignmentLots,
@@ -6845,6 +6846,7 @@ __export(consignment_exports, {
   listOpeningLots: () => listOpeningLots,
   listPendingGateArrivals: () => listPendingGateArrivals,
   listUnbookedLots: () => listUnbookedLots,
+  mncGateTake: () => mncGateTake,
   mncHoldings: () => mncHoldings,
   planConsignmentDraw: () => planConsignmentDraw,
   releaseConsignmentLots: () => releaseConsignmentLots,
@@ -7107,6 +7109,7 @@ async function createConsignmentOut(v) {
 }
 async function mncHoldings() {
   await ensureOuts();
+  const admin = String((await (await Promise.resolve().then(() => (init_access_gate(), access_gate_exports))).currentAccessUser())?.role || "") === "admin";
   const cid = getActiveCompanyId();
   const pairs = toPlain8(
     await getClient().execute({
@@ -7118,8 +7121,9 @@ async function mncHoldings() {
   );
   const out = [];
   for (const r of pairs) {
-    const left = await consignmentAvailable(n9(r.supplier_id), n9(r.product_id), cid);
-    if (left > 5e-4) out.push({ ...r, left: Math.round(left * 1e3) / 1e3 });
+    const waiting = await mncWaiting(n9(r.supplier_id), n9(r.product_id));
+    const left = await consignmentAvailable(n9(r.supplier_id), n9(r.product_id), cid) - waiting;
+    if (admin || left > 5e-4) out.push({ ...r, left: Math.round(left * 1e3) / 1e3, waiting: Math.round(waiting * 1e3) / 1e3 });
   }
   return out.sort((a, b) => String(a.supplier_name).localeCompare(String(b.supplier_name)));
 }
@@ -7147,6 +7151,56 @@ async function syncMncGateOut(entryId) {
       args: [getActiveCompanyId(), n9(e.supplier_id), n9(e.oil_type_id), date, qty, String(e.uom || "MT"), note, n9(entryId)]
     });
   }
+}
+async function mncWaiting(supplierId, productId, exceptEntry = 0) {
+  const r = await getClient().execute({
+    sql: `SELECT COALESCE(SUM(dispatch_qty), 0) AS q FROM gate_entries
+           WHERE direction = 'out' AND is_direct_mnc = 1 AND rejected_at IS NULL AND status <> 'completed'
+             AND supplier_id = ? AND oil_type_id = ? AND id <> ?`,
+    args: [supplierId, productId, exceptEntry]
+  });
+  return n9(r.rows[0]?.q);
+}
+async function mncGateTake(entryId) {
+  const e = toPlain8(await getClient().execute({ sql: "SELECT * FROM gate_entries WHERE id = ?", args: [n9(entryId)] }))[0];
+  if (!e || String(e.direction) !== "out" || n9(e.is_direct_mnc) !== 1 || !n9(e.supplier_id) || !n9(e.oil_type_id) || e.rejected_at) return null;
+  const done = String(e.status) === "completed";
+  let over = {};
+  try {
+    over = JSON.parse(String(e.mnc_over || "{}")) || {};
+  } catch {
+  }
+  return { supplier: n9(e.supplier_id), product: n9(e.oil_type_id), qty: n9(done ? e.received_qty : e.dispatch_qty), done, over };
+}
+async function assertMncStock(entryId, before, reason) {
+  const t = await mncGateTake(entryId);
+  if (!t) return;
+  const same2 = (x) => n9(x.supplier) === t.supplier && n9(x.product) === t.product;
+  if (before && same2(before) && t.qty <= before.qty + 5e-4) return;
+  if (t.over.reason && same2(t.over) && t.qty <= n9(t.over.qty) + 1.0005) return;
+  const c = getClient();
+  const linked = (await c.execute({ sql: "SELECT company_id FROM consignment_outs WHERE gate_entry_id = ?", args: [n9(entryId)] })).rows[0];
+  const waiting = await mncWaiting(t.supplier, t.product, n9(entryId));
+  const had = await consignmentAvailable(t.supplier, t.product, n9(linked?.company_id) || void 0) + (t.done ? t.qty : 0) - waiting;
+  if (t.qty > 0 ? t.qty - had <= 5e-4 : had > 5e-4) return;
+  const nm = (await c.execute({ sql: "SELECT (SELECT name FROM suppliers WHERE id = ?) AS s, (SELECT COALESCE(code, name) FROM products WHERE id = ?) AS p", args: [t.supplier, t.product] })).rows[0];
+  const f = (x) => x.toFixed(3);
+  const why = String(reason || "").trim();
+  if (!why) {
+    throw new Error(
+      `${String(nm?.s || "The party")} has ${f(Math.max(0, had))} MT of ${String(nm?.p || "this product")} left with us` + (waiting > 5e-4 ? ` (after ${f(waiting)} MT on other lorries waiting to be weighed)` : "") + (t.qty > 0 ? `. This lorry takes ${f(t.qty)} MT, which is ${f(t.qty - had)} MT too much.` : ".") + " Nothing was saved. Only an admin can allow it."
+    );
+  }
+  await (await Promise.resolve().then(() => (init_access_gate(), access_gate_exports))).assertAdmin("Allowing more than the party has left");
+  const by = getCurrentUser().username;
+  await c.execute({
+    sql: "UPDATE gate_entries SET mnc_over = ?, note = TRIM(COALESCE(note, '') || ?) WHERE id = ?",
+    args: [
+      JSON.stringify({ supplier: t.supplier, product: t.product, qty: t.qty, short: Math.round((t.qty - had) * 1e3) / 1e3, by, reason: why, at: (/* @__PURE__ */ new Date()).toISOString() }),
+      ` \xB7 ${t.qty > 0 ? `${f(t.qty - had)} MT over the party's stock` : "no stock left"}, allowed by ${by}: ${why}`,
+      n9(entryId)
+    ]
+  });
 }
 async function deleteConsignmentOut(id) {
   await ensureOuts();
@@ -8061,6 +8115,7 @@ async function consignmentKin(id) {
 var n9, label, lotKey2, outsReady, CONSIGNMENT_UOMS, GATE_BUFFER;
 var init_consignment = __esm({
   "src/main/consignment.ts"() {
+    init_currentUser();
     init_partyFamily();
     init_db();
     init_company();
@@ -16048,11 +16103,6 @@ function daysFromToday(iso3) {
   const b = (/* @__PURE__ */ new Date(`${iso3.slice(0, 10)}T00:00:00`)).getTime();
   return Math.round((b - a) / 864e5);
 }
-function pendingQty(qty, uom, amount2, settled) {
-  const pending = Math.max(0, amount2 - settled);
-  const r37 = (x) => Math.round(x * 1e3) / 1e3;
-  return { qty: r37(qty), uom, pending_qty: amount2 > 5e-3 && qty > 0 ? r37(qty * pending / amount2) : 0 };
-}
 async function listTradingPayments(companyIds) {
   const cos = (companyIds || []).map((x) => Number(x)).filter((x) => Number.isInteger(x) && x > 0);
   if (!cos.length) return tradingPaymentsOf(getActiveCompanyId());
@@ -16326,7 +16376,8 @@ async function tradingPaymentsOf(cid) {
       out.push({
         ...dealInfo,
         side: "purchase",
-        ...pendingQty(qty, String(o.uom || d.uom || "MT"), amount2, settled),
+        qty: Math.round(qty * 1e3) / 1e3,
+        uom: String(o.uom || d.uom || "MT"),
         key: `p:${oid}`,
         order_id: oid,
         invoice_no: o.invoice_no ?? "",
@@ -16380,7 +16431,8 @@ async function tradingPaymentsOf(cid) {
       out.push({
         ...dealInfo,
         side: "sale",
-        ...pendingQty(qty, String(first.uom || d.uom || "MT"), amount2, settled),
+        qty: Math.round(qty * 1e3) / 1e3,
+        uom: String(first.uom || d.uom || "MT"),
         key: `s:${k}`,
         sale_ids: ls.map((l) => n17(l.id)),
         // What the invoice is printed as; `ref_key` is what receipts are
@@ -24238,6 +24290,7 @@ __export(access_gate_exports, {
   assertAdmin: () => assertAdmin,
   assertAllowed: () => assertAllowed,
   clearAccessCache: () => clearAccessCache,
+  currentAccessUser: () => currentAccessUser,
   currentScope: () => currentScope,
   entryWindows: () => entryWindows,
   salesAlsoTds: () => salesAlsoTds,
@@ -44442,7 +44495,9 @@ var REQUIRED_COLUMNS = [
   // An LC's upfront interest posted as two entries: the ledgers picked for it
   // (JSON), and which tied bank payment the LC wrote itself (lcUpfront.ts).
   { table: "letters_of_credit", column: "upfront_ledgers", type: "TEXT" },
-  { table: "lc_interest_entries", column: "made", type: "INTEGER" }
+  { table: "lc_interest_entries", column: "made", type: "INTEGER" },
+  // An MNC stock out an admin allowed past what the party had left (JSON).
+  { table: "gate_entries", column: "mnc_over", type: "TEXT" }
 ];
 async function ensureRequiredColumns() {
   const c = getClient();
@@ -50676,19 +50731,26 @@ function registerIpc() {
     "gate:forRecord",
     (_e, args) => gateEntriesFor(args)
   );
-  const mncSync = async (id, r) => {
-    await (await Promise.resolve().then(() => (init_consignment(), consignment_exports))).syncMncGateOut(id);
-    return r;
+  const mncSave = async (id, reason, save) => {
+    const m = await Promise.resolve().then(() => (init_consignment(), consignment_exports));
+    await m.ensureOuts();
+    return withDbTransaction(async () => {
+      const before = id ? await m.mncGateTake(id) : null;
+      const r = await save();
+      await m.syncMncGateOut(id || r.id);
+      await m.assertMncStock(id || r.id, before, reason);
+      return r;
+    });
   };
   handle("gate:mncHoldings", async () => (await Promise.resolve().then(() => (init_consignment(), consignment_exports))).mncHoldings());
-  handle("gate:create", async (_e, { values }) => {
-    const r = await createGateEntry(values);
-    return mncSync(r.id, r);
-  });
-  handle("gate:update", async (_e, { id, values }) => mncSync(id, await updateGateEntry(id, values)));
+  handle("gate:create", (_e, { values }) => mncSave(0, values.mnc_over_reason, () => createGateEntry(values)));
+  handle(
+    "gate:update",
+    (_e, { id, values }) => mncSave(id, values.mnc_over_reason, () => updateGateEntry(id, values))
+  );
   handle(
     "gate:complete",
-    async (_e, { id, gross, tare }) => mncSync(id, await completeGateEntry(id, gross, tare))
+    (_e, { id, gross, tare }) => mncSave(id, void 0, () => completeGateEntry(id, gross, tare))
   );
   handle(
     "gate:weights",
@@ -50700,20 +50762,18 @@ function registerIpc() {
       dispatchQty,
       invoiceGroup,
       outDate,
-      outTime
-    }) => saveGateWeights(id, gross, tare, awaitingGrossOut, dispatchQty, invoiceGroup, outDate, outTime).then((r) => mncSync(id, r))
+      outTime,
+      mncReason
+    }) => mncSave(id, mncReason, () => saveGateWeights(id, gross, tare, awaitingGrossOut, dispatchQty, invoiceGroup, outDate, outTime))
   );
-  handle("gate:skipWeighment", async (_e, { id }) => mncSync(id, await skipGateWeighment(id)));
+  handle("gate:skipWeighment", (_e, { id }) => mncSave(id, void 0, () => skipGateWeighment(id)));
   handle(
     "gate:mncOut",
-    async (_e, a) => mncSync(Number(a.id), await (await Promise.resolve().then(() => (init_gate(), gate_exports))).completeMncGateOut(Number(a.id), Number(a.gross), Number(a.supplierId), Number(a.productId), a.outDate, a.outTime))
+    async (_e, a) => mncSave(Number(a.id), a.mncReason, async () => (await Promise.resolve().then(() => (init_gate(), gate_exports))).completeMncGateOut(Number(a.id), Number(a.gross), Number(a.supplierId), Number(a.productId), a.outDate, a.outTime))
   );
-  handle("gate:delete", async (_e, { id }) => {
-    const r = await deleteGateEntry(id);
-    return mncSync(id, r);
-  });
-  handle("gate:reject", async (_e, { id, reason }) => mncSync(id, await rejectGateEntry(id, reason)));
-  handle("gate:unreject", async (_e, { id }) => mncSync(id, await unrejectGateEntry(id)));
+  handle("gate:delete", (_e, { id }) => mncSave(id, void 0, () => deleteGateEntry(id)));
+  handle("gate:reject", (_e, { id, reason }) => mncSave(id, void 0, () => rejectGateEntry(id, reason)));
+  handle("gate:unreject", (_e, { id, mncReason }) => mncSave(id, mncReason, () => unrejectGateEntry(id)));
   handle("lc:list", (_e, args) => listLCs(args?.companyId, args?.companyIds));
   handle("treasury:alerts", (_e, a) => treasuryAlerts({ all: !!a?.all }));
   handle("treasury:paymentTracker", (_e, companyIds) => listPaymentTracker(Array.isArray(companyIds) ? companyIds : void 0));
