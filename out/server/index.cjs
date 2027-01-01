@@ -16795,7 +16795,7 @@ async function listLCs(companyId, companyIds) {
       (SELECT COUNT(*) FROM lc_parts p WHERE p.lc_id = l.id) AS parts_count,
       -- Each part on its own, for the register: its maturity, days and state.
       (SELECT json_group_array(json_object('part_no', p.part_no, 'amount', p.amount, 'pay_date', p.pay_date,
-                'maturity_date', p.maturity_date, 'days', p.days, 'interest', p.interest, 'repaid_date', p.repaid_date))
+                'maturity_date', p.maturity_date, 'days', p.days, 'interest', p.interest, 'repaid_date', p.repaid_date, 'rebate', p.rebate, 'rebate_route', p.rebate_route))
          FROM (SELECT * FROM lc_parts WHERE lc_id = l.id ORDER BY part_no) p) AS parts_json,
       COALESCE((SELECT SUM(p.amount) FROM lc_parts p WHERE p.lc_id = l.id), 0) AS parts_amount,
       COALESCE((SELECT SUM(p.interest) FROM lc_parts p WHERE p.lc_id = l.id), 0) AS parts_interest,
@@ -30234,7 +30234,7 @@ async function listAccounts(companyId) {
         FROM ledger_openings GROUP BY account_id
     ),
     homes AS (SELECT account_id, MAX(company_id = ?) AS here FROM ledger_homes GROUP BY account_id),
-    hid AS (SELECT DISTINCT account_id FROM ledger_hidden WHERE company_id = ?),
+    hid AS (SELECT account_id, MAX(company_id = ?) AS here, GROUP_CONCAT(company_id) AS cos FROM ledger_hidden GROUP BY account_id),
     -- The masters, by name: how many claim it, and the business type a
     -- customer (then a supplier) of that name runs.
     masters AS (
@@ -30246,7 +30246,9 @@ async function listAccounts(companyId) {
       ) GROUP BY k
     )
     SELECT a.*,
-      (hid.account_id IS NOT NULL) AS hidden_here,
+      COALESCE(hid.here, 0) AS hidden_here,
+      -- Every company it is hidden in, for lists that offer other books' ledgers too.
+      hid.cos AS hidden_in,
       -- Whether this ledger belongs to the company in view (see ensureLedgerHomes).
       CASE
         WHEN co.account_id IS NOT NULL THEN 1
