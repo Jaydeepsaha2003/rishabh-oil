@@ -3139,7 +3139,7 @@ export function Accounts({
   const [mPicked, setMPicked] = useState<Set<number>>(new Set())
   const [mMoving, setMMoving] = useState(false)
   // Hidden ledgers are left out of the chart's list unless asked for.
-  const [mShowHidden, setMShowHidden] = useState(false)
+  const [mView, setMView] = useState<'shown' | 'hidden' | 'all'>('shown')
   // A new group, or a new ledger — the same dialog, because the only thing
   // that differs is which of the two it makes, and both need a name and an
   // Under.
@@ -13537,7 +13537,17 @@ Delete ${doc}?`)) return
     setMMoving(true)
     try {
       const r = await window.api.journal.setAccountsHidden(ids, hidden, cid)
-      toast.success(`${r.changed} ledger${r.changed === 1 ? '' : 's'} ${hidden ? 'hidden' : 'shown again'}`)
+      toast.success(`${r.changed} ledger${r.changed === 1 ? '' : 's'} ${hidden ? 'hidden' : 'shown again'} in ${String(company?.name || 'this company')}`, {
+        duration: 10000,
+        action: {
+          label: 'Undo',
+          onClick: () =>
+            void window.api.journal
+              .setAccountsHidden(ids, !hidden, cid)
+              .then(() => loadAccounts())
+              .catch((e) => toast.error(errText(e)))
+        }
+      })
       setMPicked(new Set())
       await loadAccounts()
     } catch (e) {
@@ -13737,11 +13747,11 @@ Delete ${doc}?`)) return
     }
     for (const list of kids.values()) list.sort((a, b) => String(a.name).localeCompare(String(b.name)))
     const ledgersOf = new Map<string, Row[]>()
-    // A hidden ledger leaves the list (Show hidden brings it back to unhide);
+    // A hidden ledger leaves the list (the Hidden view lists it, to unhide);
     // its figures still count in every total.
     const hiddenCount = coAccounts.filter((a) => Number(a.is_hidden)).length
     for (const a of coAccounts) {
-      if (!mShowHidden && Number(a.is_hidden)) continue
+      if (mView !== 'all' && !!Number(a.is_hidden) !== (mView === 'hidden')) continue
       const k = String(a.acc_group || '').trim()
       if (!ledgersOf.has(k)) ledgersOf.set(k, [])
       ledgersOf.get(k)!.push(a)
@@ -13779,11 +13789,11 @@ Delete ${doc}?`)) return
     const okLedger = (a: Row, g: Row): boolean =>
       (!cfOn || allowed.has(Number(a.id))) &&
       (!q || ledgerNameMatches(g.name, q) || ledgerNameMatches(a.name, q))
-    const narrowing = !!q || cfOn
+    const narrowing = !!q || cfOn || mView === 'hidden'
     const keep = new Set<number>()
     if (narrowing) {
       const hit = (g: Row): boolean =>
-        cfOn
+        cfOn || mView === 'hidden'
           ? (ledgersOf.get(String(g.name)) || []).some((a) => okLedger(a, g))
           : ledgerNameMatches(g.name, q) || (ledgersOf.get(String(g.name)) || []).some((a) => ledgerNameMatches(a.name, q))
       for (const g of groupRows) {
@@ -13828,11 +13838,28 @@ Delete ${doc}?`)) return
       q
         ? coAccounts.filter((a) => ledgerNameMatches(a.name, q) || ledgerNameMatches(a.acc_group, q))
         : coAccounts
-    ).filter((a) => !cfOn || allowed.has(Number(a.id)))
+    ).filter((a) => (!cfOn || allowed.has(Number(a.id))) && (mView !== 'hidden' || !!Number(a.is_hidden)))
     const totDr = totalSet.reduce((t, a) => t + Math.max(0, Number(a.closing ?? a.balance) || 0), 0)
     const totCr = totalSet.reduce((t, a) => t + Math.max(0, -(Number(a.closing ?? a.balance) || 0)), 0)
-    // The ledgers on screen, for "Select all shown".
-    const shownLedgerIds = lines.filter((l) => l.kind === 'ledger').map((l) => Number((l as { a: Row }).a.id))
+    // The listed ledgers under one group, its sub-groups and closed ones included.
+    const idsUnder = (gid: number, guard = new Set<number>()): number[] => {
+      const g = byId.get(gid)
+      if (!g || guard.has(gid)) return []
+      guard.add(gid)
+      return [
+        ...(ledgersOf.get(String(g.name)) || []).filter((a) => okLedger(a, g)).map((a) => Number(a.id)),
+        ...(kids.get(gid) || []).flatMap((k) => idsUnder(Number(k.id), guard))
+      ]
+    }
+    const shownLedgerIds = (kids.get(0) || []).flatMap((g) => idsUnder(Number(g.id)))
+    const pickedRows = accounts.filter((a) => mPicked.has(Number(a.id)))
+    const tickMany = (ids: number[], on: boolean): void =>
+      setMPicked((cur) => {
+        const next = new Set(cur)
+        for (const x of ids) if (on) next.add(x)
+        else next.delete(x)
+        return next
+      })
     const groupsByPath = [...groupRows].sort((x, y) => String(x.path || x.name).localeCompare(String(y.path || y.name)))
     const deepest = groupRows.reduce((t, g) => Math.max(t, Number(g.depth) || 0), 0)
     const primaries = groupRows.filter((g) => g.parent_id == null)
@@ -14083,18 +14110,34 @@ Delete ${doc}?`)) return
           >
             Collapse all
           </button>
-          {(hiddenCount > 0 || mShowHidden) && (
-            <button
-              type="button"
-              onClick={() => setMShowHidden((v) => !v)}
-              className="flex h-8 items-center gap-1.5 rounded-[6px] px-[9px] hover:bg-[#EEF3EC]"
-              style={{ fontSize: 11.5, fontWeight: 700, color: mShowHidden ? A.frame : A.muted, background: mShowHidden ? '#F3FBE2' : undefined }}
-              title={mShowHidden ? 'Leave the hidden ledgers out of the list again' : 'List the hidden ledgers too, to unhide one'}
-            >
-              {mShowHidden ? <EyeOff className="h-[15px] w-[15px]" /> : <Eye className="h-[15px] w-[15px]" />}
-              {mShowHidden ? 'Hide hidden' : 'Show hidden'} · {hiddenCount}
-            </button>
-          )}
+          {/* WHICH LEDGERS ARE LISTED — the Hidden list is where a batch is brought back. */}
+          <div className="flex flex-none items-center gap-[3px] rounded-[7px] p-[3px]" style={{ background: '#EEF3EC', border: '1px solid #DCE7DB' }}>
+            {([
+              { v: 'shown', label: 'In use', n: coAccounts.length - hiddenCount, tip: 'The ledgers not hidden — tick some to hide them' },
+              { v: 'hidden', label: 'Hidden', n: hiddenCount, tip: 'Only the hidden ledgers — tick some to unhide them' },
+              { v: 'all', label: 'Both', n: coAccounts.length, tip: 'Every ledger, hidden or not' }
+            ] as const).map((o) => (
+              <button
+                key={o.v}
+                type="button"
+                aria-pressed={mView === o.v}
+                title={o.tip}
+                onClick={() => {
+                  if (mView === o.v) return
+                  setMView(o.v)
+                  setMPicked(new Set())
+                }}
+                className="h-[30px] whitespace-nowrap rounded-[5px] px-2.5"
+                style={
+                  mView === o.v
+                    ? { background: '#fff', color: '#0B3D2E', fontSize: 11.5, fontWeight: 800, boxShadow: '0 1px 3px rgba(10,31,23,.12)' }
+                    : { color: A.muted, fontSize: 11.5, fontWeight: 700 }
+                }
+              >
+                {o.label} · {o.n}
+              </button>
+            ))}
+          </div>
           <span className="ml-auto whitespace-nowrap" style={{ fontSize: 11.5, fontWeight: 600, color: A.muted }}>
             {groupRows.length} groups · {coAccounts.length} ledgers · {deepest + 1} levels deep
           </span>
@@ -14133,33 +14176,34 @@ Delete ${doc}?`)) return
               <FolderInput className="h-[15px] w-[15px]" />
               {mMoving ? 'Moving…' : `Move ${mPicked.size} to a group…`}
             </button>
-            <button
-              type="button"
-              disabled={mMoving}
-              onClick={() => void masterSetHidden([...mPicked], true)}
-              className="flex h-8 items-center gap-1.5 whitespace-nowrap rounded-[6px] border bg-white px-3 disabled:opacity-50"
-              style={{ borderColor: '#C3D2C6', color: A.ink, fontSize: 12, fontWeight: 800 }}
-              title="Leave these ledgers out of the pickers and this list"
-            >
-              <EyeOff className="h-[15px] w-[15px]" /> Hide {mPicked.size}
-            </button>
-            {accounts.some((a) => mPicked.has(Number(a.id)) && Number(a.is_hidden)) && (
-              <button
-                type="button"
-                disabled={mMoving}
-                onClick={() => void masterSetHidden([...mPicked], false)}
-                className="flex h-8 items-center gap-1.5 whitespace-nowrap rounded-[6px] border bg-white px-3 disabled:opacity-50"
-                style={{ borderColor: '#C3D2C6', color: A.ink, fontSize: 12, fontWeight: 800 }}
-              >
-                <Eye className="h-[15px] w-[15px]" /> Unhide
-              </button>
+            {([
+              [true, pickedRows.filter((a) => !Number(a.is_hidden))],
+              [false, pickedRows.filter((a) => Number(a.is_hidden))]
+            ] as [boolean, Row[]][]).map(([hide, list]) =>
+              list.length ? (
+                <button
+                  key={String(hide)}
+                  type="button"
+                  disabled={mMoving}
+                  onClick={() => void masterSetHidden(list.map((a) => Number(a.id)), hide)}
+                  className="flex h-8 items-center gap-1.5 whitespace-nowrap rounded-[6px] border bg-white px-3 disabled:opacity-50"
+                  style={{ borderColor: '#C3D2C6', color: A.ink, fontSize: 12, fontWeight: 800 }}
+                  title={
+                    hide
+                      ? 'Leave these out of the ledger pickers and this list, in this company only. Their entries and balances stay'
+                      : 'Bring these back to the ledger pickers and this list'
+                  }
+                >
+                  {hide ? <EyeOff className="h-[15px] w-[15px]" /> : <Eye className="h-[15px] w-[15px]" />} {hide ? 'Hide' : 'Unhide'} {list.length}
+                </button>
+              ) : null
             )}
             <button
               type="button"
               onClick={() => setMPicked(new Set([...mPicked, ...shownLedgerIds]))}
               className="h-8 rounded-[6px] px-[9px] hover:bg-white/70"
               style={{ fontSize: 11.5, fontWeight: 700, color: A.muted }}
-              title="Tick every ledger currently on screen"
+              title="Tick every ledger listed, closed groups too"
             >
               Select all shown
             </button>
@@ -14178,21 +14222,14 @@ Delete ${doc}?`)) return
           <div style={{ minWidth: 860 }}>
             <div className="grid" style={{ ...headRow, gridTemplateColumns: M_GRID }}>
               <span className="flex items-center gap-2" style={{ padding: '0 14px' }}>
-                {/* Tick every ledger on screen in one go — then Hide N in the bar above. */}
+                {/* Tick every ledger listed, closed groups too — then Hide or Unhide in the bar above. */}
                 <input
                   type="checkbox"
                   aria-label="Tick every ledger shown"
-                  title="Tick every ledger shown (filter the list first), then Hide them in one go"
+                  title="Tick every ledger listed, closed groups too (search or filter first), then hide, unhide or move them"
                   disabled={!shownLedgerIds.length}
                   checked={shownLedgerIds.length > 0 && shownLedgerIds.every((x) => mPicked.has(x))}
-                  onChange={(e) =>
-                    setMPicked((cur) => {
-                      const next = new Set(cur)
-                      for (const x of shownLedgerIds) if (e.target.checked) next.add(x)
-                      else next.delete(x)
-                      return next
-                    })
-                  }
+                  onChange={(e) => tickMany(shownLedgerIds, e.target.checked)}
                   className="h-3.5 w-3.5 accent-[#C7F03F]"
                 />
                 {msCf.head('group', 'Group', { onDark: true })} · {msCf.head('ledger', 'Ledger', { onDark: true })}
@@ -14218,7 +14255,7 @@ Delete ${doc}?`)) return
                 <span className="flex items-center gap-2" style={{ padding: '0 14px' }}>
                   <span style={{ fontSize: 11.5, fontWeight: 900, letterSpacing: '.1em', textTransform: 'uppercase', color: A.frame }}>Total</span>
                   <span style={{ fontSize: 11, fontWeight: 700, color: '#4A6B3A' }}>
-                    {q ? `ledgers matching “${mSearch.trim()}”` : 'all ledgers'}
+                    {q ? `ledgers matching “${mSearch.trim()}”` : mView === 'hidden' ? 'hidden ledgers' : 'all ledgers'}
                   </span>
                 </span>
                 <span />
@@ -14242,7 +14279,7 @@ Delete ${doc}?`)) return
             )}
             {!!groupRows.length && !lines.length && (
               <div style={{ padding: '30px 16px', textAlign: 'center', fontSize: 12, fontWeight: 600, color: A.muted }}>
-                No group or ledger matches &ldquo;{mSearch.trim()}&rdquo;.
+                {mView === 'hidden' && !q && !cfOn ? 'No ledger is hidden in this company.' : <>No {mView === 'hidden' ? 'hidden ledger' : 'group or ledger'} matches &ldquo;{mSearch.trim()}&rdquo;.</>}
               </div>
             )}
 
@@ -14277,7 +14314,7 @@ Delete ${doc}?`)) return
                             return next
                           })
                         }
-                        title={`Select ${String(ln.a.name)} to move with others`}
+                        title={`Select ${String(ln.a.name)} to hide, unhide or move with others`}
                         aria-label={`Select ${String(ln.a.name)}`}
                         className="h-[15px] w-[15px] flex-none cursor-pointer accent-[#0B3D2E]"
                       />
@@ -14479,11 +14516,30 @@ Delete ${doc}?`)) return
                     background: primary ? 'linear-gradient(180deg,#F6FAF4,#EFF5EC)' : zebra
                   }}
                 >
+                  <div className="flex min-w-0 items-center gap-2" style={{ padding: `6px 10px 6px ${14 + ln.depth * 20}px` }}>
+                  {(() => {
+                    const under = idsUnder(gid)
+                    const on = under.filter((x) => mPicked.has(x)).length
+                    return (
+                      <input
+                        type="checkbox"
+                        disabled={!under.length}
+                        checked={on > 0 && on === under.length}
+                        ref={(el) => {
+                          if (el) el.indeterminate = on > 0 && on < under.length
+                        }}
+                        onChange={() => tickMany(under, on < under.length)}
+                        title={under.length ? `Select all ${under.length} ledger${under.length === 1 ? '' : 's'} under ${String(g.name)}` : 'No ledger under this group'}
+                        aria-label={`Select every ledger under ${String(g.name)}`}
+                        className="h-[15px] w-[15px] flex-none cursor-pointer accent-[#0B3D2E] disabled:cursor-default disabled:opacity-30"
+                      />
+                    )
+                  })()}
                   <button
                     type="button"
                     onClick={() => !ln.empty && setMOpen((o) => ({ ...o, [gid]: !o[gid] }))}
                     className="flex min-w-0 items-center gap-2 text-left"
-                    style={{ padding: `6px 10px 6px ${10 + ln.depth * 20}px`, cursor: ln.empty ? 'default' : 'pointer' }}
+                    style={{ cursor: ln.empty ? 'default' : 'pointer' }}
                     title={String(g.path || g.name)}
                   >
                     {ln.empty ? (
@@ -14522,6 +14578,7 @@ Delete ${doc}?`)) return
                       </span>
                     )}
                   </button>
+                  </div>
                   <div style={{ padding: '0 10px' }}>
                     <span
                       className="whitespace-nowrap"
