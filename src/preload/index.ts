@@ -882,8 +882,8 @@ const api = {
     // The party's (MNC) stock still with us, for a Gate Out "MNC stock out".
     mncHoldings: (): Promise<Row[]> => ipcRenderer.invoke('gate:mncHoldings'),
     // A vehicle taken in empty leaving with the MNC party's own stock.
-    mncOut: (id: number, gross: number, supplierId: number, productId: number, outDate?: string | null): Promise<Row> =>
-      ipcRenderer.invoke('gate:mncOut', { id, gross, supplierId, productId, outDate }),
+    mncOut: (id: number, gross: number, supplierId: number, productId: number, outDate?: string | null, mncReason?: string): Promise<Row> =>
+      ipcRenderer.invoke('gate:mncOut', { id, gross, supplierId, productId, outDate, mncReason }),
     // Every gate entry behind one purchase or one sales invoice.
     forRecord: (q: { orderId?: number; saleIds?: number[]; invoiceGroup?: string }): Promise<{ rows: Row[]; hidden: number; window_from: string }> =>
       ipcRenderer.invoke('gate:forRecord', q),
@@ -900,13 +900,14 @@ const api = {
       dispatchQty?: number | string | null,
       invoiceGroup?: string | string[] | null,
       outDate?: string | null,
-      outTime?: string | null
+      outTime?: string | null,
+      mncReason?: string
     ): Promise<{ id: number; status: string; net: number | null; missing: string | null }> =>
-      ipcRenderer.invoke('gate:weights', { id, gross, tare, awaitingGrossOut, dispatchQty, invoiceGroup, outDate, outTime }),
+      ipcRenderer.invoke('gate:weights', { id, gross, tare, awaitingGrossOut, dispatchQty, invoiceGroup, outDate, outTime, mncReason }),
     skipWeighment: (id: number): Promise<{ id: number }> => ipcRenderer.invoke('gate:skipWeighment', { id }),
     remove: (id: number): Promise<{ id: number }> => ipcRenderer.invoke('gate:delete', { id }),
     reject: (id: number, reason: string): Promise<{ id: number }> => ipcRenderer.invoke('gate:reject', { id, reason }),
-    unreject: (id: number): Promise<{ id: number }> => ipcRenderer.invoke('gate:unreject', { id })
+    unreject: (id: number, mncReason?: string): Promise<{ id: number }> => ipcRenderer.invoke('gate:unreject', { id, mncReason })
   },
   treasury: {
     alerts: (all?: boolean): Promise<Row> => ipcRenderer.invoke('treasury:alerts', { all }),

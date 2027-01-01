@@ -1823,18 +1823,26 @@ export function registerIpc(): void {
     (_e, args: { orderId?: number; saleIds?: number[]; invoiceGroup?: string }) => gateEntriesFor(args)
   )
   // An MNC stock out at the gate books / updates / removes its stock out once weighed.
-  const mncSync = async <T,>(id: number, r: T): Promise<T> => {
-    await (await import('./consignment')).syncMncGateOut(id)
-    return r
+  // and none takes more than the party has left unless an admin gives a reason.
+  // One transaction, so an entry that is stopped leaves nothing behind.
+  const mncSave = async <T extends { id: number }>(id: number, reason: string | undefined, save: () => Promise<T>): Promise<T> => {
+    const m = await import('./consignment')
+    await m.ensureOuts()
+    return withDbTransaction(async () => {
+      const before = id ? await m.mncGateTake(id) : null
+      const r = await save()
+      await m.syncMncGateOut(id || r.id)
+      await m.assertMncStock(id || r.id, before, reason)
+      return r
+    })
   }
   handle('gate:mncHoldings', async () => (await import('./consignment')).mncHoldings())
-  handle('gate:create', async (_e, { values }: { values: Row }) => {
-    const r = await createGateEntry(values)
-    return mncSync(r.id, r)
-  })
-  handle('gate:update', async (_e, { id, values }: { id: number; values: Row }) => mncSync(id, await updateGateEntry(id, values)))
-  handle('gate:complete', async (_e, { id, gross, tare }: { id: number; gross: number; tare: number }) =>
-    mncSync(id, await completeGateEntry(id, gross, tare))
+  handle('gate:create', (_e, { values }: { values: Row }) => mncSave(0, values.mnc_over_reason as string | undefined, () => createGateEntry(values)))
+  handle('gate:update', (_e, { id, values }: { id: number; values: Row }) =>
+    mncSave(id, values.mnc_over_reason as string | undefined, () => updateGateEntry(id, values))
+  )
+  handle('gate:complete', (_e, { id, gross, tare }: { id: number; gross: number; tare: number }) =>
+    mncSave(id, undefined, () => completeGateEntry(id, gross, tare))
   )
   handle(
     'gate:weights',
@@ -1848,7 +1856,8 @@ export function registerIpc(): void {
         dispatchQty,
         invoiceGroup,
         outDate,
-        outTime
+        outTime,
+        mncReason
       }: {
         id: number
         gross: number | null
@@ -1859,19 +1868,17 @@ export function registerIpc(): void {
         invoiceGroup?: string | string[] | null
         outDate?: string | null
         outTime?: string | null
+        mncReason?: string
       }
-    ) => saveGateWeights(id, gross, tare, awaitingGrossOut, dispatchQty, invoiceGroup, outDate, outTime).then((r) => mncSync(id, r))
+    ) => mncSave(id, mncReason, () => saveGateWeights(id, gross, tare, awaitingGrossOut, dispatchQty, invoiceGroup, outDate, outTime))
   )
-  handle('gate:skipWeighment', async (_e, { id }: { id: number }) => mncSync(id, await skipGateWeighment(id)))
-  handle('gate:mncOut', async (_e, a: { id: number; gross: number; supplierId: number; productId: number; outDate?: string | null; outTime?: string | null }) =>
-    mncSync(Number(a.id), await (await import('./gate')).completeMncGateOut(Number(a.id), Number(a.gross), Number(a.supplierId), Number(a.productId), a.outDate, a.outTime))
+  handle('gate:skipWeighment', (_e, { id }: { id: number }) => mncSave(id, undefined, () => skipGateWeighment(id)))
+  handle('gate:mncOut', async (_e, a: { id: number; gross: number; supplierId: number; productId: number; outDate?: string | null; outTime?: string | null; mncReason?: string }) =>
+    mncSave(Number(a.id), a.mncReason, async () => (await import('./gate')).completeMncGateOut(Number(a.id), Number(a.gross), Number(a.supplierId), Number(a.productId), a.outDate, a.outTime))
   )
-  handle('gate:delete', async (_e, { id }: { id: number }) => {
-    const r = await deleteGateEntry(id)
-    return mncSync(id, r)
-  })
-  handle('gate:reject', async (_e, { id, reason }: { id: number; reason: string }) => mncSync(id, await rejectGateEntry(id, reason)))
-  handle('gate:unreject', async (_e, { id }: { id: number }) => mncSync(id, await unrejectGateEntry(id)))
+  handle('gate:delete', (_e, { id }: { id: number }) => mncSave(id, undefined, () => deleteGateEntry(id)))
+  handle('gate:reject', (_e, { id, reason }: { id: number; reason: string }) => mncSave(id, undefined, () => rejectGateEntry(id, reason)))
+  handle('gate:unreject', (_e, { id, mncReason }: { id: number; mncReason?: string }) => mncSave(id, mncReason, () => unrejectGateEntry(id)))
 
   handle('lc:list', (_e, args?: { companyId?: number; companyIds?: number[] }) => listLCs(args?.companyId, args?.companyIds))
   handle('treasury:alerts', (_e, a?: { all?: boolean }) => treasuryAlerts({ all: !!a?.all }))

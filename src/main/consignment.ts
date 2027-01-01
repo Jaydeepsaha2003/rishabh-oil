@@ -1,4 +1,5 @@
 import type { ResultSet } from '@libsql/client'
+import { getCurrentUser } from './currentUser'
 import { sameSupplierFamily } from './partyFamily'
 import { getClient, todayISO } from './db'
 import { getActiveCompanyId } from './company'
@@ -351,6 +352,8 @@ export async function createConsignmentOut(v: Row): Promise<{ id: number }> {
 // Stock page's grant to see it).
 export async function mncHoldings(): Promise<Row[]> {
   await ensureOuts()
+  // An admin is offered the parties with nothing left too: they may allow one (assertMncStock).
+  const admin = String((await (await import('./access-gate')).currentAccessUser())?.role || '') === 'admin'
   const cid = getActiveCompanyId()
   const pairs = toPlain(
     await getClient().execute({
@@ -362,8 +365,9 @@ export async function mncHoldings(): Promise<Row[]> {
   )
   const out: Row[] = []
   for (const r of pairs) {
-    const left = await consignmentAvailable(n(r.supplier_id), n(r.product_id), cid)
-    if (left > 0.0005) out.push({ ...r, left: Math.round(left * 1000) / 1000 })
+    const waiting = await mncWaiting(n(r.supplier_id), n(r.product_id))
+    const left = (await consignmentAvailable(n(r.supplier_id), n(r.product_id), cid)) - waiting
+    if (admin || left > 0.0005) out.push({ ...r, left: Math.round(left * 1000) / 1000, waiting: Math.round(waiting * 1000) / 1000 })
   }
   return out.sort((a, b) => String(a.supplier_name).localeCompare(String(b.supplier_name)))
 }
@@ -406,6 +410,73 @@ export async function syncMncGateOut(entryId: number): Promise<void> {
       args: [getActiveCompanyId(), n(e.supplier_id), n(e.oil_type_id), date, qty, String(e.uom || 'MT'), note, n(entryId)]
     })
   }
+}
+
+/** What MNC stock outs at the gate, not weighed yet, say they will take. */
+async function mncWaiting(supplierId: number, productId: number, exceptEntry = 0): Promise<number> {
+  const r = await getClient().execute({
+    sql: `SELECT COALESCE(SUM(dispatch_qty), 0) AS q FROM gate_entries
+           WHERE direction = 'out' AND is_direct_mnc = 1 AND rejected_at IS NULL AND status <> 'completed'
+             AND supplier_id = ? AND oil_type_id = ? AND id <> ?`,
+    args: [supplierId, productId, exceptEntry]
+  })
+  return n(r.rows[0]?.q)
+}
+
+/** What one gate entry takes of a party's own stock: its net once weighed, its declared qty before. */
+export async function mncGateTake(entryId: number): Promise<{ supplier: number; product: number; qty: number; done: boolean; over: Row } | null> {
+  const e = toPlain(await getClient().execute({ sql: 'SELECT * FROM gate_entries WHERE id = ?', args: [n(entryId)] }))[0]
+  if (!e || String(e.direction) !== 'out' || n(e.is_direct_mnc) !== 1 || !n(e.supplier_id) || !n(e.oil_type_id) || e.rejected_at) return null
+  const done = String(e.status) === 'completed'
+  let over: Row = {}
+  try {
+    over = JSON.parse(String(e.mnc_over || '{}')) || {}
+  } catch {
+    // unreadable: treated as never allowed
+  }
+  return { supplier: n(e.supplier_id), product: n(e.oil_type_id), qty: n(done ? e.received_qty : e.dispatch_qty), done, over }
+}
+
+/**
+ * NO MORE LEAVES THE GATE THAN THE PARTY HAS LEFT. Run after the entry is
+ * written and synced, inside the same transaction, so a refusal saves nothing.
+ * `before` is what the entry took before this save: one that takes no more than
+ * it did (an old entry, a corrected note) is never held up. An admin's reason
+ * lets it through, and covers the same party and product up to 1 MT more.
+ */
+export async function assertMncStock(entryId: number, before: Awaited<ReturnType<typeof mncGateTake>>, reason?: string): Promise<void> {
+  const t = await mncGateTake(entryId)
+  if (!t) return
+  const same = (x: { supplier: unknown; product: unknown }): boolean => n(x.supplier) === t.supplier && n(x.product) === t.product
+  if (before && same(before) && t.qty <= before.qty + 0.0005) return
+  if (t.over.reason && same(t.over as { supplier: unknown; product: unknown }) && t.qty <= n(t.over.qty) + 1.0005) return
+  const c = getClient()
+  const linked = (await c.execute({ sql: 'SELECT company_id FROM consignment_outs WHERE gate_entry_id = ?', args: [n(entryId)] })).rows[0]
+  const waiting = await mncWaiting(t.supplier, t.product, n(entryId))
+  // A weighed entry is already off the balance (syncMncGateOut); put it back to say what there was.
+  const had = (await consignmentAvailable(t.supplier, t.product, n(linked?.company_id) || undefined)) + (t.done ? t.qty : 0) - waiting
+  if (t.qty > 0 ? t.qty - had <= 0.0005 : had > 0.0005) return
+  const nm = (await c.execute({ sql: 'SELECT (SELECT name FROM suppliers WHERE id = ?) AS s, (SELECT COALESCE(code, name) FROM products WHERE id = ?) AS p', args: [t.supplier, t.product] })).rows[0]
+  const f = (x: number): string => x.toFixed(3)
+  const why = String(reason || '').trim()
+  if (!why) {
+    throw new Error(
+      `${String(nm?.s || 'The party')} has ${f(Math.max(0, had))} MT of ${String(nm?.p || 'this product')} left with us` +
+        (waiting > 0.0005 ? ` (after ${f(waiting)} MT on other lorries waiting to be weighed)` : '') +
+        (t.qty > 0 ? `. This lorry takes ${f(t.qty)} MT, which is ${f(t.qty - had)} MT too much.` : '.') +
+        ' Nothing was saved. Only an admin can allow it.'
+    )
+  }
+  await (await import('./access-gate')).assertAdmin('Allowing more than the party has left')
+  const by = getCurrentUser().username
+  await c.execute({
+    sql: "UPDATE gate_entries SET mnc_over = ?, note = TRIM(COALESCE(note, '') || ?) WHERE id = ?",
+    args: [
+      JSON.stringify({ supplier: t.supplier, product: t.product, qty: t.qty, short: Math.round((t.qty - had) * 1000) / 1000, by, reason: why, at: new Date().toISOString() }),
+      ` · ${t.qty > 0 ? `${f(t.qty - had)} MT over the party's stock` : 'no stock left'}, allowed by ${by}: ${why}`,
+      n(entryId)
+    ]
+  })
 }
 
 export async function deleteConsignmentOut(id: number): Promise<{ id: number }> {

@@ -595,7 +595,7 @@ export interface Api {
     waiveOuts: (groups: string[], reason: string) => Promise<{ done: string[]; failed: { group: string; error: string }[] }>
     partyCategories: () => Promise<Row[]>
     mncHoldings: () => Promise<Row[]>
-    mncOut: (id: number, gross: number, supplierId: number, productId: number, outDate?: string | null) => Promise<Row>
+    mncOut: (id: number, gross: number, supplierId: number, productId: number, outDate?: string | null, mncReason?: string) => Promise<Row>
     forRecord: (q: { orderId?: number; saleIds?: number[]; invoiceGroup?: string }) => Promise<{ rows: Row[]; hidden: number; window_from: string }>
     create: (values: Row) => Promise<{ id: number }>
     update: (id: number, values: Row) => Promise<{ id: number }>
@@ -608,12 +608,13 @@ export interface Api {
       dispatchQty?: number | string | null,
       invoiceGroup?: string | string[] | null,
       outDate?: string | null,
-      outTime?: string | null
+      outTime?: string | null,
+      mncReason?: string
     ) => Promise<{ id: number; status: string; net: number | null; missing: string | null }>
     skipWeighment: (id: number) => Promise<{ id: number }>
     remove: (id: number) => Promise<{ id: number }>
     reject: (id: number, reason: string) => Promise<{ id: number }>
-    unreject: (id: number) => Promise<{ id: number }>
+    unreject: (id: number, mncReason?: string) => Promise<{ id: number }>
   }
   treasury: {
     alerts: (all?: boolean) => Promise<Row>

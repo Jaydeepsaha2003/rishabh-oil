@@ -8,6 +8,7 @@ import {
 import { PageHeader } from '@/components/PageHeader'
 import { useIsMobile } from '@/lib/useIsMobile'
 import { GateEntryMobile } from './GateEntryMobile'
+import { useMncOver } from '@/components/MncOver'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -732,6 +733,7 @@ export function GateEntry(): React.JSX.Element {
   const [gateOut, setGateOut] = useState<Row>(blankGateOut())
   // The MNC parties' stock still with us, for a Gate Out "MNC stock out".
   const [mncHold, setMncHold] = useState<Row[]>([])
+  const mncOver = useMncOver()
   const [savingOut, setSavingOut] = useState(false)
   // The Gate out form stays folded away until it is wanted — most of the time
   // this tab is opened to weigh something already in the queue below, not to
@@ -922,7 +924,7 @@ export function GateEntry(): React.JSX.Element {
     setGrossPickSaving(true)
     if (mncPick && !misc) {
       try {
-        const r = await window.api.gate.mncOut(row.id, gross, Number(mncPick.supplier_id), Number(mncPick.product_id), grossPickOutDate)
+        const r = await mncOver.ask((why) => window.api.gate.mncOut(row.id, gross, Number(mncPick.supplier_id), Number(mncPick.product_id), grossPickOutDate, why))
         toast.success(`${String(row.tanker_no || 'Vehicle')} out — ${formatNum(r.net)} MT of ${String(mncPick.supplier_name || '')}'s ${String(mncPick.product_code || mncPick.product_name || '')} taken out`)
         setGrossPickId('')
         setGrossPickValue('')
@@ -1099,7 +1101,7 @@ export function GateEntry(): React.JSX.Element {
     if (!String(gateOut.tanker_no || '').trim()) return void toast.error('Enter the vehicle number')
     setSavingOut(true)
     try {
-      await window.api.gate.create({
+      const values = {
         ...gateOut,
         direction: 'out',
         note: noteOut || null,
@@ -1126,7 +1128,8 @@ export function GateEntry(): React.JSX.Element {
         received_qty: gateOut.no_weighment ? Number(gateOut.dispatch_qty) || 0 : 0,
         no_weighment: !!gateOut.no_weighment,
         status: gateOut.no_weighment ? 'completed' : 'pending'
-      })
+      }
+      await mncOver.ask((why) => window.api.gate.create({ ...values, mnc_over_reason: why }))
       toast.success(
         gateOut.no_weighment
           ? `Vehicle ${gateOut.tanker_no} out — no weighment, entry complete`
@@ -1208,12 +1211,8 @@ export function GateEntry(): React.JSX.Element {
   async function doSaveWeight(row: Row, gross: number | null, tare: number | null, awaitingGrossOut?: boolean): Promise<void> {
     try {
       const d = storedWeights(row).dispatch
-      const r = await window.api.gate.weights(
-        row.id,
-        gross,
-        tare,
-        awaitingGrossOut,
-        d === '' ? null : isNa(d) ? 'NA' : Number(d)
+      const r = await mncOver.ask((why) =>
+        window.api.gate.weights(row.id, gross, tare, awaitingGrossOut, d === '' ? null : isNa(d) ? 'NA' : Number(d), undefined, undefined, undefined, why)
       )
       if (r.status === 'completed') {
         toast.success(`${row.tanker_no} completed — net ${formatNum(r.net || 0)} ${row.uom}`)
@@ -1918,7 +1917,7 @@ export function GateEntry(): React.JSX.Element {
         ? Number(editForm.customer_id)
         : null
     try {
-      await window.api.gate.update(editRow.id, {
+      const values = {
         ...editForm,
         tanker_id: editForm.tanker_id ? Number(editForm.tanker_id) : null,
         oil_type_id: editForm.oil_type_id ? Number(editForm.oil_type_id) : null,
@@ -1931,7 +1930,8 @@ export function GateEntry(): React.JSX.Element {
         // Out date / time go only from an admin (the server checks it too).
         out_date: iAmAdmin ? editForm.out_date || null : undefined,
         out_time: iAmAdmin ? editForm.out_time || null : undefined
-      })
+      }
+      await mncOver.ask((why) => window.api.gate.update(editRow.id, { ...values, mnc_over_reason: why }))
       toast.success('Gate entry updated')
       setEditRow(null)
       await load()
@@ -1981,7 +1981,7 @@ export function GateEntry(): React.JSX.Element {
   async function restoreRejected(row: Row): Promise<void> {
     if (!window.confirm(`Restore ${row.gate_entry_no} out of Rejected?`)) return
     try {
-      await window.api.gate.unreject(Number(row.id))
+      await mncOver.ask((why) => window.api.gate.unreject(Number(row.id), why))
       toast.success('Restored')
       await load()
     } catch (e) {
@@ -3203,7 +3203,7 @@ export function GateEntry(): React.JSX.Element {
                     <SelectContent className="max-h-72">
                       {mncHold.map((h) => (
                         <SelectItem key={`${String(h.supplier_id)}:${String(h.product_id)}`} value={`${String(h.supplier_id)}:${String(h.product_id)}`}>
-                          {String(h.supplier_name || '')} · {String(h.product_code || h.product_name || '')} · {formatNum(h.left)} MT still theirs
+                          {String(h.supplier_name || '')} · {String(h.product_code || h.product_name || '')} · {formatNum(h.left)} MT still theirs{Number(h.waiting) > 0 ? ` (${formatNum(h.waiting)} more waiting at the gate)` : ''}
                         </SelectItem>
                       ))}
                     </SelectContent>
@@ -3378,7 +3378,7 @@ export function GateEntry(): React.JSX.Element {
                     <SelectContent className="max-h-72">
                       {mncHold.map((h) => (
                         <SelectItem key={`${String(h.supplier_id)}:${String(h.product_id)}`} value={`${String(h.supplier_id)}:${String(h.product_id)}`}>
-                          {String(h.supplier_name || '')} · {String(h.product_code || h.product_name || '')} · {formatNum(h.left)} MT still theirs
+                          {String(h.supplier_name || '')} · {String(h.product_code || h.product_name || '')} · {formatNum(h.left)} MT still theirs{Number(h.waiting) > 0 ? ` (${formatNum(h.waiting)} more waiting at the gate)` : ''}
                         </SelectItem>
                       ))}
                     </SelectContent>
@@ -4072,6 +4072,7 @@ export function GateEntry(): React.JSX.Element {
       {/* Tare-first confirmation — one plain question, a graphic, two big
           buttons. No paragraphs: this is read by a gate operator, not typed
           out and studied. */}
+      {mncOver.dialog}
       <Dialog open={!!grossOutPrompt} onOpenChange={(o) => !o && !grossOutSaving && setGrossOutPrompt(null)}>
         <DialogContent className="max-w-sm text-center">
           <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-sky-100 text-sky-700">

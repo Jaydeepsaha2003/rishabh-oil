@@ -888,17 +888,6 @@ function daysFromToday(iso: string): number {
   return Math.round((b - a) / 86400000)
 }
 
-// THE PENDING MONEY, IN TONNES. An invoice's quantity at its own price — the
-// bill amount over its quantity — so ₹X still owed on a 33.5 MT bill reads as
-// the share of that 33.5 MT not yet paid for: qty × pending ÷ amount. Worked
-// per invoice, never from a deal-wide rate, because each bill carries its own
-// rate, GST and round-off.
-function pendingQty(qty: number, uom: string, amount: number, settled: number): { qty: number; uom: string; pending_qty: number } {
-  const pending = Math.max(0, amount - settled)
-  const r3 = (x: number): number => Math.round(x * 1000) / 1000
-  return { qty: r3(qty), uom, pending_qty: amount > 0.005 && qty > 0 ? r3((qty * pending) / amount) : 0 }
-}
-
 export async function listTradingPayments(companyIds?: number[]): Promise<Row[]> {
   // "All companies" on the page: every company named, each read from its own books.
   const cos = (companyIds || []).map((x) => Number(x)).filter((x) => Number.isInteger(x) && x > 0)
@@ -1241,7 +1230,8 @@ async function tradingPaymentsOf(cid: number): Promise<Row[]> {
       out.push({
         ...dealInfo,
         side: 'purchase',
-        ...pendingQty(qty, String(o.uom || d.uom || 'MT'), amount, settled),
+        qty: Math.round(qty * 1000) / 1000,
+        uom: String(o.uom || d.uom || 'MT'),
         key: `p:${oid}`,
         order_id: oid,
         invoice_no: o.invoice_no ?? '',
@@ -1303,7 +1293,8 @@ async function tradingPaymentsOf(cid: number): Promise<Row[]> {
       out.push({
         ...dealInfo,
         side: 'sale',
-        ...pendingQty(qty, String(first.uom || d.uom || 'MT'), amount, settled),
+        qty: Math.round(qty * 1000) / 1000,
+        uom: String(first.uom || d.uom || 'MT'),
         key: `s:${k}`,
         sale_ids: ls.map((l) => n(l.id)),
         // What the invoice is printed as; `ref_key` is what receipts are

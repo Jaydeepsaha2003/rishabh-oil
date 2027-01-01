@@ -378,7 +378,8 @@ export function TradingPayments({
     }
     for (const r of scoped) {
       // Tonnes only where the bill is in MT — a carton count is not a tonnage.
-      const mt = isMt(r) ? n(r.pending_qty) : 0
+      // The whole quantity of each open bill, paid in part or not.
+      const mt = isMt(r) && n(r.pending) > 0.005 ? n(r.qty) : 0
       if (r.side === 'purchase') {
         t.payable += n(r.pending)
         t.payableMt += mt
@@ -412,7 +413,7 @@ export function TradingPayments({
     { key: 'via', get: (r) => [...CHANNELS.filter((k) => byChannel(r)[k] > 0.005).map((k) => CH[k].label), ...(n(r.settled_total) > 0.005 ? [] : ['Nothing paid yet'])] },
     { key: 'settled', get: (r) => formatINR(n(r.settled_total)), sort: 'num' },
     { key: 'pending', get: (r) => formatINR(n(r.pending)), sort: 'num' },
-    { key: 'pendingMt', get: (r) => (isMt(r) ? formatNum(round3(n(r.pending_qty))) : ''), sort: 'num' },
+    { key: 'totalMt', get: (r) => (isMt(r) ? formatNum(round3(n(r.qty))) : ''), sort: 'num' },
     { key: 'status', get: (r) => statusWord(r) },
     { key: 'due', get: (r) => (r.due_date ? formatDate(r.due_date) : 'No credit term'), sort: 'num' },
     { key: 'fin', get: (r) => ((r.financed_by ?? []) as Row[]).map((x) => String(x.ref)).concat((r.financed_by ?? []).length ? [] : ['Own funds']) }
@@ -623,7 +624,7 @@ export function TradingPayments({
             ...CHANNELS.map((k) => ({ header: `Paid via ${CH[k].label}`, key: `by_${k}`, width: 15, align: 'right' as const, numFmt: NUM_MONEY, value: (r: Row) => byChannel(r)[k] || 0 })),
             { header: 'Settled', key: 'settled_total', width: 16, align: 'right', numFmt: NUM_MONEY, value: (r) => n(r.settled_total) },
             { header: 'Pending', key: 'pending', width: 16, align: 'right', numFmt: NUM_MONEY, value: (r) => n(r.pending) },
-            { header: 'Pending (MT)', key: 'pending_qty', width: 12, align: 'right', numFmt: NUM_QTY, value: (r) => n(r.pending_qty) },
+            { header: 'Total (MT)', key: 'qty', width: 12, align: 'right', numFmt: NUM_QTY, value: (r) => n(r.qty) },
             { header: 'Status', key: 'status', width: 10, value: (r) => (r.overdue ? 'Overdue' : r.status === 'settled' ? 'Settled' : r.status === 'part' ? 'Part paid' : 'Pending') },
             { header: 'Due', key: 'due_date', width: 12, value: (r) => (r.status === 'settled' || !r.due_date ? '' : formatDate(r.due_date)) },
             { header: 'Financed by', key: 'financed_by', width: 24, value: (r) => ((r.financed_by ?? []) as Row[]).map((x) => x.ref).join(', ') || 'Own funds' }
@@ -655,7 +656,7 @@ export function TradingPayments({
                   <th className="whitespace-nowrap px-3 text-right">{payCf.head('settled', 'Settled', { onDark: true, align: 'end' })}</th>
                   <th className="whitespace-nowrap bg-[#1A4D2E] px-3 text-right text-[#C7F03F]">{payCf.head('pending', 'Pending', { onDark: true, align: 'end' })}</th>
                   <th className="whitespace-nowrap bg-[#1A4D2E] px-3 text-right text-[#C7F03F]" title="The pending amount in tonnes, at the invoice's own price: qty × pending ÷ bill amount">
-                    {payCf.head('pendingMt', 'Pending (MT)', { onDark: true, align: 'end' })}
+                    {payCf.head('totalMt', 'Total (MT)', { onDark: true, align: 'end' })}
                   </th>
                   <th className="whitespace-nowrap px-3">{payCf.head('status', 'Status', { onDark: true })}</th>
                   <th className="whitespace-nowrap px-3">{payCf.head('due', 'Due', { onDark: true })}</th>
@@ -667,8 +668,8 @@ export function TradingPayments({
                   const f = list[0]
                   const payable = list.filter((r) => r.side === 'purchase').reduce((a, r) => a + n(r.pending), 0)
                   const receivable = list.filter((r) => r.side === 'sale').reduce((a, r) => a + n(r.pending), 0)
-                  const payableMt = list.filter((r) => r.side === 'purchase' && isMt(r)).reduce((a, r) => a + n(r.pending_qty), 0)
-                  const receivableMt = list.filter((r) => r.side === 'sale' && isMt(r)).reduce((a, r) => a + n(r.pending_qty), 0)
+                  const payableMt = list.filter((r) => r.side === 'purchase' && isMt(r) && n(r.pending) > 0.005).reduce((a, r) => a + n(r.qty), 0)
+                  const receivableMt = list.filter((r) => r.side === 'sale' && isMt(r) && n(r.pending) > 0.005).reduce((a, r) => a + n(r.qty), 0)
                   return (
                     <React.Fragment key={dealId}>
                       {/* The deal the invoices below belong to. */}
@@ -695,13 +696,13 @@ export function TradingPayments({
                               {payable > 0.005 && (
                                 <span>
                                   To pay <span className="tabular-nums text-[#B3261E]">{formatINR(payable)}</span>
-                                  {payableMt > 0.0005 && <span className="tabular-nums text-[#B3261E]"> · {formatNum(round3(payableMt))} MT</span>}
+                                  {payableMt > 0.0005 && <span className="tabular-nums text-[#B3261E]"> · {formatNum(round3(payableMt))} MT total</span>}
                                 </span>
                               )}
                               {receivable > 0.005 && (
                                 <span>
                                   To receive <span className="tabular-nums text-[#0B6B45]">{formatINR(receivable)}</span>
-                                  {receivableMt > 0.0005 && <span className="tabular-nums text-[#0B6B45]"> · {formatNum(round3(receivableMt))} MT</span>}
+                                  {receivableMt > 0.0005 && <span className="tabular-nums text-[#0B6B45]"> · {formatNum(round3(receivableMt))} MT total</span>}
                                 </span>
                               )}
                             </span>
@@ -789,12 +790,12 @@ export function TradingPayments({
                                 </td>
                               </PayHover>
                               <td
-                                className={cn('whitespace-nowrap bg-[#FBFDF6] px-3 text-right font-bold tabular-nums', n(r.pending_qty) > 0.0005 ? (buy ? 'text-[#B3261E]' : 'text-[#0B6B45]') : 'text-[#9AA89F]')}
-                                title={n(r.qty) ? `${formatNum(r.qty)} ${String(r.uom || 'MT')} billed` : undefined}
+                                className={cn('whitespace-nowrap bg-[#FBFDF6] px-3 text-right font-bold tabular-nums', n(r.qty) > 0.0005 ? 'text-[#0A1F17]' : 'text-[#9AA89F]')}
+                                title="The whole quantity of this bill — it does not change as payments come in"
                               >
-                                {n(r.pending_qty) > 0.0005 ? (
+                                {n(r.qty) > 0.0005 ? (
                                   <>
-                                    {formatNum(r.pending_qty)}
+                                    {formatNum(r.qty)}
                                     <span className="ml-1 text-[10.5px] font-semibold text-[#7C9188]">{String(r.uom || 'MT')}</span>
                                   </>
                                 ) : (
@@ -1228,9 +1229,9 @@ export function TradingPaymentsMobile({
                           <div className={cn('text-[14px] font-bold tabular-nums', pend > 0.005 ? (buy ? 'text-[#B3261E]' : 'text-[#0B6B45]') : 'text-[#9AA89F]')}>
                             {pend > 0.005 ? formatINR(pend) : '—'}
                           </div>
-                          {n(r.pending_qty) > 0.0005 && (
+                          {n(r.qty) > 0.0005 && (
                             <div className="text-[10.5px] font-bold tabular-nums text-[#5A6B62]">
-                              {formatNum(r.pending_qty)} {String(r.uom || 'MT')}
+                              Total {formatNum(r.qty)} {String(r.uom || 'MT')}
                             </div>
                           )}
                         </div>

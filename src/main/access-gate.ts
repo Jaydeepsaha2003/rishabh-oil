@@ -195,7 +195,7 @@ export function clearAccessCache(): void {
   cache = null
 }
 
-async function currentAccessUser(): Promise<AccessUser | null> {
+export async function currentAccessUser(): Promise<AccessUser | null> {
   const { id } = getCurrentUser()
   if (!id) return null // not signed in through the app (harness, first run)
   if (cache && cache.id === id) return cache.user

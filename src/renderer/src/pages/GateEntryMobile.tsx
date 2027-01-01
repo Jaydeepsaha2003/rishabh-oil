@@ -55,6 +55,7 @@ import { MobileBar } from '@/components/MobileBar'
 import { SerialNo } from '@/components/SerialNo'
 import { OutsideTankerLog } from '@/components/OutsideTankerLog'
 import { cn } from '@/lib/utils'
+import { useMncOver } from '@/components/MncOver'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Row = Record<string, any>
@@ -86,6 +87,7 @@ function linkOf(r: Row): string {
 }
 
 export function GateEntryMobile(): React.JSX.Element {
+  const mncOver = useMncOver()
   const [rows, setRows] = useState<Row[]>([])
   // Dispatches taken off the Gate Out queue on purpose. Loaded beside the
   // register because the Rejected tab reports both, and they are two
@@ -201,7 +203,7 @@ export function GateEntryMobile(): React.JSX.Element {
     setSavingId(n(row.id))
     try {
       const dispatch = row.dispatch_na ? 'NA' : row.dispatch_qty == null ? null : n(row.dispatch_qty)
-      const r = await window.api.gate.weights(n(row.id), gross, tare, undefined, dispatch)
+      const r = await mncOver.ask((why) => window.api.gate.weights(n(row.id), gross, tare, undefined, dispatch, undefined, undefined, undefined, why))
       toast.success(
         r.status === 'completed'
           ? `${s(row.tanker_no)} completed — net ${formatNum(r.net || 0)} ${s(row.uom || 'MT')}`
@@ -382,7 +384,7 @@ export function GateEntryMobile(): React.JSX.Element {
             waived={waived}
             onRestore={async (row) => {
               try {
-                await window.api.gate.unreject(n(row.id))
+                await mncOver.ask((why) => window.api.gate.unreject(n(row.id), why))
                 toast.success(`${s(row.gate_entry_no)} back in its queue`)
                 await load()
               } catch (e) {
@@ -411,6 +413,7 @@ export function GateEntryMobile(): React.JSX.Element {
           <Plus className="h-5 w-5" /> Record a tanker
         </button>
       </div>
+      {mncOver.dialog}
     </div>
   )
 }
@@ -887,6 +890,7 @@ function RegisterCard({ sno, row, rejected, onOpen }: { sno?: number; row: Row; 
 // as loaded and only overwrites what this screen actually edits. Party,
 // bargain, record type and invoice links ride through untouched.
 function EditEntry({ row, onClose, onSaved }: { row: Row; onClose: () => void; onSaved: () => Promise<void> }): React.JSX.Element {
+  const mncOver = useMncOver()
   const uom = s(row.uom || 'MT')
   const [tanker, setTanker] = useState(s(row.tanker_no))
   const [time, setTime] = useState(s(row.entry_time).slice(0, 5))
@@ -917,7 +921,7 @@ function EditEntry({ row, onClose, onSaved }: { row: Row; onClose: () => void; o
     }
     setSaving(true)
     try {
-      await window.api.gate.update(n(row.id), {
+      const values = {
         // Everything the row already carries, so a column this screen does
         // not show cannot be nulled by saving from it.
         ...row,
@@ -930,7 +934,8 @@ function EditEntry({ row, onClose, onSaved }: { row: Row; onClose: () => void; o
         dispatch_na: isNa(dispatch),
         person,
         note: note || null
-      })
+      }
+      await mncOver.ask((why) => window.api.gate.update(n(row.id), { ...values, mnc_over_reason: why }))
       toast.success(`${tanker.trim()} saved`)
       await onSaved()
     } catch (e) {
@@ -1084,6 +1089,7 @@ function EditEntry({ row, onClose, onSaved }: { row: Row; onClose: () => void; o
           className="h-[46px] w-full rounded-[4px] border border-[#C3D2C6] bg-white px-3 text-[13px] font-semibold text-[#0A1F17] outline-none placeholder:font-medium placeholder:text-[#8FA79B]"
         />
       </Card>
+      {mncOver.dialog}
     </Sheet>
   )
 }

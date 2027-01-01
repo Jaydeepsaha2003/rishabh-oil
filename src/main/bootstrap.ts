@@ -3675,7 +3675,9 @@ const REQUIRED_COLUMNS: { table: string; column: string; type: string }[] = [
   // An LC's upfront interest posted as two entries: the ledgers picked for it
   // (JSON), and which tied bank payment the LC wrote itself (lcUpfront.ts).
   { table: 'letters_of_credit', column: 'upfront_ledgers', type: 'TEXT' },
-  { table: 'lc_interest_entries', column: 'made', type: 'INTEGER' }
+  { table: 'lc_interest_entries', column: 'made', type: 'INTEGER' },
+  // An MNC stock out an admin allowed past what the party had left (JSON).
+  { table: 'gate_entries', column: 'mnc_over', type: 'TEXT' }
 ]
 
 async function ensureRequiredColumns(): Promise<void> {
