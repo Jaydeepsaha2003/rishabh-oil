@@ -15351,7 +15351,7 @@ async function advancesSetOnBills(companyId) {
       args: [companyId]
     }),
     c.execute({
-      sql: `SELECT ba.ref_name, ba.account_id, je.id AS eid, je.vch_type, je.vch_no, je.entry_date, jl.dr + jl.cr AS line_amount
+      sql: `SELECT ba.ref_name, ba.account_id, ba.amount AS made_amount, je.id AS eid, je.vch_type, je.vch_no, je.entry_date, jl.dr + jl.cr AS line_amount
               FROM journal_bill_allocs ba
               JOIN journal_lines jl ON jl.id = ba.line_id
               JOIN journal_entries je ON je.id = jl.entry_id
@@ -15366,7 +15366,7 @@ async function advancesSetOnBills(companyId) {
     const m = maker.get(key3(r));
     return {
       ...r,
-      ...m ? { eid: m.eid, vch_type: m.vch_type, vch_no: m.vch_no, entry_date: m.entry_date, line_amount: m.line_amount } : {},
+      ...m ? { eid: m.eid, vch_type: m.vch_type, vch_no: m.vch_no, entry_date: m.entry_date, line_amount: m.line_amount, adv_amount: m.made_amount } : {},
       side: n17(r.order_id) ? "dr" : "cr",
       sale_key: n17(r.sale_id) ? saleRefKey(r) : null,
       advance_ref: String(r.ref_name).trim()
@@ -15467,13 +15467,15 @@ async function listTradingDeals(forModule, companyIds) {
   const deals = toPlain15(res);
   const dealIds = deals.map((d) => n17(d.id)).filter(Boolean);
   const { orders, sales } = await dealLineIds(dealIds, deals);
-  const [orderRows, saleRows, receiptsByKey] = await Promise.all([
+  const [orderRows, saleRows, receipts] = await Promise.all([
     fetchOrderLines(Array.from(new Set(Array.from(orders.values()).flat()))),
     fetchSaleLines(Array.from(new Set(Array.from(sales.values()).flat()))),
-    saleReceiptsByKey(cid)
+    // Each deal's receipts from its own company's books.
+    Promise.all((cos.length ? cos : [cid]).map(async (x) => [x, await saleReceiptsByKey(x)])).then((l) => new Map(l))
   ]);
   return deals.map((d) => {
     const id = n17(d.id);
+    const receiptsByKey = receipts.get(n17(d.company_id)) ?? /* @__PURE__ */ new Map();
     const pLines = (orders.get(id) ?? []).map((oid) => orderRows.get(oid)).filter(Boolean);
     const sLines = (sales.get(id) ?? []).map((sid) => saleRows.get(sid)).filter(Boolean);
     const purchaseQty = pLines.reduce((s7, l) => s7 + n17(l.ordered_qty), 0);
@@ -15898,9 +15900,18 @@ function pendingQty(qty, uom, amount2, settled) {
   const r37 = (x) => Math.round(x * 1e3) / 1e3;
   return { qty: r37(qty), uom, pending_qty: amount2 > 5e-3 && qty > 0 ? r37(qty * pending / amount2) : 0 };
 }
-async function listTradingPayments() {
+async function listTradingPayments(companyIds) {
+  const cos = (companyIds || []).map((x) => Number(x)).filter((x) => Number.isInteger(x) && x > 0);
+  if (!cos.length) return tradingPaymentsOf(getActiveCompanyId());
+  const names = new Map(toPlain15(await getClient().execute("SELECT id, name FROM companies")).map((r) => [n17(r.id), r.name]));
+  const out = [];
+  for (const cid of cos) {
+    for (const r of await tradingPaymentsOf(cid)) out.push({ ...r, key: `${cid}|${r.key}`, company_id: cid, company_name: names.get(cid) ?? null });
+  }
+  return out.sort((a, b) => String(b.deal_date || "").localeCompare(String(a.deal_date || "")));
+}
+async function tradingPaymentsOf(cid) {
   const from = await visibleFromFor("trading");
-  const cid = getActiveCompanyId();
   const c = getClient();
   const dealRes = await c.execute({
     sql: `SELECT td.*, p.code AS product_code, p.name AS product_name, l.lc_no AS lc_no
@@ -15954,7 +15965,10 @@ async function listTradingPayments() {
     entryOwners(cid)
   ]);
   const allocRes = await c.execute({
-    sql: `SELECT ba.id, ba.amount, ba.order_id, ba.ref_name, ba.sale_invoice_group,
+    sql: `SELECT ba.id, ba.amount, ba.order_id, ba.ref_name, ba.sale_invoice_group, ba.line_id, ba.account_id,
+                 COALESCE(bo.invoice_no,
+                   CASE WHEN ba.ref_name = ba.sale_invoice_group THEN (SELECT s.invoice_no FROM sales s WHERE s.invoice_group = ba.sale_invoice_group LIMIT 1) END,
+                   ba.ref_name) AS bill, COALESCE(vo.invoice_no, vs.invoice_no, je.vch_no) AS own_bill,
                  CASE WHEN jl.dr > 0 THEN 'dr' ELSE 'cr' END AS side,
                  jl.dr + jl.cr AS line_amount,
                  UPPER(TRIM(a.name)) AS acct, je.id AS eid, je.vch_type, je.vch_no, je.entry_date
@@ -15962,7 +15976,11 @@ async function listTradingPayments() {
           JOIN journal_lines jl ON jl.id = ba.line_id
           JOIN journal_entries je ON je.id = jl.entry_id
           LEFT JOIN ledger_accounts a ON a.id = COALESCE(ba.account_id, jl.account_id)
-          WHERE ba.method = 'agst_ref' AND je.company_id = ?`,
+          LEFT JOIN orders bo ON bo.id = ba.order_id
+          LEFT JOIN orders vo ON vo.id = je.order_id
+          LEFT JOIN sales vs ON vs.id = je.sale_id
+          WHERE ba.method = 'agst_ref' AND je.company_id = ?
+          ORDER BY ba.id`,
     args: [cid]
   });
   const allocs = toPlain15(allocRes);
@@ -15978,6 +15996,21 @@ async function listTradingPayments() {
     const key3 = up2(a.sale_invoice_group || a.ref_name);
     if (key3) push(byKey, key3, a);
   }
+  const byLine = /* @__PURE__ */ new Map();
+  const byAdv = /* @__PURE__ */ new Map();
+  for (const a of allocs) {
+    push(byLine, n17(a.line_id), a);
+    if (a.ref_name) push(byAdv, `${n17(a.account_id)}|${up2(a.ref_name)}`, a);
+  }
+  const splitsOf2 = (a) => {
+    const adv = !!a.advance_ref;
+    if (adv && !n17(a.adv_amount)) return null;
+    const list2 = adv ? (byAdv.get(`${n17(a.account_id)}|${up2(a.advance_ref)}`) ?? []).filter((x) => x.side !== a.side) : byLine.get(n17(a.line_id)) ?? [];
+    const total = round29(n17(adv ? a.adv_amount : a.line_amount));
+    const bills = list2.map((x) => ({ bill: String((adv ? x.own_bill : x.bill) || "\u2014"), amount: round29(n17(x.amount)), here: n17(x.id) === n17(a.id) }));
+    const rest = round29(total - bills.reduce((t, x) => t + x.amount, 0));
+    return bills.length > 1 || rest > 0.5 ? { total, rest, bills } : null;
+  };
   const advByOrder = /* @__PURE__ */ new Map();
   const advBySale = /* @__PURE__ */ new Map();
   for (const a of await advancesSetOnBills(cid)) {
@@ -16079,7 +16112,8 @@ async function listTradingPayments() {
         // The voucher's whole figure on this party: an LC/BD paying more
         // bills than this one is SPLIT across them.
         line_amount: n17(a.line_amount) || null,
-        split: !!owner && n17(a.line_amount) - Math.abs(amount2) > 0.5
+        split: !!owner && n17(a.line_amount) - Math.abs(amount2) > 0.5,
+        splits: splitsOf2(a)
       };
     }).sort((x, y) => String(x.date || "").localeCompare(String(y.date || "")));
     return { by, movements, via };
@@ -25059,8 +25093,9 @@ async function updateGateEntry(id, v) {
   const dUp = parseDispatch(v.dispatch_na ? "NA" : v.dispatch_qty);
   await getClient().execute({
     sql: `UPDATE gate_entries SET gate_entry_no = ?, ref_no = ?, entry_date = ?, entry_time = COALESCE(?, entry_time), tanker_id = ?, tanker_no = ?,
-          oil_type_id = ?, dispatch_qty = ?, dispatch_na = ?, received_qty = ?, uom = ?, status = ?, note = ?, sale_id = ?,
-          rec_type = ?, gross_weight = ?, tare_weight = ?, supplier_id = ?, customer_id = ?, is_direct_mnc = ? WHERE id = ?`,
+          oil_type_id = ?, dispatch_qty = ?, dispatch_na = ?, received_qty = ?, uom = ?,
+          status = CASE WHEN entry_kind = 'simple' THEN 'completed' ELSE ? END, note = ?, sale_id = ?,
+          person = CASE WHEN ? = 1 THEN ? ELSE person END, rec_type = ?, gross_weight = ?, tare_weight = ?, supplier_id = ?, customer_id = ?, is_direct_mnc = ? WHERE id = ?`,
     args: [
       String(v.gate_entry_no || "").trim(),
       v.ref_no ? String(v.ref_no).trim() : null,
@@ -25076,6 +25111,8 @@ async function updateGateEntry(id, v) {
       status,
       v.note || null,
       v.sale_id ? n25(v.sale_id) : null,
+      v.person !== void 0 ? 1 : 0,
+      String(v.person ?? "").trim() || null,
       String(v.rec_type || "OIL"),
       gross,
       tare,
@@ -51093,7 +51130,7 @@ function registerIpc() {
     }) => entityHistory(entity, { id, key: key3, detail, limit })
   );
   handle("trading:list", (_e, args) => listTradingDeals(args?.forModule, args?.companyIds));
-  handle("tradingPayments:list", () => listTradingPayments());
+  handle("tradingPayments:list", (_e, args) => listTradingPayments(args?.companyIds));
   handle("trading:create", (_e, { values }) => createTradingDeal(values));
   handle("trading:update", (_e, { id, values }) => updateTradingDeal(id, values));
   handle("trading:delete", (_e, { id }) => deleteTradingDeal(id));
