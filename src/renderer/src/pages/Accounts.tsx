@@ -21975,13 +21975,16 @@ Delete ${doc}?`)) return
                         // INTER-COMPANY: every other company's ledgers follow — this very
                         // ledger in the other book first, then that party's others.
                         const others = (companies as Row[]).filter((c) => Number(c.id) !== cid)
-                        const list = (accounts as Row[]).filter((a2) => Number(a2.id) !== ledgerId)
+                        // A ledger hidden in a company is not offered for that company — unless already ticked.
+                        const offered = (a2: Row, co: number): boolean =>
+                          lgWith.includes(`${co}:${String(a2.id)}`) || !String(a2.hidden_in || '').split(',').includes(String(co))
+                        const list = (accounts as Row[]).filter((a2) => Number(a2.id) !== ledgerId && offered(a2, cid))
                         const isSame = (a2: Row): boolean => Number(a2.id) === ledgerId || same(String(a2.name))
                         const items: { a2: Row; co?: Row }[] = [
                           ...list.filter((a2) => same(String(a2.name))).map((a2) => ({ a2 })),
-                          ...others.flatMap((co) => (accounts as Row[]).filter(isSame).sort((x, y) => (Number(y.id) === ledgerId ? 1 : 0) - (Number(x.id) === ledgerId ? 1 : 0)).map((a2) => ({ a2, co }))),
+                          ...others.flatMap((co) => (accounts as Row[]).filter((a2) => isSame(a2) && offered(a2, Number(co.id))).sort((x, y) => (Number(y.id) === ledgerId ? 1 : 0) - (Number(x.id) === ledgerId ? 1 : 0)).map((a2) => ({ a2, co }))),
                           ...list.filter((a2) => !same(String(a2.name))).map((a2) => ({ a2 })),
-                          ...others.flatMap((co) => (accounts as Row[]).filter((a2) => !isSame(a2)).map((a2) => ({ a2, co })))
+                          ...others.flatMap((co) => (accounts as Row[]).filter((a2) => !isSame(a2) && offered(a2, Number(co.id))).map((a2) => ({ a2, co })))
                         ]
                         return items.map(({ a2, co }) => (
                           <SelectItem key={`${co ? Number(co.id) : cid}:${String(a2.id)}`} value={`${co ? Number(co.id) : cid}:${String(a2.id)}`}>

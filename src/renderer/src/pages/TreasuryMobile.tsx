@@ -66,6 +66,7 @@ import { useLiveRefresh } from '@/lib/useLiveRefresh'
 import { PaymentTrackerMobile, trackerHeadline } from '@/components/PaymentTracker'
 import { canAccess } from '@/lib/modules'
 import { loadUser } from '@/lib/session'
+import { hasLcCreditAccess, parsePerms } from '@/lib/userRights'
 import { adjKindsLabel, adjPostsTo } from '@/components/AdjChargePicker'
 import { FdMobile, LcFdSecurity } from '@/components/FixedDeposits'
 
@@ -5326,6 +5327,11 @@ function PayPartyScreen({
     margin: true
   })
   const [undoRepAsk, setUndoRepAsk] = useState(false)
+  // Interest kept by us reads **** without the LC credit right, as on the web.
+  const seeLcCredit = useMemo(() => {
+    const u = loadUser()
+    return u?.role === 'admin' || hasLcCreditAccess(parsePerms(u?.permissions))
+  }, [])
 
   const lcAmount = round2(n(l.amount))
   const drawn = round2(parts.reduce((t, p) => t + n(p.amount), 0))
@@ -5528,6 +5534,11 @@ function PayPartyScreen({
                     <span>Interest {inrFull(n(p.interest))}{n(p.charges) > 0.005 ? ` + ${inrFull(n(p.charges))} charges` : ''}</span>
                     <span style={{ color: T.green }}>Supplier got {inrFull(n(p.net))}</span>
                   </div>
+                  {n(p.rebate) > 0.004 && (
+                    <div className="mt-0.5 text-[11px] font-semibold" style={{ color: T.inkSoft }}>
+                      Rebate {seeLcCredit || p.rebate_route === 'pay_to_party' ? inrFull(n(p.rebate)) : '****'} · {p.rebate_route === 'pay_to_party' ? 'passed on to the supplier' : 'kept by us'}
+                    </div>
+                  )}
                 </div>
               )
             })}
@@ -5673,7 +5684,16 @@ function PayPartyScreen({
                   { k: 'Principal', v: inrFull(principal) },
                   ...(rebate > 0.005 ? [{ k: 'Less rebate', v: `− ${inrFull(rebate)}`, fg: T.green }] : []),
                   ...(charges > 0.005 ? [{ k: 'Plus charges', v: inrFull(charges) }] : []),
-                  { k: 'Bank debit', v: inrFull(debit), strong: true, big: true }
+                  { k: 'Bank debit', v: inrFull(debit), strong: true, big: true },
+                  // The LC debit is the same either way, so say what the choice does.
+                  ...(rebate > 0.005
+                    ? rep.route === 'pay_to_party'
+                      ? [
+                          { k: 'Second payment, to the supplier', v: inrFull(rebate), fg: T.warnInk },
+                          { k: 'Total out of the bank', v: inrFull(round2(debit + rebate)), strong: true }
+                        ]
+                      : [{ k: 'We keep — off our interest', v: inrFull(rebate), fg: T.green }]
+                    : [])
                 ]}
               />
             )}

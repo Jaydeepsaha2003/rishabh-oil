@@ -92,7 +92,9 @@ const partyLeft = (l: Row): number =>
   n(l?.parts_count) > 0 ? round2(n(l.parts_left)) : round2(Math.max(0, n(l.paid_expected) - n(l.utilized)))
 const isPartsLc = (l: Row | null | undefined): boolean => n(l?.parts_count) > 0
 // The parts of an LC paid in parts, in order — for the register's per-part lines.
-type LcPart = { part_no: number; amount: number; pay_date: string; maturity_date: string; days: number; interest: number; repaid_date: string | null }
+type LcPart = { part_no: number; amount: number; pay_date: string; maturity_date: string; days: number; interest: number; repaid_date: string | null; rebate: number; rebate_route: string }
+// Where the interest given back on an early repayment went.
+const rebateWent = (p: { rebate_route?: unknown }): string => (p.rebate_route === 'pay_to_party' ? 'passed on to the supplier' : 'kept by us')
 function lcPartsOf(l: Row | null | undefined): LcPart[] {
   try {
     const a = JSON.parse(String(l?.parts_json || '[]'))
@@ -104,7 +106,9 @@ function lcPartsOf(l: Row | null | undefined): LcPart[] {
           maturity_date: String(x?.maturity_date || ''),
           days: Number(x?.days) || 0,
           interest: Number(x?.interest) || 0,
-          repaid_date: x?.repaid_date ? String(x.repaid_date) : null
+          repaid_date: x?.repaid_date ? String(x.repaid_date) : null,
+          rebate: Number(x?.rebate) || 0,
+          rebate_route: String(x?.rebate_route || '')
         }))
       : []
   } catch {
@@ -7807,7 +7811,14 @@ function TreasuryDesk({ onCompanyChange, focusLcId, focusBdId, onFocusHandled, o
                                 <td className={cn('px-3 py-2 tabular-nums', p.repaid_date && 'line-through')}>{formatDate(p.maturity_date)}</td>
                                 <td className="px-4 py-2">
                                   {p.repaid_date ? (
-                                    <span className="text-[11.5px] font-bold">Repaid {formatDate(p.repaid_date)}</span>
+                                    <span className="text-[11.5px] font-bold">
+                                      Repaid {formatDate(p.repaid_date)}
+                                      {p.rebate > 0.004 && (
+                                        <span className="block text-[10.5px] font-semibold text-[#5A6B62]">
+                                          Rebate {seeLcCredit || p.rebate_route === 'pay_to_party' ? formatINR(p.rebate) : '****'} · {rebateWent(p)}
+                                        </span>
+                                      )}
+                                    </span>
                                   ) : (
                                     <PartDue p={p} />
                                   )}
@@ -8339,6 +8350,7 @@ function LcInstallmentsDialog({
     return n(p.days) > 0 && left > 0 ? round2((n(p.interest) * left) / n(p.days)) : 0
   }
   const rebate = round2(picked.reduce((s, p) => s + rebateOf(p), 0))
+  const debit = round2(principal - rebate + chargeRowsTotal(rep.chg))
   const closesLc = picked.length > 0 && parts.every((p) => p.repaid_date || pick.has(n(p.part_no)))
 
   async function payNext(): Promise<void> {
@@ -8575,7 +8587,7 @@ function LcInstallmentsDialog({
                             {repaid ? (
                               <span className="text-[11.5px] font-bold text-[#0B6B45]">
                                 Repaid {formatDate(String(p.repaid_date))}
-                                {n(p.rebate) > 0.005 && <span className="block text-[10.5px] font-semibold text-[#5A6B62]">rebate {formatINR(n(p.rebate))}</span>}
+                                {n(p.rebate) > 0.005 && <span className="block text-[10.5px] font-semibold text-[#5A6B62]">rebate {formatINR(n(p.rebate))} · {rebateWent(p)}</span>}
                               </span>
                             ) : (
                               <span className="flex items-center gap-1.5">
@@ -8751,6 +8763,18 @@ function LcInstallmentsDialog({
                         </button>
                       ))}
                     </div>
+                    {/* The LC debit is the same either way, so say what the choice does. */}
+                    <div aria-live="polite" className={cn('rounded-[4px] border px-3 py-2 text-[12px] font-semibold', rep.route === 'pay_to_party' ? 'border-[#F1D9A6] bg-[#FFF8E9] text-[#8A5300]' : 'border-[#BFE3CB] bg-[#F4FBF6] text-[#0B6B45]')}>
+                      {rep.route === 'pay_to_party' ? (
+                        <>
+                          A second payment of <b className="tabular-nums">{formatINR(rebate)}</b> goes from our bank to {supplier}. Total out of the bank <b className="tabular-nums">{formatINR(round2(debit + rebate))}</b>.
+                        </>
+                      ) : (
+                        <>
+                          We keep the <b className="tabular-nums">{formatINR(rebate)}</b> — it comes off our interest. Nothing is paid to {supplier}.
+                        </>
+                      )}
+                    </div>
                   </div>
                 )}
                 {closesLc && (
@@ -8780,7 +8804,7 @@ function LcInstallmentsDialog({
                   </span>
                 )}
                 <span>
-                  = bank debit <b className="tabular-nums">{formatINR(round2(principal - rebate + chargeRowsTotal(rep.chg)))}</b>
+                  = bank debit <b className="tabular-nums">{formatINR(debit)}</b>
                 </span>
                 <Button disabled={busy} onClick={() => void repay()} className="ml-auto h-9 bg-[#1B4E82] px-4 text-[12px] font-extrabold text-white hover:bg-[#163F6A]">
                   {busy ? 'Saving…' : `Repay ${picked.length} part${picked.length === 1 ? '' : 's'}`}
