@@ -3,6 +3,7 @@ import { toast } from 'sonner'
 import { CheckCircle2, ChevronDown, Loader2, Pencil, Trash2, Wallet } from 'lucide-react'
 import { formatDate, formatINR } from '@/lib/format'
 import { DatePicker } from '@/components/ui/date-picker'
+import { MonthPicker } from '@/components/ui/month-picker'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
@@ -168,21 +169,7 @@ It is one voucher for ${bills.map((b) => b.bd_no).join(', ')} — the payment on
           ))}
         </span>
         {per === 'month' && (
-          <input
-            type="month"
-                  // The whole box opens the picker, not only its calendar icon.
-                  onClick={(e) => {
-                    try {
-                      e.currentTarget.showPicker?.()
-                    } catch {
-                      /* a browser without showPicker keeps the icon */
-                    }
-                  }}
-            value={month}
-            onChange={(e) => e.target.value && setMonth(e.target.value)}
-            aria-label="Month"
-            className="cursor-pointer h-9 rounded-[4px] border border-[#C9DCCF] bg-white px-2.5 text-[13px] font-semibold"
-          />
+          <MonthPicker value={month} onChange={setMonth} className="h-9 w-[220px]" />
         )}
         {per === 'range' && (
           <>

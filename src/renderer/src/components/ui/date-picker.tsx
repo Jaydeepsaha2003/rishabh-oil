@@ -2,6 +2,7 @@ import * as React from 'react'
 import { format, isValid, parse } from 'date-fns'
 import { CalendarIcon } from 'lucide-react'
 import type { Matcher } from 'react-day-picker'
+import { useEscClosesPanel } from '@/lib/escape'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Calendar } from '@/components/ui/calendar'
@@ -48,6 +49,16 @@ export function DatePicker({
   if (minDate) matchers.push({ before: minDate })
   if (maxDate) matchers.push({ after: maxDate })
 
+  const change = (o: boolean): void => {
+    setOpen(o)
+    if (!o) {
+      window.setTimeout(() => {
+        document.body.style.pointerEvents = ''
+      }, 0)
+    }
+  }
+  useEscClosesPanel(open, () => change(false))
+
   return (
     // modal — otherwise the calendar is mouse-dead inside modal dialogs. That
     // trade-off has its own cost: a modal Popover leaves body pointer-events
@@ -59,14 +70,7 @@ export function DatePicker({
     <Popover
       modal
       open={open}
-      onOpenChange={(o) => {
-        setOpen(o)
-        if (!o) {
-          window.setTimeout(() => {
-            document.body.style.pointerEvents = ''
-          }, 0)
-        }
-      }}
+      onOpenChange={change}
     >
       <PopoverTrigger asChild>
         <Button

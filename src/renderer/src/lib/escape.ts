@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from 'react'
+import { useEffect, useRef, type RefObject } from 'react'
 import { toast } from 'sonner'
 
 // An overlay on its way out still sits in the page, marked data-state="closed",
@@ -79,6 +79,25 @@ export function useDrawerEscape(open: boolean, ref: RefObject<HTMLElement>, clos
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [open, ref, close])
+}
+
+/** A calendar open over a dialog takes Esc for itself. The dialog listens on the
+ *  document and hears the key before the calendar does, so on its own it would
+ *  close and take the calendar with it; the window's capture comes before both. */
+export function useEscClosesPanel(open: boolean, close: () => void): void {
+  const latest = useRef(close)
+  latest.current = close
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      latest.current()
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [open])
 }
 
 /** ESC LEAVES A FULL-PAGE FORM (new sale, deal, note), like its Back button:

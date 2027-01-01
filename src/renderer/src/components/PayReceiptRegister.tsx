@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { ArrowDownLeft, ArrowUpRight, ExternalLink, Search, X } from 'lucide-react'
+import { ArrowDown, ArrowDownLeft, ArrowUp, ArrowUpRight, ExternalLink, Filter, Search, X } from 'lucide-react'
 import { DatePicker } from '@/components/ui/date-picker'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { colFilter, useColFilterStore } from '@/lib/colFilters'
 import { exportRowsToExcel, NUM_MONEY } from '@/lib/excel'
 import { formatDate, formatINR, todayISO } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -24,6 +25,16 @@ const typeKind = (t: string): Kind | null => {
   if (u.startsWith('RECEIPT')) return 'receipt'
   if (u.startsWith('CONTRA')) return 'contra'
   return null
+}
+const COL_LABEL: Record<string, string> = {
+  date: 'Date',
+  voucher: 'Voucher',
+  type: 'Type',
+  party: 'Party / ledger',
+  bank: 'Bank / cash',
+  against: 'Against',
+  in: 'Receipt',
+  out: 'Payment'
 }
 const REF_WORD: Record<string, string> = { agst_ref: 'Agst Ref', new_ref: 'New Ref', advance: 'Advance', on_account: 'On Account' }
 
@@ -76,7 +87,6 @@ export function PayReceiptRegister({
   useEffect(() => {
     void load()
   }, [load])
-  useEffect(() => setShown(300), [q, kind, bank, from, to])
 
   // One line per voucher, read from the money side: the bank or cash it went
   // through, and everything else as the other side.
@@ -112,10 +122,11 @@ export function PayReceiptRegister({
     return [...s].sort()
   }, [data])
 
-  const rows = useMemo(() => {
+  // Everything but the All / Payments / Receipts / Contra pick, so each of
+  // those can say how many it would show.
+  const found = useMemo(() => {
     const s = q.trim().toLowerCase()
     return entries.filter((e) => {
-      if (kind !== 'all' && e.kind !== kind) return false
       if (bank !== '__all' && !(e.banks as string[]).includes(bank)) return false
       if (!s) return true
       return [e.code, e.vch_no, e.type, e.party_or_ledger, e.narration, ...(e.against as string[]), ...(e.banks as string[]), String(e.dr)]
@@ -123,17 +134,44 @@ export function PayReceiptRegister({
         .toLowerCase()
         .includes(s)
     })
-  }, [entries, kind, bank, q])
+  }, [entries, bank, q])
+  const ofKind = useMemo(() => (kind === 'all' ? found : found.filter((e) => e.kind === kind)), [found, kind])
+
+  // A filter and a sort on every column, kept per company across opening a
+  // voucher and coming back.
+  const colF = useColFilterStore()
+  const table = `payreg:${companyId || 0}`
+  const cf = useMemo(
+    () =>
+      colFilter(colF, table, ofKind, [
+        { key: 'date', get: (e) => formatDate(e.date), sort: 'num' },
+        { key: 'voucher', get: (e) => e.code || e.vch_no },
+        { key: 'type', get: (e) => e.type },
+        { key: 'party', get: (e) => e.party_or_ledger },
+        { key: 'bank', get: (e) => e.banks },
+        { key: 'against', get: (e) => e.against },
+        { key: 'in', get: (e) => (n(e.in_amt) > 0 ? formatINR(e.in_amt) : ''), sort: 'num' },
+        { key: 'out', get: (e) => (n(e.out_amt) > 0 ? formatINR(e.out_amt) : ''), sort: 'num' }
+      ]),
+    [colF.state, table, ofKind] // eslint-disable-line react-hooks/exhaustive-deps
+  )
+  const rows = cf.rows
+  const picked = colF.state[table]
+  useEffect(() => setShown(300), [q, kind, bank, from, to, picked])
 
   // The bank's own balance, entry by entry — only when one bank is picked and
   // nothing else narrows the list, or the balance would skip entries.
   const opening = bank !== '__all' ? n((data?.openings as Row)?.[bank]) : 0
-  const running = bank !== '__all' && kind === 'all' && !q.trim()
+  const running = bank !== '__all' && kind === 'all' && !q.trim() && !cf.active
   const balances = useMemo(() => {
-    if (!running) return [] as number[]
+    // Worked in the book's own order, so a sorted list still shows each
+    // entry the balance that really stood after it.
+    const m = new Map<number, number>()
+    if (!running) return m
     let b = opening
-    return rows.map((e) => (b = Math.round((b + n(e.in_amt) - n(e.out_amt)) * 100) / 100))
-  }, [rows, running, opening])
+    for (const e of ofKind) m.set(n(e.id), (b = Math.round((b + n(e.in_amt) - n(e.out_amt)) * 100) / 100))
+    return m
+  }, [ofKind, running, opening])
   const totIn = rows.reduce((t, e) => t + n(e.in_amt), 0)
   const totOut = rows.reduce((t, e) => t + n(e.out_amt), 0)
 
@@ -152,7 +190,7 @@ export function PayReceiptRegister({
         { header: 'Against', key: 'against', value: (r) => (r.against as string[]).join(', ') },
         { header: 'Receipt', key: 'in', align: 'right', numFmt: NUM_MONEY, value: (r) => (n(r.in_amt) ? n(r.in_amt) : '') },
         { header: 'Payment', key: 'out', align: 'right', numFmt: NUM_MONEY, value: (r) => (n(r.out_amt) ? n(r.out_amt) : '') },
-        ...(running ? [{ header: 'Balance', key: 'bal', align: 'right' as const, numFmt: NUM_MONEY, value: (r: Row) => balances[rows.indexOf(r)] }] : []),
+        ...(running ? [{ header: 'Balance', key: 'bal', align: 'right' as const, numFmt: NUM_MONEY, value: (r: Row) => balances.get(n(r.id)) }] : []),
         { header: 'From Tally', key: 'tally', value: (r) => (r.from_tally ? 'Yes' : '') },
         { header: 'Narration', key: 'narration', value: (r) => r.narration }
       ],
@@ -163,7 +201,7 @@ export function PayReceiptRegister({
   // ↑ ↓ pick a voucher, Enter opens it, ← → step through All / Payments / Receipts / Contra.
   const KINDS: Kind[] = ['all', 'payment', 'receipt', 'contra']
   const { sel, setSel } = useRowKeys(rows.length, (i) => onOpen(rows[i]), {
-    resetOn: [q, kind, bank, from, to],
+    resetOn: [q, kind, bank, from, to, picked],
     onLeft: () => setKind((k) => KINDS[(KINDS.indexOf(k) + KINDS.length - 1) % KINDS.length]),
     onRight: () => setKind((k) => KINDS[(KINDS.indexOf(k) + 1) % KINDS.length])
   })
@@ -173,7 +211,7 @@ export function PayReceiptRegister({
 
   const chip = (k: Kind, label: string): React.JSX.Element => {
     const on = kind === k
-    const count = entries.filter((e) => (k === 'all' || e.kind === k) && (bank === '__all' || (e.banks as string[]).includes(bank))).length
+    const count = found.filter((e) => (k === 'all' || e.kind === k) && cf.passes(e)).length
     return (
       <button
         key={k}
@@ -267,11 +305,11 @@ export function PayReceiptRegister({
           <div className="mt-0.5 text-[11px] font-semibold text-[#8CA396]">out of {bank === '__all' ? 'bank and cash' : 'this bank'}</div>
         </button>
         <button type="button" onClick={() => setKind('all')} className={cn('rounded-[6px] border bg-white px-4 py-3 text-left hover:bg-[#F7FAF6]', kind === 'all' ? 'border-[#0B3D2E] ring-1 ring-[#0B3D2E]' : 'border-[#D6E2D6]')}>
-          <div className="text-[10px] font-extrabold uppercase tracking-[.12em] text-[#5A6B62]">{bank !== '__all' ? 'Closing' : 'Net'}</div>
-          <div className={cn('mt-1 text-[18px] font-bold tabular-nums', (bank !== '__all' ? opening : 0) + totIn - totOut >= 0 ? 'text-[#0B6B45]' : 'text-[#B3261E]')}>
-            {formatINR((bank !== '__all' ? opening : 0) + totIn - totOut)}
+          <div className="text-[10px] font-extrabold uppercase tracking-[.12em] text-[#5A6B62]">{running ? 'Closing' : 'Net'}</div>
+          <div className={cn('mt-1 text-[18px] font-bold tabular-nums', (running ? opening : 0) + totIn - totOut >= 0 ? 'text-[#0B6B45]' : 'text-[#B3261E]')}>
+            {formatINR((running ? opening : 0) + totIn - totOut)}
           </div>
-          <div className="mt-0.5 text-[11px] font-semibold text-[#8CA396]">{bank !== '__all' ? `as on ${formatDate(to)}` : 'received less paid'}</div>
+          <div className="mt-0.5 text-[11px] font-semibold text-[#8CA396]">{running ? `as on ${formatDate(to)}` : 'received less paid'}</div>
         </button>
       </div>
 
@@ -281,8 +319,44 @@ export function PayReceiptRegister({
         {chip('receipt', 'Receipts')}
         {chip('contra', 'Contra')}
         {bank !== '__all' && !running && (
-          <span className="text-[11.5px] font-semibold text-[#8A5300]">The running balance shows on All, with the search cleared.</span>
+          <span className="text-[11.5px] font-semibold text-[#8A5300]">The running balance shows on All, with the search and filters cleared.</span>
         )}
+        <div className="ml-auto flex flex-wrap items-center gap-1.5">
+          {cf.sorted && (
+            <button
+              type="button"
+              onClick={cf.clearSort}
+              title="Back to date order"
+              className="flex h-8 items-center gap-1.5 rounded-[4px] border border-[#C3D2C6] bg-white px-2.5 text-[11.5px] font-bold text-[#33473E] hover:bg-[#F7FAF6]"
+            >
+              {cf.sorted.dir === 'asc' ? <ArrowUp className="h-3.5 w-3.5" /> : <ArrowDown className="h-3.5 w-3.5" />}
+              Sorted by {COL_LABEL[cf.sorted.key]}
+              <X className="h-3.5 w-3.5 text-[#5A6B62]" />
+            </button>
+          )}
+          {Object.entries(picked || {})
+            .filter(([k, v]) => COL_LABEL[k] && v.length)
+            .map(([k, v]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => colF.set(table, k, [])}
+                title={`Clear this filter: ${v.slice(0, 15).join(', ')}${v.length > 15 ? '…' : ''}`}
+                className="flex h-8 max-w-[280px] items-center gap-1.5 rounded-[4px] border border-[#0B3D2E] bg-[#EEF6E8] px-2.5 text-[11.5px] font-bold text-[#0B3D2E] hover:bg-[#E2EFDA]"
+              >
+                <Filter className="h-3 w-3 flex-none fill-current" />
+                <span className="truncate">
+                  {COL_LABEL[k]}: {v.length === 1 ? v[0] : `${v.length} picked`}
+                </span>
+                <X className="h-3.5 w-3.5 flex-none" />
+              </button>
+            ))}
+          {cf.active > 1 && (
+            <button type="button" onClick={cf.clear} className="h-8 px-1.5 text-[11.5px] font-bold text-[#B3261E] hover:underline">
+              Clear all
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="shrink-0 overflow-hidden rounded-[6px] border border-[#D6E2D6] bg-white">
@@ -290,19 +364,24 @@ export function PayReceiptRegister({
           <table className="w-full min-w-[1050px] border-collapse text-[12.5px]">
             <thead className="bg-[#0B3D2E]">
               <tr>
-                <th className={th}>Date</th>
-                <th className={th}>Voucher</th>
-                <th className={th}>Party / ledger</th>
-                <th className={th}>Bank / cash</th>
-                <th className={th}>Against</th>
-                <th className={cn(th, 'text-right')}>Receipt</th>
-                <th className={cn(th, 'text-right')}>Payment</th>
+                <th className={th}>{cf.head('date', 'Date', { onDark: true })}</th>
+                <th className={th}>
+                  <span className="inline-flex items-center gap-2.5">
+                    {cf.head('voucher', 'Voucher', { onDark: true })}
+                    {cf.head('type', 'Type', { onDark: true })}
+                  </span>
+                </th>
+                <th className={th}>{cf.head('party', 'Party / ledger', { onDark: true })}</th>
+                <th className={th}>{cf.head('bank', 'Bank / cash', { onDark: true })}</th>
+                <th className={th}>{cf.head('against', 'Against', { onDark: true })}</th>
+                <th className={cn(th, 'text-right')}>{cf.head('in', 'Receipt', { onDark: true, align: 'end' })}</th>
+                <th className={cn(th, 'text-right')}>{cf.head('out', 'Payment', { onDark: true, align: 'end' })}</th>
                 {running && <th className={cn(th, 'text-right')}>Balance</th>}
                 <th className={th} />
               </tr>
             </thead>
             <tbody>
-              {running && (
+              {running && !cf.sorted && (
                 <tr className="border-t border-[#EAF0E9] bg-[#FBFDFA]">
                   <td className={cn(td, 'font-bold')} colSpan={7}>
                     Opening balance · {formatDate(from)}
@@ -377,7 +456,7 @@ export function PayReceiptRegister({
                         ''
                       )}
                     </td>
-                    {running && <td className={cn(td, 'whitespace-nowrap text-right font-bold tabular-nums')}>{formatINR(balances[i])}</td>}
+                    {running && <td className={cn(td, 'whitespace-nowrap text-right font-bold tabular-nums')}>{formatINR(balances.get(n(e.id)))}</td>}
                     <td className={td}>
                       <button
                         type="button"
