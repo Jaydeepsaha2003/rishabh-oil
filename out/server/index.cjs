@@ -3183,6 +3183,7 @@ async function ownedVoucherIds() {
     queries.push("SELECT journal_id AS entry_id FROM bd_refund_vouchers WHERE journal_made = 1 AND journal_id IS NOT NULL");
     queries.push("SELECT receipt_id AS entry_id FROM bd_refund_vouchers WHERE receipt_made = 1");
   }
+  if (schema.rows.some((r) => r.table_name === "lc_interest_entries" && r.column_name === "made")) queries.push("SELECT entry_id FROM lc_interest_entries WHERE made = 1");
   if (queries.length) {
     for (const row of (await c.execute(queries.join(" UNION "))).rows) if (Number(row.entry_id)) ids.add(Number(row.entry_id));
   }
@@ -3228,6 +3229,10 @@ async function voucherOwner(entryId) {
     if (hit = await first(t, sources[t], "bd_id")) return { kind: "bd", id: hit, label: await bdNo(hit) };
   }
   if (hit = await first("letters_of_credit", sources.letters_of_credit, "id")) return { kind: "lc", id: hit, label: await lcNo(hit) };
+  if (has("lc_interest_entries", "made")) {
+    const r = (await c.execute({ sql: "SELECT lc_id FROM lc_interest_entries WHERE entry_id = ? AND made = 1", args: [id] })).rows[0];
+    if (r) return { kind: "lc", id: Number(r.lc_id), label: await lcNo(Number(r.lc_id)) };
+  }
   for (const t of ["lc_issuances", "lc_repayments", "lc_payment_ins"]) {
     if (hit = await first(t, sources[t], "lc_id")) return { kind: "lc", id: hit, label: await lcNo(hit) };
   }
@@ -3882,6 +3887,42 @@ async function bankSides(where, args) {
   }
   return [...by.values()];
 }
+async function linkedEntries(lcId) {
+  try {
+    const list2 = await bankSides("je.id IN (SELECT entry_id FROM lc_interest_entries WHERE lc_id = ?)", [lcId]);
+    if (!list2.length) return list2;
+    const made = new Set(
+      (await getClient().execute({ sql: "SELECT entry_id FROM lc_interest_entries WHERE lc_id = ? AND made = 1", args: [lcId] })).rows.map((r) => n4(r.entry_id))
+    );
+    return list2.map((e) => ({ ...e, made: made.has(n4(e.entry_id)) }));
+  } catch (e) {
+    if (/no such table/i.test(String(e?.message || e))) return [];
+    throw e;
+  }
+}
+async function ledgersOf(l) {
+  const { bankAccountFor: bankAccountFor2, upfrontLedgers: upfrontLedgers2 } = await Promise.resolve().then(() => (init_treasury(), treasury_exports));
+  const { lcLedgerNames: lcLedgerNames2 } = await Promise.resolve().then(() => (init_lcLedgers(), lcLedgers_exports));
+  const { resolveAccountName: resolveAccountName2 } = await Promise.resolve().then(() => (init_ledgerMap(), ledgerMap_exports));
+  const co = n4(l.company_id) || void 0;
+  const named = async (x) => String(await resolveAccountName2(x, co) || x).trim().toUpperCase();
+  const L = await lcLedgerNames2();
+  const own = upfrontLedgers2(l);
+  const usual = { bank: await named(await bankAccountFor2(l)), interest: await named(L.interest), charges: await named(L.charges) };
+  const park = (await getClient().execute({
+    sql: "SELECT name FROM ledger_accounts WHERE name LIKE '%PARKING%' ORDER BY instr(name, ?) > 0 DESC, name LIMIT 1",
+    args: [String(l.bank || "").trim().toUpperCase() || "~"]
+  })).rows[0];
+  return {
+    usual,
+    two: !!own.via,
+    paid_on: own.paid_on || "",
+    bank: own.bank || usual.bank,
+    interest: own.interest || usual.interest,
+    charges: own.charges || usual.charges,
+    via: own.via || String(park?.name || "")
+  };
+}
 async function lcInterestBankSide(lcId) {
   const list2 = await linkedEntries(lcId);
   if (!list2.length) return null;
@@ -3923,7 +3964,9 @@ async function lcUpfrontInterest(id) {
     // Typed by hand, no bank entry tied.
     typed: !entries2.length && n4(l.upfront_debited) > 0,
     voucher: v ? { id: n4(v.id), date: v.date, type: v.vch_type, code: v.code } : null,
-    entries: entries2
+    entries: entries2,
+    company_id: n4(l.company_id),
+    ledgers: await ledgersOf(l)
   };
 }
 async function lcUpfrontChoices(id, range = {}) {
@@ -3935,7 +3978,7 @@ async function lcUpfrontChoices(id, range = {}) {
   const elsewhere = new Set(
     (await getClient().execute({ sql: "SELECT entry_id FROM lc_interest_entries WHERE lc_id <> ?", args: [n4(id)] }).catch(() => ({ rows: [] }))).rows.map((r) => n4(r.entry_id))
   );
-  const mine = await linkedEntries(n4(id));
+  const mine = (await linkedEntries(n4(id))).filter((e) => !e.made);
   const free = list2.filter((e) => Math.abs(n4(e.amount)) > 4e-3 && e.contra.length > 0 && !owned.has(n4(e.entry_id)) && !elsewhere.has(n4(e.entry_id)));
   return [...mine, ...free.filter((e) => !mine.some((m) => m.entry_id === e.entry_id))];
 }
@@ -3957,11 +4000,27 @@ async function saveLcUpfrontInterest(id, v) {
     const charges = round22(Number(v.charges || 0));
     if (!(charges >= 0)) throw new Error("Bank charges cannot be negative");
     const ids = [...new Set((Array.isArray(v.entry_ids) ? v.entry_ids : []).map(n4).filter(Boolean))];
-    await c.execute("CREATE TABLE IF NOT EXISTS lc_interest_entries (entry_id INTEGER PRIMARY KEY, lc_id INTEGER NOT NULL)");
+    await c.execute("CREATE TABLE IF NOT EXISTS lc_interest_entries (entry_id INTEGER PRIMARY KEY, lc_id INTEGER NOT NULL, made INTEGER)");
     const owned = await ownedVoucherIds();
-    const { lcLedgerNames: lcLedgerNames2 } = await Promise.resolve().then(() => (init_lcLedgers(), lcLedgers_exports));
-    const L = await lcLedgerNames2();
-    const expense = [L.interest, L.charges].map((x) => x.trim().toUpperCase());
+    const now = await ledgersOf(l);
+    const two = !!v.two && !ids.length;
+    const asked = v.ledgers || {};
+    const pick = (k) => String(asked[k] || now[k] || "").trim().toUpperCase();
+    const led = { bank: pick("bank"), interest: pick("interest"), charges: pick("charges"), via: two ? pick("via") : "" };
+    if (two && !led.via) throw new Error("Pick the ledger the payment goes through");
+    const paidOn = two ? iso(v.paid_on) : "";
+    if (two && !paidOn) throw new Error("Enter the date the bank took the money");
+    if (paidOn > new Date(Date.now() + 5.5 * 36e5).toISOString().slice(0, 10)) throw new Error("The date the bank took the money cannot be in the future");
+    const banks = await moneyGroupsSql(true);
+    for (const k of ["bank", "via", "interest", "charges"]) {
+      if (!led[k] || k === "bank" && ids.length) continue;
+      const a = (await c.execute({ sql: `SELECT acc_group IN ${banks} AS money FROM ledger_accounts WHERE name = ?`, args: [led[k]] })).rows[0];
+      if (!a && led[k] !== now.usual[k]) throw new Error(`There is no ledger called ${led[k]} \u2014 create it in Accounting \u2192 Masters first`);
+      if (a && k === "bank" && !n4(a.money)) throw new Error(`${led[k]} is not a bank or cash ledger \u2014 pick the one the money left from`);
+      if (a && k !== "bank" && n4(a.money)) throw new Error(`${led[k]} is a bank or cash ledger \u2014 pick another ledger there`);
+    }
+    if (two && [led.interest, led.charges].includes(led.via)) throw new Error(`${led.via} is on both entries, so nothing would stay booked as interest. Pick a different ledger to go through`);
+    const expense = [led.interest, led.charges];
     const picked = ids.length ? await bankSides(`je.id IN (${ids.map(() => "?").join(",")})`, ids) : [];
     if (picked.length !== ids.length) throw new Error("One of those bank entries no longer exists \u2014 open this window again");
     for (const e of picked) {
@@ -3978,14 +4037,19 @@ async function saveLcUpfrontInterest(id, v) {
     if (ids.length && !(total > 0)) throw new Error("The ticked entries bring in more than they paid out \u2014 tick the payment as well");
     if (!(total >= 0) || !total && l.preclosed_date) throw new Error("Enter the amount the bank debited");
     if (total > 0 && total < charges) throw new Error("The bank charges are more than the bank took");
-    await c.execute({ sql: "DELETE FROM lc_interest_entries WHERE lc_id = ?", args: [n4(id)] });
+    await c.execute({ sql: "DELETE FROM lc_interest_entries WHERE lc_id = ? AND COALESCE(made, 0) = 0", args: [n4(id)] });
     for (const e of ids) await c.execute({ sql: "INSERT INTO lc_interest_entries (entry_id, lc_id) VALUES (?, ?)", args: [e, n4(id)] });
-    await c.execute({ sql: "UPDATE letters_of_credit SET charges = ?, upfront_debited = ? WHERE id = ?", args: [charges, total > 0 ? total : null, n4(id)] });
+    const keep = two ? { via: led.via, paid_on: paidOn } : {};
+    for (const k of ["bank", "interest", "charges"]) if (led[k] && led[k] !== now.usual[k] && !(k === "bank" && ids.length)) keep[k] = led[k];
+    await c.execute({
+      sql: "UPDATE letters_of_credit SET charges = ?, upfront_debited = ?, upfront_ledgers = ? WHERE id = ?",
+      args: [charges, total > 0 ? total : null, Object.keys(keep).length ? JSON.stringify(keep) : null, n4(id)]
+    });
     await (await Promise.resolve().then(() => (init_treasury(), treasury_exports))).postLcUpfrontInterest(n4(id), date);
     return { id: n4(id) };
   });
 }
-var n4, round22, iso, linkedEntries;
+var n4, round22, iso;
 var init_lcUpfront = __esm({
   "src/main/lcUpfront.ts"() {
     init_db();
@@ -3996,10 +4060,6 @@ var init_lcUpfront = __esm({
     n4 = (v) => Number.isFinite(Number(v)) ? Number(v) : 0;
     round22 = (v) => Math.round(v * 100) / 100;
     iso = (v) => /^\d{4}-\d{2}-\d{2}/.test(String(v || "")) ? String(v).slice(0, 10) : "";
-    linkedEntries = (lcId) => bankSides("je.id IN (SELECT entry_id FROM lc_interest_entries WHERE lc_id = ?)", [lcId]).catch((e) => {
-      if (/no such table/i.test(String(e?.message || e))) return [];
-      throw e;
-    });
   }
 });
 
@@ -5002,11 +5062,13 @@ var init_fixedDeposits = __esm({
 var treasury_exports = {};
 __export(treasury_exports, {
   PAYMENT_IN_METHODS: () => PAYMENT_IN_METHODS,
+  bankAccountFor: () => bankAccountFor,
   bankLedgerName: () => bankLedgerName,
   deleteBdPaymentIn: () => deleteBdPaymentIn,
   deleteLcPaymentIn: () => deleteLcPaymentIn,
   deleteLcRepayment: () => deleteLcRepayment,
   dropLcUpfrontInterest: () => dropLcUpfrontInterest,
+  dropMadeUpfrontPayment: () => dropMadeUpfrontPayment,
   duePeriodOf: () => duePeriodOf,
   fileLcRepaymentsAsPayments: () => fileLcRepaymentsAsPayments,
   lcChargeRows: () => lcChargeRows,
@@ -5036,7 +5098,8 @@ __export(treasury_exports, {
   settleLcBill: () => settleLcBill,
   settleLcBillsCombined: () => settleLcBillsCombined,
   syncLcFeeAdjustment: () => syncLcFeeAdjustment,
-  treasuryAlerts: () => treasuryAlerts
+  treasuryAlerts: () => treasuryAlerts,
+  upfrontLedgers: () => upfrontLedgers
 });
 function toPlain6(res) {
   return res.rows.map((r) => {
@@ -5169,17 +5232,78 @@ async function postLcFees(lcId) {
     await c.execute({ sql: "UPDATE letters_of_credit SET charges_journal_entry_id = NULL WHERE id = ?", args: [lcId] });
   });
 }
+async function takeVoucherPlace(oldId, newId) {
+  const c = getClient();
+  if (!oldId || oldId === newId || (await c.execute({ sql: "SELECT 1 FROM journal_entries WHERE id = ?", args: [oldId] })).rows.length) return newId;
+  await c.execute({
+    sql: `INSERT INTO journal_entries (id, company_id, entry_date, vch_type, vch_no, narration, order_id, sale_id, payment_id)
+          SELECT ?, company_id, entry_date, vch_type, vch_no, narration, order_id, sale_id, payment_id FROM journal_entries WHERE id = ?`,
+    args: [oldId, newId]
+  });
+  await c.execute({ sql: "UPDATE journal_lines SET entry_id = ? WHERE entry_id = ?", args: [oldId, newId] });
+  await c.execute({ sql: "DELETE FROM voucher_numbers WHERE entry_id = ? AND prefix <> (SELECT prefix FROM voucher_numbers WHERE entry_id = ?)", args: [oldId, newId] }).catch(() => {
+  });
+  const keptNo = (await c.execute({ sql: "SELECT 1 FROM voucher_numbers WHERE entry_id = ?", args: [oldId] }).catch(() => ({ rows: [] }))).rows.length;
+  if (keptNo) await c.execute({ sql: "DELETE FROM voucher_numbers WHERE entry_id = ?", args: [newId] }).catch(() => {
+  });
+  else await c.execute({ sql: "UPDATE voucher_numbers SET entry_id = ? WHERE entry_id = ?", args: [oldId, newId] }).catch(() => {
+  });
+  await c.execute({ sql: "DELETE FROM journal_entries WHERE id = ?", args: [newId] });
+  return oldId;
+}
+async function madeUpfrontPayment(lcId) {
+  const r = await getClient().execute({ sql: "SELECT entry_id FROM lc_interest_entries WHERE lc_id = ? AND made = 1", args: [lcId] }).catch((e) => {
+    if (/no such (table|column)/i.test(String(e?.message || e))) return { rows: [] };
+    throw e;
+  });
+  return n6(r.rows[0]?.entry_id);
+}
+async function dropMadeUpfrontPayment(lcId) {
+  const id = await madeUpfrontPayment(lcId);
+  if (!id) return;
+  await dropEntry(id);
+  await getClient().execute({ sql: "DELETE FROM lc_interest_entries WHERE entry_id = ?", args: [id] });
+}
+function upfrontLedgers(lc) {
+  try {
+    return JSON.parse(String(lc.upfront_ledgers || "{}")) || {};
+  } catch {
+    return {};
+  }
+}
 async function postLcUpfrontInterest(lcId, dateIn) {
   return withDbTransaction(async () => {
     const c = getClient();
     const res = await c.execute({ sql: "SELECT * FROM letters_of_credit WHERE id = ?", args: [lcId] });
     if (!res.rows.length) throw new Error("LC not found");
     const lc = toPlain6(res)[0];
-    const bankAcc = await bankAccountFor(lc);
+    const own = upfrontLedgers(lc);
+    const bankAcc = own.bank || await bankAccountFor(lc);
     const oldId = n6(lc.interest_journal_entry_id);
     const L = await lcLedgerNames();
     await dropEntry(oldId || null);
     const charges = round24(n6(lc.charges));
+    if (own.via) {
+      const took = n6(lc.upfront_debited) > 0 ? round24(n6(lc.upfront_debited)) : round24(lcInterest(lc) + charges);
+      const madeId = await madeUpfrontPayment(lcId);
+      await dropEntry(madeId || null);
+      if (took > 4e-3) {
+        const grp = (await c.execute({ sql: "SELECT acc_group FROM ledger_accounts WHERE name = ?", args: [String(await resolveAccountName(own.via, n6(lc.company_id) || void 0)).trim().toUpperCase()] })).rows[0];
+        const pay = await postJournal({
+          date: String(own.paid_on || dateIn || todayISO2()).slice(0, 10),
+          vchType: "PAYMENT",
+          vchNo: String(lc.lc_no || ""),
+          narration: `LC ${lc.lc_no} \u2014 upfront interest and charges ${took.toFixed(2)} taken by the bank`,
+          companyId: n6(lc.company_id) || void 0,
+          lines: [
+            { account: own.via, group: String(grp?.acc_group || "Current Liabilities"), dr: took },
+            { account: bankAcc, group: "Bank Accounts", cr: took }
+          ]
+        });
+        const payId = await takeVoucherPlace(madeId, pay.id);
+        await c.execute({ sql: "INSERT OR REPLACE INTO lc_interest_entries (entry_id, lc_id, made) VALUES (?, ?, 1)", args: [payId, lcId] });
+      } else if (madeId) await c.execute({ sql: "DELETE FROM lc_interest_entries WHERE entry_id = ?", args: [madeId] });
+    } else await dropMadeUpfrontPayment(lcId);
     const side = await (await Promise.resolve().then(() => (init_lcUpfront(), lcUpfront_exports))).lcInterestBankSide(lcId);
     const debited = side ? side.net : round24(n6(lc.upfront_debited));
     const interest = debited > 0 ? round24(Math.max(0, debited - charges)) : lcInterest(lc);
@@ -5200,28 +5324,12 @@ async function postLcUpfrontInterest(lcId, dateIn) {
       narration: `LC ${lc.lc_no} \u2014 interest ${interest.toFixed(2)} and charges ${charges.toFixed(2)} paid upfront from the bank, per its ${side ? "entries" : "statement"}` + (lcInterestBaseIsCustom(lc) ? ` (interest on ${lcInterestBasis(lc)})` : ""),
       companyId: n6(lc.company_id) || void 0,
       lines: [
-        { account: L.interest, group: "Indirect Expenses", dr: interest },
-        { account: L.charges, group: "Indirect Expenses", dr: charges },
+        { account: own.interest || L.interest, group: "Indirect Expenses", dr: interest },
+        { account: own.charges || L.charges, group: "Indirect Expenses", dr: charges },
         ...side ? side.contra.map((x) => ({ account: String(x.name), group: String(x.group), dr: x.amount < 0 ? -x.amount : 0, cr: x.amount > 0 ? x.amount : 0 })) : [{ account: bankAcc, group: "Bank Accounts", cr: total }]
       ]
     });
-    if (oldId && oldId !== je.id && !(await c.execute({ sql: "SELECT 1 FROM journal_entries WHERE id = ?", args: [oldId] })).rows.length) {
-      await c.execute({
-        sql: `INSERT INTO journal_entries (id, company_id, entry_date, vch_type, vch_no, narration, order_id, sale_id, payment_id)
-            SELECT ?, company_id, entry_date, vch_type, vch_no, narration, order_id, sale_id, payment_id FROM journal_entries WHERE id = ?`,
-        args: [oldId, je.id]
-      });
-      await c.execute({ sql: "UPDATE journal_lines SET entry_id = ? WHERE entry_id = ?", args: [oldId, je.id] });
-      await c.execute({ sql: "DELETE FROM voucher_numbers WHERE entry_id = ? AND prefix <> (SELECT prefix FROM voucher_numbers WHERE entry_id = ?)", args: [oldId, je.id] }).catch(() => {
-      });
-      const keptNo = (await c.execute({ sql: "SELECT 1 FROM voucher_numbers WHERE entry_id = ?", args: [oldId] }).catch(() => ({ rows: [] }))).rows.length;
-      if (keptNo) await c.execute({ sql: "DELETE FROM voucher_numbers WHERE entry_id = ?", args: [je.id] }).catch(() => {
-      });
-      else await c.execute({ sql: "UPDATE voucher_numbers SET entry_id = ? WHERE entry_id = ?", args: [oldId, je.id] }).catch(() => {
-      });
-      await c.execute({ sql: "DELETE FROM journal_entries WHERE id = ?", args: [je.id] });
-      je.id = oldId;
-    }
+    je.id = await takeVoucherPlace(oldId, je.id);
     await c.execute({ sql: "UPDATE letters_of_credit SET interest_journal_entry_id = ? WHERE id = ?", args: [je.id, lcId] });
     await resyncLcSettlement(lcId);
     return { id: je.id };
@@ -5312,6 +5420,7 @@ async function dropLcUpfrontInterest(lcId) {
     const res = await c.execute({ sql: "SELECT interest_journal_entry_id FROM letters_of_credit WHERE id = ?", args: [lcId] });
     if (res.rows.length && res.rows[0].interest_journal_entry_id) {
       await dropEntry(n6(res.rows[0].interest_journal_entry_id));
+      await dropMadeUpfrontPayment(lcId);
       await c.execute({ sql: "UPDATE letters_of_credit SET interest_journal_entry_id = NULL WHERE id = ?", args: [lcId] });
       await resyncLcSettlement(lcId);
     }
@@ -8660,6 +8769,49 @@ async function stockPartyBreakdown(companyIds, range) {
   for (const r of bought.rows) {
     const e = ensure13(Number(r.pid));
     (e.bought ??= []).push({ party: `${multi ? `${r.company || "\u2014"} \xB7 ` : ""}${String(r.party)} (bought from its stock with us)`, qty: Number(r.qty) || 0 });
+  }
+  {
+    const inB = bounds("x.deposit_date");
+    const outB = bounds("x.out_date");
+    const moves = await c.execute({
+      sql: `SELECT * FROM (
+              SELECT 'in' AS kind, x.product_id AS pid, x.deposit_date AS d, COALESCE(NULLIF(TRIM(x.tanker_no), ''), x.note, '') AS ref, x.qty AS qty, co.name AS company
+                FROM consignment_stock x LEFT JOIN companies co ON co.id = x.company_id
+               WHERE COALESCE(x.is_opening, 0) = 0 AND x.company_id IN (${ph}) ${inB.sql}
+              UNION ALL
+              SELECT 'out', x.product_id, x.out_date, COALESCE(x.note, ''), x.qty, co.name
+                FROM consignment_outs x LEFT JOIN companies co ON co.id = x.company_id
+               WHERE x.company_id IN (${ph}) ${outB.sql}
+              UNION ALL
+              SELECT 'bought', o.oil_type_id, o.order_date, COALESCE(o.invoice_no, ''), o.received_qty, co.name
+                FROM orders o LEFT JOIN companies co ON co.id = o.company_id
+               WHERE o.status = 'received' AND COALESCE(o.affects_stock, 1) = 1 AND o.company_id IN (${ph}) ${recB.sql}
+                 AND ${MNC_POOLED("o")}
+              UNION ALL
+              SELECT 'sale', s.product_id, s.sale_date, COALESCE(s.invoice_no, '') || ' \xB7 ' || COALESCE(cu.name, s.customer, ''), SUM(s.qty), co.name
+                FROM sales s
+                LEFT JOIN customers cu ON cu.id = s.customer_id
+                LEFT JOIN companies co ON co.id = s.company_id
+                LEFT JOIN packagings pk ON pk.id = s.packaging_id
+               WHERE s.status = 'done' AND COALESCE(s.affects_stock, 1) = 1 AND s.company_id IN (${ph})
+                 AND s.product_id IN (SELECT product_id FROM consignment_stock)
+                 AND NOT (COALESCE(s.sale_type, 'LOOSE') = 'PACKED' AND pk.product_id IS NOT NULL)
+                 ${dispB.sql}
+               GROUP BY s.product_id, s.company_id, s.sale_date, s.invoice_no, COALESCE(cu.name, s.customer, '')
+            ) WHERE qty <> 0 ORDER BY d DESC`,
+      args: [...cidList, ...inB.args, ...cidList, ...outB.args, ...cidList, ...recB.args, ...cidList, ...dispB.args]
+    });
+    const cos = /* @__PURE__ */ new Map();
+    for (const r of moves.rows) cos.set(Number(r.pid), (cos.get(Number(r.pid)) || /* @__PURE__ */ new Set()).add(String(r.company || "")));
+    for (const r of moves.rows) {
+      const e = ensure13(Number(r.pid));
+      (e.moves ??= []).push({
+        kind: String(r.kind),
+        date: String(r.d || "").slice(0, 10),
+        ref: [String(r.ref || "").replace(/^ · | · $/g, ""), (cos.get(Number(r.pid))?.size || 0) > 1 ? String(r.company || "") : ""].filter(Boolean).join(" \xB7 "),
+        qty: Number(r.qty) || 0
+      });
+    }
   }
   const disp = await c.execute({
     sql: `SELECT s.product_id AS pid, COALESCE(cu.name, s.customer, 'Unknown') AS party, co.name AS company, SUM(s.qty) AS qty
@@ -15872,6 +16024,7 @@ async function entryOwners(cid) {
     await add("lc", `SELECT ${col} AS eid, id AS iid, lc_no AS ref FROM ${LC} WHERE company_id = ? AND ${col} IS NOT NULL`);
   }
   await add("lc", `SELECT i.journal_entry_id AS eid, l.id AS iid, l.lc_no AS ref FROM lc_issuances i JOIN ${LC} l ON l.id = i.lc_id WHERE l.company_id = ? AND i.journal_entry_id IS NOT NULL`);
+  await add("lc", `SELECT x.entry_id AS eid, l.id AS iid, l.lc_no AS ref FROM lc_interest_entries x JOIN ${LC} l ON l.id = x.lc_id WHERE l.company_id = ? AND x.made = 1`);
   await add("lc", `SELECT p.journal_entry_id AS eid, l.id AS iid, l.lc_no AS ref FROM lc_payment_ins p JOIN ${LC} l ON l.id = p.lc_id WHERE l.company_id = ? AND p.journal_entry_id IS NOT NULL`);
   await add("lc", `SELECT r.journal_entry_id AS eid, l.id AS iid, l.lc_no AS ref FROM lc_repayments r JOIN ${LC} l ON l.id = r.lc_id WHERE l.company_id = ? AND r.journal_entry_id IS NOT NULL`);
   const BD = "bill_discountings";
@@ -17644,6 +17797,7 @@ async function deleteLC(id) {
     await c.execute({ sql: "DELETE FROM lc_payment_ins WHERE lc_id = ?", args: [id] });
     await c.execute({ sql: "DELETE FROM lc_linked_orders WHERE lc_id = ?", args: [id] });
     await c.execute({ sql: "DELETE FROM fd_liens WHERE lc_id = ?", args: [id] }).catch(() => void 0);
+    await (await Promise.resolve().then(() => (init_treasury(), treasury_exports))).dropMadeUpfrontPayment(id);
     await c.execute({ sql: "DELETE FROM lc_interest_entries WHERE lc_id = ?", args: [id] }).catch(() => void 0);
     await linkTradingDealsToLc(id, []);
     await c.execute({ sql: "DELETE FROM letters_of_credit WHERE id = ?", args: [id] });
@@ -22931,6 +23085,7 @@ async function docLinks() {
   for (const sql of [
     "SELECT lc_id, journal_entry_id AS je FROM lc_issuances ORDER BY rowid",
     "SELECT lc_id, journal_entry_id AS je FROM lc_payment_ins ORDER BY rowid",
+    "SELECT lc_id, entry_id AS je FROM lc_interest_entries WHERE made = 1",
     "SELECT lc_id, journal_entry_id AS je, fee_journal_entry_id AS je2 FROM lc_repayments ORDER BY rowid"
   ]) {
     const rs = await safe(sql);
@@ -37207,28 +37362,24 @@ async function productionTillDate(opts) {
   });
   const part = /* @__PURE__ */ new Map();
   for (const r of toPlain35(res)) part.set(`${Number(r.pid)}|${String(r.kind)}`, Number(r.qty) || 0);
-  const acc = /* @__PURE__ */ new Map();
-  const add = (cat, fatty, kind, qty) => {
-    if (!qty) return;
-    const k = `${cat}|${fatty}|${kind}`;
-    const cur = acc.get(k) || { cat, fatty, kind, qty: 0 };
-    cur.qty += qty;
-    acc.set(k, cur);
-  };
+  const out = [];
   for (const r of levels) {
     if (String(r.uom || "MT").toUpperCase() !== "MT") continue;
     const cat = String(r.category || "raw").toLowerCase();
     const fatty = isFatty(r.name) ? 1 : 0;
-    add(cat, fatty, "packed", Number(r.packed_out) || 0);
+    const add = (kind, qty) => {
+      if (qty) out.push({ pid: Number(r.id), name: String(r.name || ""), cat, fatty, kind, qty: Math.round(qty * 1e3) / 1e3 });
+    };
+    add("packed", Number(r.packed_out) || 0);
     const sold = Number(r.sold) || 0;
     if (!sold) continue;
     const ic = part.get(`${Number(r.id)}|interco`) || 0;
     const rt = part.get(`${Number(r.id)}|return`) || 0;
-    add(cat, fatty, "interco", ic);
-    add(cat, fatty, "return", rt);
-    add(cat, fatty, "out", sold - ic - rt);
+    add("interco", ic);
+    add("return", rt);
+    add("out", sold - ic - rt);
   }
-  return [...acc.values()].map((x) => ({ ...x, qty: Math.round(x.qty * 1e3) / 1e3 }));
+  return out;
 }
 var n50, MT_ONLY;
 var init_dashboard = __esm({
@@ -44287,7 +44438,11 @@ var REQUIRED_COLUMNS = [
   { table: "orders", column: "tds_manual", type: "REAL" },
   // The parcel a part-withdrawal was cut from, so releasing the invoice can
   // put the two halves back together (see applyConsignmentDraw).
-  { table: "consignment_stock", column: "split_from", type: "INTEGER" }
+  { table: "consignment_stock", column: "split_from", type: "INTEGER" },
+  // An LC's upfront interest posted as two entries: the ledgers picked for it
+  // (JSON), and which tied bank payment the LC wrote itself (lcUpfront.ts).
+  { table: "letters_of_credit", column: "upfront_ledgers", type: "TEXT" },
+  { table: "lc_interest_entries", column: "made", type: "INTEGER" }
 ];
 async function ensureRequiredColumns() {
   const c = getClient();
@@ -45282,6 +45437,16 @@ async function documentPostings(a) {
     posted.push({ ...p, role: roles.join(" \xB7 ") });
   }
   posted.sort((x, y) => x.entry_date === y.entry_date ? x.id - y.id : x.entry_date < y.entry_date ? -1 : 1);
+  if (entity === "lc") {
+    const isBank = (p) => /^Interest (taken|given back) by the bank/.test(p.role);
+    const isInterest = (p) => isBank(p) || roleById.get(p.id)?.includes("Interest") === true;
+    const run = posted.filter(isInterest);
+    if (run.length) {
+      const rest = posted.filter((p) => !isInterest(p));
+      const at = rest.filter((p) => p.entry_date < run[0].entry_date).length;
+      posted.splice(0, posted.length, ...rest.slice(0, at), ...run.filter(isBank), ...run.filter((p) => !isBank(p)), ...rest.slice(at));
+    }
+  }
   const settledOut = [];
   for (const [jeId, amount2] of settled) {
     if (roleById.has(jeId)) continue;
